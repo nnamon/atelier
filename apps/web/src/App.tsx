@@ -33,7 +33,47 @@ function parseLocation() {
   return { route: "library" as const, embedMode };
 }
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: Error | null }
+> {
+  override state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  override render() {
+    if (this.state.error) {
+      return (
+        <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-6 bg-[var(--bg)] text-[var(--fg)]">
+          <div className="text-sm font-semibold">Something went wrong rendering this view</div>
+          <pre className="max-w-lg w-full p-3 border border-[var(--border)] bg-[var(--bg-subtle)] mono text-[11px] text-[var(--danger)] whitespace-pre-wrap overflow-auto">
+            {this.state.error.message}
+          </pre>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="sp-btn sp-btn-solid"
+          >
+            Reload Atelier
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export const App: React.FC = () => {
+  return (
+    <AppErrorBoundary>
+      <AppInner />
+    </AppErrorBoundary>
+  );
+};
+
+const AppInner: React.FC = () => {
   const [loc, setLoc] = useState(parseLocation);
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
