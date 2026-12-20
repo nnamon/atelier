@@ -380,6 +380,21 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     }
   };
 
+  const isHistorical = viewingVersion !== undefined;
+
+  // Auto-hide anchored top & bottom bars when scrolling down to read distraction-free
+  // MUST be called unconditionally before any early returns (Rules of Hooks!)
+  const { chromeVisible, reportScroll } = useScrollChrome({
+    pinned:
+      annotateMode ||
+      railOpen ||
+      shareOpen ||
+      presenceOpen ||
+      isHistorical ||
+      Boolean(followedActor),
+    resetKey: `${idOrSlug}:${viewMode}`,
+  });
+
   if (loading && !artifact) {
     return (
       <div className="w-full h-full flex items-center justify-center mono text-xs text-[var(--fg-muted)]">
@@ -401,22 +416,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   const openCommentCount = annotations.filter((a) => a.status === "open").length;
   const shareUrl = `${location.origin}/s/${artifact.slug}`;
-  const isHistorical = viewingVersion !== undefined;
   const showEditor = viewMode === "source" || viewMode === "split";
   const showStage = viewMode === "preview" || viewMode === "split";
   const isObsidianReader = isMarkdown && viewMode === "preview";
-
-  // Auto-hide anchored top & bottom bars when scrolling down to read distraction-free
-  const { chromeVisible, reportScroll } = useScrollChrome({
-    pinned:
-      annotateMode ||
-      railOpen ||
-      shareOpen ||
-      presenceOpen ||
-      isHistorical ||
-      Boolean(followedActor),
-    resetKey: `${idOrSlug}:${viewMode}`,
-  });
 
   // Use zero-reflow overlay header & phone bottom bar ONLY on Obsidian Markdown reader
   // when no flow banner, desktop docked rail, or annotate mode is active;
