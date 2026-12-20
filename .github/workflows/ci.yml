@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, Test & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.2.15"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck all workspaces
+        run: bun run typecheck
+
+      - name: Build production web bundle
+        run: bun run build
+
+      - name: Run integration & unit test suite
+        run: bun test
+
+  docker:
+    name: Docker Build & Smoke Test
+    runs-on: ubuntu-latest
+    needs: verify
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t navuln/atelier:ci .
+
+      - name: Smoke test running container (SPA, Vite assets, Health, MCP)
+        run: |
+          CID=$(docker run -d -p 14173:4173 navuln/atelier:ci)
+          trap 'docker rm -f "$CID" >/dev/null 2>&1' EXIT
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:14173/api/health | grep -q '"ok":true'; then
+              break
+            fi
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:14173/api/health | grep -q '"version":"0.0.1"'
+          HTML=$(curl -sf http://127.0.0.1:14173/)
+          echo "$HTML" | grep -q "Navuln Atelier"
+          JS_PATH=$(echo "$HTML" | grep -oE '/assets/index-[^"]+\.js' | head -n1)
+          test -n "$JS_PATH"
+          curl -sfI "http://127.0.0.1:14173${JS_PATH}" | grep -iq "application/javascript"
+          curl -sf -X POST http://127.0.0.1:14173/mcp \
+            -H "content-type: application/json" \
+            -H "accept: application/json, text/event-stream" \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | grep -q "create_artifact"

@@ -1,0 +1,26 @@
+services:
+  atelier:
+    build: .
+    image: navuln/atelier:0.0.1
+    container_name: navuln-atelier
+    restart: unless-stopped
+    ports:
+      # Safe localhost bind by default; set ATELIER_BIND_IP=0.0.0.0 on a VPS behind TLS
+      - "${ATELIER_BIND_IP:-127.0.0.1}:${ATELIER_PORT:-4173}:4173"
+    environment:
+      ATELIER_MODE: ${ATELIER_MODE:-local}
+      ATELIER_HOST: 0.0.0.0
+      ATELIER_PORT: 4173
+      ATELIER_DATA_DIR: /data
+      ATELIER_PUBLIC_URL: ${ATELIER_PUBLIC_URL:-http://localhost:4173}
+      ATELIER_OWNER_SECRET: ${ATELIER_OWNER_SECRET:-}
+      ATELIER_API_KEY: ${ATELIER_API_KEY:-}
+      ATELIER_ALLOWED_ORIGINS: ${ATELIER_ALLOWED_ORIGINS:-}
+      ATELIER_T3_DISPATCH_URL: ${ATELIER_T3_DISPATCH_URL:-}
+      ATELIER_T3_DISPATCH_TOKEN: ${ATELIER_T3_DISPATCH_TOKEN:-}
+      ATELIER_SANDBOX_OFFLINE: ${ATELIER_SANDBOX_OFFLINE:-false}
+    volumes:
+      - atelier_data:/data
+
+volumes:
+  atelier_data:

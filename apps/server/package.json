@@ -1,0 +1,21 @@
+{
+  "name": "@atelier/server",
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "build": "tsc --noEmit",
+    "start": "bun run src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "mcp": "bun run src/mcp/stdio.ts"
+  },
+  "dependencies": {
+    "@atelier/shared": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "esbuild": "^0.25.4",
+    "fflate": "^0.8.2",
+    "hono": "^4.7.10",
+    "yjs": "^13.6.24",
+    "zod": "^3.24.2"
+  }
+}

@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Navuln Atelier — Swiss Pure</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    --sp-bg: #FFFFFF;
+    --sp-subtle: #F4F4F5;
+    --sp-stage: #F8F8F9;
+    --sp-fg: #000000;
+    --sp-muted: #666666;
+    --sp-border: #E5E5E5;
+    --sp-hairline: #EFEFEF;
+    --sp-accent: #000000;
+    --sp-accent-fg: #FFFFFF;
+    --sp-live: #16A34A;
+    --sp-radius: 2px;
+    --sp-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, monospace;
+
+    width: 100%;
+    background: var(--sp-bg);
+    color: var(--sp-fg);
+    border: 1px solid var(--sp-border);
+    border-radius: 2px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+  .app.dark {
+    --sp-bg: #000000;
+    --sp-subtle: #121212;
+    --sp-stage: #09090B;
+    --sp-fg: #FFFFFF;
+    --sp-muted: #888888;
+    --sp-border: #242424;
+    --sp-hairline: #181818;
+    --sp-accent: #FFFFFF;
+    --sp-accent-fg: #000000;
+    --sp-live: #22C55E;
+  }
+
+  .mark {
+    width: 20px;
+    height: 20px;
+    border-radius: var(--sp-radius);
+    background: var(--sp-accent);
+    color: var(--sp-accent-fg);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 99px;
+    background: var(--sp-live);
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .mono {
+    font-family: var(--sp-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 40px Swiss Pure Hairline Top Bar */
+  .bar {
+    height: 40px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--sp-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: var(--sp-bg);
+  }
+  .left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .crumb {
+    font-size: 12.5px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .crumb strong { font-weight: 650; letter-spacing: -0.02em; }
+  .crumb span { color: var(--sp-muted); overflow: hidden; text-overflow: ellipsis; }
+
+  .tabs {
+    display: flex;
+    background: var(--sp-subtle);
+    padding: 2px;
+    border-radius: var(--sp-radius);
+    gap: 2px;
+  }
+  .tab {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--sp-muted);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: var(--sp-radius);
+    cursor: pointer;
+  }
+  .tab.active {
+    background: var(--sp-bg);
+    color: var(--sp-fg);
+    box-shadow: 0 0 0 1px var(--sp-border);
+  }
+
+  .right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .presence {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding-right: 6px;
+    border-right: 1px solid var(--sp-border);
+  }
+  .p-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-family: var(--sp-mono);
+    font-size: 9.5px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border: 1px solid var(--sp-border);
+    border-radius: var(--sp-radius);
+    white-space: nowrap;
+  }
+  .p-av {
+    width: 20px;
+    height: 20px;
+    border: 1px solid var(--sp-border);
+    border-radius: var(--sp-radius);
+    font-family: var(--sp-mono);
+    font-size: 9px;
+    font-weight: 650;
+    display: grid;
+    place-items: center;
+    color: var(--sp-muted);
+  }
+
+  .icon-btn {
+    appearance: none;
+    border: 1px solid var(--sp-border);
+    background: transparent;
+    color: var(--sp-fg);
+    font-family: var(--sp-mono);
+    font-size: 10px;
+    font-weight: 600;
+    height: 24px;
+    padding: 0 7px;
+    border-radius: var(--sp-radius);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .icon-btn.active {
+    background: var(--sp-subtle);
+  }
+  .btn-solid {
+    appearance: none;
+    border: 1px solid var(--sp-accent);
+    background: var(--sp-accent);
+    color: var(--sp-accent-fg);
+    font-size: 11px;
+    font-weight: 600;
+    height: 24px;
+    padding: 0 10px;
+    border-radius: var(--sp-radius);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-ghost {
+    appearance: none;
+    border: 1px solid var(--sp-border);
+    background: transparent;
+    color: var(--sp-fg);
+    font-size: 11px;
+    font-weight: 550;
+    padding: 6px 10px;
+    border-radius: var(--sp-radius);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  /* Main Studio Area — 100% Flush Edge-to-Edge */
+  .main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 212px;
+    height: 400px;
+  }
+  .main.rail-closed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .main.rail-closed .rail {
+    display: none;
+  }
+
+  @media (max-width: 580px) {
+    .main {
+      grid-template-columns: minmax(0, 1fr);
+      height: auto;
+    }
+    .tabs, .presence { display: none; }
+    .stage { height: 320px; }
+  }
+
+  .stage {
+    position: relative;
+    background: var(--sp-stage);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .art-view {
+    position: relative;
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .art-view.off { display: none; }
+
+  .hud-tl {
+    position: absolute;
+    top: 12px;
+    left: 14px;
+    z-index: 2;
+    pointer-events: none;
+  }
+  .hud-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: var(--sp-mono);
+    font-size: 9.5px;
+    color: var(--sp-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .hud-title {
+    font-size: 16px;
+    font-weight: 650;
+    letter-spacing: -0.025em;
+    margin-top: 2px;
+  }
+  .hud-tr {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    z-index: 2;
+    font-family: var(--sp-mono);
+    font-size: 9.5px;
+    color: var(--sp-muted);
+    background: var(--sp-bg);
+    border: 1px solid var(--sp-border);
+    padding: 2px 6px;
+    border-radius: var(--sp-radius);
+  }
+  .hud-bottom {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    border-top: 1px solid var(--sp-hairline);
+    background: color-mix(in srgb, var(--sp-bg) 90%, transparent);
+    backdrop-filter: blur(6px);
+  }
+  .h-stat { display: flex; align-items: baseline; gap: 6px; }
+  .h-k { font-size: 10px; color: var(--sp-muted); }
+  .h-v { font-family: var(--sp-mono); font-size: 11.5px; font-weight: 600; }
+
+  .pin {
+    position: absolute;
+    top: 34%;
+    right: 29%;
+    width: 22px;
+    height: 22px;
+    border-radius: 99px;
+    background: var(--sp-accent);
+    color: var(--sp-accent-fg);
+    font-family: var(--sp-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+    box-shadow: 0 0 0 2px var(--sp-bg);
+    z-index: 3;
+  }
+  .cursor {
+    position: absolute;
+    bottom: 34%;
+    left: 24%;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    z-index: 3;
+    pointer-events: none;
+  }
+  .cursor-lbl {
+    font-family: var(--sp-mono);
+    font-size: 9px;
+    font-weight: 600;
+    background: var(--sp-live);
+    color: #FFFFFF;
+    padding: 1px 5px;
+    border-radius: 2px;
+  }
+
+  .code-view {
+    display: none;
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    background: var(--sp-bg);
+    padding: 14px 16px;
+    font-family: var(--sp-mono);
+    font-size: 11px;
+    line-height: 1.75;
+    overflow: auto;
+  }
+  .code-view.on { display: block; }
+  .c-dim { color: var(--sp-muted); }
+  .c-add {
+    display: block;
+    margin: 0 -16px;
+    padding: 0 16px;
+    background: color-mix(in srgb, var(--sp-live) 14%, transparent);
+  }
+
+  /* Flush Right Hairline Rail */
+  .rail {
+    border-left: 1px solid var(--sp-border);
+    background: var(--sp-bg);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  @media (max-width: 580px) {
+    .rail {
+      border-left: 0;
+      border-top: 1px solid var(--sp-border);
+    }
+  }
+  .r-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--sp-muted);
+  }
+  .r-live {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10px;
+    color: var(--sp-fg);
+  }
+  .r-anno {
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--sp-hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .r-anno-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .r-num {
+    width: 16px;
+    height: 16px;
+    border-radius: 99px;
+    background: var(--sp-accent);
+    color: var(--sp-accent-fg);
+    font-family: var(--sp-mono);
+    font-size: 9.5px;
+    display: grid;
+    place-items: center;
+  }
+  .r-sel {
+    margin-left: auto;
+    font-family: var(--sp-mono);
+    font-size: 9.5px;
+    color: var(--sp-muted);
+  }
+  .r-text { font-size: 11.5px; line-height: 1.45; color: var(--sp-muted); }
+  .r-diff {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--sp-muted);
+  }
+  .r-diff strong { font-family: var(--sp-mono); color: var(--sp-live); font-size: 10.5px; }
+  .r-foot {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .r-foot button { width: 100%; height: 28px; }
+
+  /* Phone-native thumb bar (only on <580px) */
+  .mobile-nav {
+    display: none;
+    border-top: 1px solid var(--sp-border);
+    background: var(--sp-bg);
+    grid-template-columns: repeat(5, 1fr);
+    height: 44px;
+  }
+  @media (max-width: 580px) {
+    .mobile-nav { display: grid; }
+  }
+  .m-nav {
+    appearance: none;
+    border: 0;
+    border-right: 1px solid var(--sp-hairline);
+    background: transparent;
+    color: var(--sp-muted);
+    font-size: 10px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .m-nav:last-child { border-right: 0; }
+  .m-nav.active {
+    color: var(--sp-fg);
+    background: var(--sp-subtle);
+  }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <header class="bar">
+    <div class="left">
+      <div class="mark" aria-hidden="true">
+        <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+          <path d="M2.5 13.5L8 2.5L13.5 13.5M4.8 9.5H11.2" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="crumb">
+        <strong>Atelier</strong>
+        <span>/</span>
+        <span>chassis-3d-deck</span>
+      </div>
+    </div>
+
+    <div class="tabs" id="tabs">
+      <button class="tab active" data-t="canvas" type="button">Canvas</button>
+      <button class="tab" data-t="code" type="button">Code</button>
+    </div>
+
+    <div class="right">
+      <div class="presence">
+        <span class="p-chip"><span class="dot"></span>T3 Agent</span>
+        <span class="p-av">AM</span>
+      </div>
+      <button class="icon-btn" id="themeBtn" type="button" title="Toggle Light / Dark">Dark</button>
+      <button class="icon-btn active" id="railBtn" type="button" title="Toggle Review Rail">Review</button>
+      <button class="btn-solid" type="button">Share</button>
+    </div>
+  </header>
+
+  <div class="main" id="main">
+    <section class="stage">
+      <div class="art-view" id="artView">
+        <div class="hud-tl">
+          <div class="hud-kicker"><span class="dot"></span> Slide 03 / 08 · Interactive 3D</div>
+          <div class="hud-title">Thermal Enclosure Assembly</div>
+        </div>
+        <span class="hud-tr">Three.js · GLB</span>
+
+        <svg width="100%" height="100%" viewBox="0 0 560 360" preserveAspectRatio="xMidYMid slice" fill="none">
+          <path d="M-40 245L280 355L600 245L280 135L-40 245Z" stroke="currentColor" stroke-opacity="0.08" stroke-width="1"/>
+          <path d="M40 218L360 328M120 190L440 300M200 163L520 273" stroke="currentColor" stroke-opacity="0.06" stroke-width="1"/>
+          <path d="M520 218L200 328M440 190L120 300M360 163L40 273" stroke="currentColor" stroke-opacity="0.06" stroke-width="1"/>
+          <path d="M280 62L392 118V216L280 272L168 216V118L280 62Z" fill="currentColor" fill-opacity="0.035" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+          <path d="M280 62V174M280 174L392 118M280 174L168 118M280 174V272" stroke="currentColor" stroke-opacity="0.3" stroke-width="1.2"/>
+          <path d="M280 112L336 140V192L280 220L224 192V140L280 112Z" fill="var(--sp-live)" fill-opacity="0.16" stroke="var(--sp-live)" stroke-width="1.8" stroke-linejoin="round"/>
+          <path d="M280 168L336 140M280 168L224 140M280 168V220" stroke="var(--sp-live)" stroke-width="1.4"/>
+          <circle cx="280" cy="168" r="3.5" fill="var(--sp-live)"/>
+        </svg>
+
+        <div class="pin">1</div>
+        <div class="cursor">
+          <svg width="10" height="10" viewBox="0 0 12 12" fill="var(--sp-live)"><path d="M1 1L5 11L6.8 6.8L11 5L1 1Z"/></svg>
+          <span class="cursor-lbl">T3 Agent</span>
+        </div>
+
+        <div class="hud-bottom">
+          <div class="h-stat"><span class="h-k">Camera</span><span class="h-v">35° ISO</span></div>
+          <div class="h-stat"><span class="h-k">Triangles</span><span class="h-v">14.2k</span></div>
+          <div class="h-stat"><span class="h-k">Frame</span><span class="h-v">60 fps</span></div>
+        </div>
+      </div>
+
+      <div class="code-view" id="codeView">
+<span class="c-dim">// Scene.tsx · Live Yjs session (T3 Agent + AM)</span>
+export default function AssemblyScene() {
+  return (
+    &lt;Canvas dpr={[1, 2]} camera={{ fov: 35 }}&gt;
+<span class="c-add">+     &lt;OrbitControls enableDamping dampingFactor={0.08} /&gt;</span>
+      &lt;EnclosureMesh url={atelier.assets.url('enclosure.glb')} /&gt;
+    &lt;/Canvas&gt;
+  );
+}
+      </div>
+    </section>
+
+    <aside class="rail">
+      <div class="r-head">
+        <span>Review · 2 live</span>
+        <span class="r-live"><span class="dot"></span>Agent viewing</span>
+      </div>
+
+      <div class="r-anno">
+        <div class="r-anno-top">
+          <span class="r-num">1</span>
+          <span>Core Cutaway</span>
+          <span class="r-sel">#mesh-core</span>
+        </div>
+        <div class="r-text">Add an explode toggle on slide 3 so viewers can inspect the inner heatsink.</div>
+      </div>
+
+      <div class="r-diff">
+        <span>Direct edits</span>
+        <strong>+1 -0</strong>
+      </div>
+
+      <div class="r-foot">
+        <button class="btn-solid" type="button">Send to T3 Thread</button>
+        <button class="btn-ghost" type="button">Copy as Prompt</button>
+      </div>
+    </aside>
+  </div>
+
+  <nav class="mobile-nav">
+    <button class="m-nav active" type="button">Canvas</button>
+    <button class="m-nav" type="button">Pin</button>
+    <button class="m-nav" type="button">Review</button>
+    <button class="m-nav" type="button">Code</button>
+    <button class="m-nav" type="button">Share</button>
+  </nav>
+</div>
+
+<script>
+  const app = document.getElementById('app');
+  const main = document.getElementById('main');
+  const themeBtn = document.getElementById('themeBtn');
+  const railBtn = document.getElementById('railBtn');
+
+  themeBtn.addEventListener('click', () => {
+    const dark = app.classList.toggle('dark');
+    themeBtn.textContent = dark ? 'Light' : 'Dark';
+  });
+
+  railBtn.addEventListener('click', () => {
+    const closed = main.classList.toggle('rail-closed');
+    railBtn.classList.toggle('active', !closed);
+  });
+
+  document.querySelectorAll('#tabs button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b === btn));
+      const isCode = btn.dataset.t === 'code';
+      document.getElementById('artView').classList.toggle('off', isCode);
+      document.getElementById('codeView').classList.toggle('on', isCode);
+    });
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,136 @@
+import type { AnnotationAnchor, PresenceActor } from "./schemas.js";
+
+/**
+ * WebSocket messages exchanged on `/ws?artifactId=...`
+ */
+export type ClientWsMessage =
+  | { type: "yjs_sync_step1"; stateVectorBase64: string }
+  | { type: "yjs_update"; updateBase64: string }
+  | { type: "awareness_update"; updateBase64: string }
+  | {
+      type: "presence_update";
+      actor: Omit<PresenceActor, "updatedAt" | "actorType">;
+    }
+  | { type: "ping" };
+
+export type ServerWsMessage =
+  | {
+      type: "init";
+      artifactId: string;
+      yjsStateBase64: string;
+      presence: PresenceActor[];
+      latestVersion: number;
+    }
+  | { type: "yjs_update"; updateBase64: string; origin?: string }
+  | { type: "awareness_update"; updateBase64: string }
+  | { type: "presence_state"; presence: PresenceActor[] }
+  | {
+      type: "artifact_event";
+      event:
+        | "revision_created"
+        | "annotation_updated"
+        | "feedback_dispatched"
+        | "asset_updated"
+        | "kv_updated"
+        | "meta_updated";
+      artifactId: string;
+      version?: number;
+      actorLabel?: string;
+    }
+  | { type: "pong" };
+
+/**
+ * Typed postMessage protocol between the Studio/Viewer parent frame
+ * and the opaque-origin (`sandbox="allow-scripts ..."`) artifact iframe.
+ */
+export type SandboxToHostMessage =
+  | {
+      channel: "atelier-sandbox";
+      nonce: string;
+      type: "ready";
+    }
+  | {
+      channel: "atelier-sandbox";
+      nonce: string;
+      type: "kv_request";
+      requestId: string;
+      op: "get" | "set" | "delete" | "list";
+      key?: string;
+      value?: unknown;
+    }
+  | {
+      channel: "atelier-sandbox";
+      nonce: string;
+      type: "runtime_error";
+      message: string;
+      stack?: string;
+    }
+  | {
+      channel: "atelier-sandbox";
+      nonce: string;
+      type: "annotate_pick";
+      anchor: AnnotationAnchor;
+    }
+  | {
+      channel: "atelier-sandbox";
+      nonce: string;
+      type: "pointer_move";
+      xPct: number;
+      yPct: number;
+    }
+  | {
+      channel: "atelier-sandbox";
+      nonce: string;
+      type: "slide_change";
+      slideIndex: number;
+      totalSlides: number;
+    }
+  | {
+      channel: "atelier-sandbox";
+      nonce: string;
+      type: "capture_response";
+      requestId: string;
+      dataUrl?: string;
+      error?: string;
+    };
+
+export type HostToSandboxMessage =
+  | {
+      channel: "atelier-host";
+      nonce: string;
+      type: "kv_response";
+      requestId: string;
+      ok: boolean;
+      result?: unknown;
+      error?: string;
+    }
+  | {
+      channel: "atelier-host";
+      nonce: string;
+      type: "set_theme";
+      theme: "light" | "dark";
+    }
+  | {
+      channel: "atelier-host";
+      nonce: string;
+      type: "set_annotate_mode";
+      enabled: boolean;
+    }
+  | {
+      channel: "atelier-host";
+      nonce: string;
+      type: "highlight_anchor";
+      anchor: AnnotationAnchor | null;
+    }
+  | {
+      channel: "atelier-host";
+      nonce: string;
+      type: "set_slide";
+      slideIndex: number;
+    }
+  | {
+      channel: "atelier-host";
+      nonce: string;
+      type: "capture_request";
+      requestId: string;
+    };

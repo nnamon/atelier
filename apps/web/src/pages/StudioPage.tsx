@@ -1,0 +1,1081 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  AnnotationAnchor,
+  AnnotationThread,
+  ArtifactDetail,
+  KvEntry,
+  PresenceActor,
+  TreeDiff,
+  Visibility,
+} from "@atelier/shared";
+import {
+  ArrowLeft,
+  Check,
+  Code2,
+  Copy,
+  Eye,
+  Globe,
+  Lock,
+  MessageSquare,
+  Moon,
+  MousePointer2,
+  Pin,
+  Share2,
+  Sun,
+  X,
+} from "lucide-react";
+import { api } from "../lib/api.js";
+import { copyText } from "../lib/clipboard.js";
+import { useCollabRoom } from "../lib/useCollab.js";
+import { MarkdownView } from "../components/MarkdownView.js";
+import { DeckView } from "../components/DeckView.js";
+import { DiagramView, type DiagramHandle } from "../components/DiagramView.js";
+import { SandboxView, type SandboxHandle } from "../components/SandboxView.js";
+import { InspectorPanel, type InspectorTab } from "../components/InspectorPanel.js";
+
+const CollabEditor = React.lazy(() =>
+  import("../components/CollabEditor.js").then((m) => ({ default: m.CollabEditor }))
+);
+
+interface StudioPageProps {
+  idOrSlug: string;
+  embedMode: boolean;
+  theme: "light" | "dark";
+  onToggleTheme: () => void;
+  onBack: () => void;
+}
+
+type ViewMode = "preview" | "split" | "source";
+
+function useViewportWidth(): number {
+  const [w, setW] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setW(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return w;
+}
+
+export const StudioPage: React.FC<StudioPageProps> = ({
+  idOrSlug,
+  embedMode,
+  theme,
+  onToggleTheme,
+  onBack,
+}) => {
+  const viewportWidth = useViewportWidth();
+  // Spec breakpoints: Phone < 520px (never in ?embed=1), Side-Browser / Compact < 1024px or ?embed=1
+  const isPhone = !embedMode && viewportWidth < 520;
+  const isDesktop = !embedMode && viewportWidth >= 1024;
+  const canSplit = viewportWidth >= 680;
+
+  const [artifact, setArtifact] = useState<ArtifactDetail | null>(null);
+  const [liveFiles, setLiveFiles] = useState<Record<string, string>>({});
+  const [annotations, setAnnotations] = useState<AnnotationThread[]>([]);
+  const [diff, setDiff] = useState<{ fromVersion: number; toVersion: number; diff: TreeDiff } | null>(
+    null
+  );
+  const [kv, setKv] = useState<KvEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [viewMode, setViewMode] = useState<ViewMode>("preview");
+  const [activeFile, setActiveFile] = useState<string>("");
+  const [viewingVersion, setViewingVersion] = useState<number | undefined>(undefined);
+  const [slideIndex, setSlideIndex] = useState(0);
+
+  const [annotateMode, setAnnotateMode] = useState(false);
+  const [pendingAnchor, setPendingAnchor] = useState<AnnotationAnchor | null>(null);
+  const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
+  const [focusNonce, setFocusNonce] = useState(0);
+
+  const [railOpen, setRailOpen] = useState<boolean>(!embedMode && window.innerWidth >= 1024);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("comments");
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareSlugDraft, setShareSlugDraft] = useState("");
+  const [shareError, setShareError] = useState<string | null>(null);
+  const [shareCopied, setShareCopied] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveToast, setSaveToast] = useState<string | null>(null);
+
+  const [followingActorId, setFollowingActorId] = useState<string | null>(null);
+  const [showPointers, setShowPointers] = useState(true);
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState("");
+
+  const sandboxRef = useRef<SandboxHandle>(null);
+  const diagramRef = useRef<DiagramHandle>(null);
+  const collabConnectedRef = useRef(false);
+
+  // Reset transient state cleanly when switching between artifacts
+  useEffect(() => {
+    setViewingVersion(undefined);
+    setSlideIndex(0);
+    setAnnotateMode(false);
+    setPendingAnchor(null);
+    setActiveAnnotationId(null);
+    setFollowingActorId(null);
+    setShareOpen(false);
+  }, [idOrSlug]);
+
+  const fetchBundle = useCallback(
+    async (versionOverride?: number, preserveLiveFiles = false) => {
+      try {
+        const res = await api.getArtifact(idOrSlug, versionOverride);
+        setArtifact(res.artifact);
+        setShareSlugDraft(res.artifact.slug);
+        if (!preserveLiveFiles || versionOverride !== undefined) {
+          setLiveFiles(res.artifact.files);
+        }
+        setAnnotations(res.annotations);
+        setDiff(res.diff);
+        setKv(res.kv);
+        setActiveFile((prev) =>
+          prev && res.artifact.files[prev] !== undefined ? prev : res.artifact.entryFile
+        );
+        setError(null);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to load artifact");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [idOrSlug]
+  );
+
+  useEffect(() => {
+    setLoading(true);
+    fetchBundle(viewingVersion, false);
+  }, [fetchBundle, viewingVersion]);
+
+  // Keep document.title informative
+  useEffect(() => {
+    if (artifact?.title) {
+      document.title = `${artifact.title} — Navuln Atelier`;
+    }
+    return () => {
+      document.title = "Navuln Atelier";
+    };
+  }, [artifact?.title]);
+
+  const collab = useCollabRoom({
+    artifactId: artifact?.id ?? null,
+    enabled: Boolean(artifact && viewingVersion === undefined),
+    onFilesChange: useCallback((nextFiles: Record<string, string>) => {
+      if (Object.keys(nextFiles).length > 0) {
+        setLiveFiles(nextFiles);
+      }
+    }, []),
+    onArtifactEvent: useCallback(
+      (ev) => {
+        // Never overwrite live Yjs editor files when non-file events or checkpoints arrive
+        const preserveLive = collabConnectedRef.current && ev !== "revision_created";
+        fetchBundle(viewingVersion, preserveLive);
+      },
+      [fetchBundle, viewingVersion]
+    ),
+  });
+  collabConnectedRef.current = collab.connected;
+
+  // Broadcast own view/file/slide awareness (merged cleanly inside useCollab)
+  useEffect(() => {
+    collab.sendPresence({
+      activeView: viewMode === "preview" ? "canvas" : viewMode === "split" ? "split" : "code",
+      activeFile: activeFile || artifact?.entryFile,
+      slideIndex: artifact?.kind === "deck" ? slideIndex : undefined,
+    });
+  }, [viewMode, activeFile, slideIndex, artifact?.entryFile, artifact?.kind, collab.sendPresence]);
+
+  // Follow mode: mirror target's view, file, and slide; auto-clear if target disconnects
+  const followedActor = useMemo(
+    () => (followingActorId ? collab.presence.find((p) => p.actorId === followingActorId) ?? null : null),
+    [followingActorId, collab.presence]
+  );
+
+  useEffect(() => {
+    if (!followingActorId) return;
+    if (!followedActor) {
+      setFollowingActorId(null);
+      return;
+    }
+    if (followedActor.activeFile && liveFiles[followedActor.activeFile] !== undefined) {
+      setActiveFile(followedActor.activeFile);
+    }
+    if (followedActor.slideIndex !== undefined) {
+      setSlideIndex(followedActor.slideIndex);
+    }
+    if (followedActor.activeView === "code") {
+      setViewMode("source");
+    } else if (followedActor.activeView === "split" && canSplit) {
+      setViewMode("split");
+    } else if (followedActor.activeView === "canvas" || followedActor.activeView === "preview") {
+      setViewMode("preview");
+    }
+  }, [followingActorId, followedActor, liveFiles, canSplit]);
+
+  // Auto-fallback Split -> Preview if viewport shrinks below split threshold
+  useEffect(() => {
+    if (viewMode === "split" && !canSplit) {
+      setViewMode("preview");
+    }
+  }, [canSplit, viewMode]);
+
+  const handleSaveCheckpoint = useCallback(async () => {
+    if (!artifact) return;
+    setSaving(true);
+    try {
+      const res = await api.checkpoint(artifact.id, "Manual save");
+      await fetchBundle(undefined, true);
+      setSaveToast(res.saved ? `Saved v${res.artifact.latestVersion}` : "No unsaved changes");
+      setTimeout(() => setSaveToast(null), 2000);
+    } finally {
+      setSaving(false);
+    }
+  }, [artifact, fetchBundle]);
+
+  // Global keyboard shortcuts (Desktop ergonomics)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        handleSaveCheckpoint();
+        return;
+      }
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === "Escape") {
+        setAnnotateMode(false);
+        setShareOpen(false);
+        setEditingName(false);
+      } else if (e.key.toLowerCase() === "a") {
+        if (viewMode === "source") setViewMode("preview");
+        setAnnotateMode((v) => !v);
+      } else if (e.key.toLowerCase() === "r") {
+        setRailOpen((v) => !v);
+      } else if (e.key.toLowerCase() === "c") {
+        setViewMode((m) => (m === "source" ? "preview" : "source"));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [handleSaveCheckpoint, viewMode]);
+
+  const filePaths = useMemo(() => {
+    const keys = Object.keys(liveFiles);
+    if (keys.length === 0 && artifact) return Object.keys(artifact.files);
+    return keys.sort();
+  }, [liveFiles, artifact]);
+
+  // Ensure activeFile stays valid if a collaborator deletes the currently selected file
+  useEffect(() => {
+    if (filePaths.length > 0 && !filePaths.includes(activeFile)) {
+      setActiveFile(filePaths[0]!);
+    }
+  }, [filePaths, activeFile]);
+
+  // Single canonical 1-based pin numbering shared between canvas markers and Comments panel
+  const pinNumbers = useMemo(() => {
+    const map = new Map<string, number>();
+    let n = 1;
+    for (const a of annotations) {
+      if (a.status === "open") map.set(a.id, n++);
+    }
+    return map;
+  }, [annotations]);
+
+  const isDirty = useMemo(() => {
+    if (!artifact || viewingVersion !== undefined) return false;
+    const saved = artifact.files;
+    const liveKeys = Object.keys(liveFiles);
+    if (liveKeys.length === 0) return false;
+    if (liveKeys.length !== Object.keys(saved).length) return true;
+    return liveKeys.some((k) => liveFiles[k] !== saved[k]);
+  }, [artifact, liveFiles, viewingVersion]);
+
+  const currentEntryContent = useMemo(() => {
+    if (!artifact) return "";
+    return liveFiles[artifact.entryFile] ?? artifact.files[artifact.entryFile] ?? "";
+  }, [artifact, liveFiles]);
+
+  const isMarkdown = artifact?.kind === "markdown";
+  const isMarkdownDeck =
+    artifact?.kind === "deck" && !/\.(tsx|ts|jsx|js)$/i.test(artifact.entryFile);
+  const isDiagram = artifact?.kind === "mermaid" || artifact?.kind === "svg";
+
+  const handlePickAnchor = useCallback((anchor: AnnotationAnchor) => {
+    setPendingAnchor(anchor);
+    setAnnotateMode(false);
+    setInspectorTab("comments");
+    setRailOpen(true);
+  }, []);
+
+  const handleFocusAnnotation = useCallback((ann: AnnotationThread) => {
+    setActiveAnnotationId(ann.id);
+    setFocusNonce((n) => n + 1);
+    setViewMode((m) => (m === "source" ? "preview" : m));
+    if (ann.anchor.slideIndex !== undefined) {
+      setSlideIndex(ann.anchor.slideIndex);
+    }
+    sandboxRef.current?.highlightAnchor(ann.anchor);
+  }, []);
+
+  const handleCapturePng = async () => {
+    if (!artifact) return;
+    let dataUrl: string;
+    if (isDiagram && diagramRef.current) {
+      dataUrl = await diagramRef.current.capturePng();
+    } else if (sandboxRef.current) {
+      dataUrl = await sandboxRef.current.capturePng();
+    } else {
+      throw new Error("PNG capture is available for Canvas, 3D, SVG, and Mermaid artifacts");
+    }
+    const a = document.createElement("a");
+    a.href = dataUrl;
+    a.download = `${artifact.slug}-v${artifact.latestVersion}.png`;
+    a.click();
+  };
+
+  const handleUpdateShare = async (vis: Visibility, slugOverride?: string) => {
+    if (!artifact) return;
+    setShareError(null);
+    try {
+      const res = await api.setShare(artifact.id, vis, slugOverride);
+      await fetchBundle(viewingVersion, true);
+      if (slugOverride && res.artifact.slug !== idOrSlug) {
+        const suffix = embedMode ? "?embed=1" : "";
+        window.history.replaceState({}, "", `/a/${encodeURIComponent(res.artifact.slug)}${suffix}`);
+      }
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : "Failed to update sharing");
+    }
+  };
+
+  if (loading && !artifact) {
+    return (
+      <div className="w-full h-full flex items-center justify-center mono text-xs text-[var(--fg-muted)]">
+        Loading studio…
+      </div>
+    );
+  }
+
+  if (error || !artifact) {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-6">
+        <div className="mono text-xs text-[var(--danger)]">{error ?? "Artifact not found"}</div>
+        <button type="button" onClick={onBack} className="sp-btn sp-btn-ghost">
+          ← Back to Library
+        </button>
+      </div>
+    );
+  }
+
+  const openCommentCount = annotations.filter((a) => a.status === "open").length;
+  const shareUrl = `${location.origin}/s/${artifact.slug}`;
+  const isHistorical = viewingVersion !== undefined;
+  const showEditor = viewMode === "source" || viewMode === "split";
+  const showStage = viewMode === "preview" || viewMode === "split";
+
+  const renderPrimaryStage = () => {
+    if (isMarkdown) {
+      return (
+        <MarkdownView
+          content={currentEntryContent}
+          theme={theme}
+          annotateMode={annotateMode}
+          annotations={annotations}
+          pinNumbers={pinNumbers}
+          activeAnnotationId={activeAnnotationId}
+          focusNonce={focusNonce}
+          onPickAnchor={handlePickAnchor}
+          onSelectAnnotation={(id) => {
+            setActiveAnnotationId(id);
+            setFocusNonce((n) => n + 1);
+            setInspectorTab("comments");
+            setRailOpen(true);
+          }}
+        />
+      );
+    }
+    if (isMarkdownDeck) {
+      return (
+        <DeckView
+          markdown={currentEntryContent}
+          theme={theme}
+          annotateMode={annotateMode}
+          annotations={annotations}
+          pinNumbers={pinNumbers}
+          activeAnnotationId={activeAnnotationId}
+          slideIndex={slideIndex}
+          onSlideChange={setSlideIndex}
+          onPickAnchor={handlePickAnchor}
+          onSelectAnnotation={(id) => {
+            setActiveAnnotationId(id);
+            setInspectorTab("comments");
+            setRailOpen(true);
+          }}
+        />
+      );
+    }
+    if (isDiagram) {
+      return (
+        <DiagramView
+          ref={diagramRef}
+          kind={artifact.kind as "mermaid" | "svg"}
+          content={currentEntryContent}
+          slug={artifact.slug}
+          theme={theme}
+          annotateMode={annotateMode}
+          annotations={annotations}
+          pinNumbers={pinNumbers}
+          activeAnnotationId={activeAnnotationId}
+          onPickAnchor={handlePickAnchor}
+          onSelectAnnotation={(id) => {
+            setActiveAnnotationId(id);
+            setInspectorTab("comments");
+            setRailOpen(true);
+          }}
+        />
+      );
+    }
+    return (
+      <SandboxView
+        ref={sandboxRef}
+        artifactIdOrSlug={artifact.id}
+        files={liveFiles}
+        version={viewingVersion}
+        theme={theme}
+        annotateMode={annotateMode}
+        showPointers={showPointers}
+        annotations={annotations}
+        pinNumbers={pinNumbers}
+        activeAnnotationId={activeAnnotationId}
+        remotePresence={collab.presence}
+        onPickAnchor={handlePickAnchor}
+        onSelectAnnotation={(id) => {
+          setActiveAnnotationId(id);
+          setInspectorTab("comments");
+          setRailOpen(true);
+        }}
+        onPointerMove={(pointerPct) => collab.sendPresence({ pointerPct })}
+        onKvMutated={() => fetchBundle(viewingVersion, true)}
+      />
+    );
+  };
+
+  return (
+    <div className="w-full h-full flex flex-col bg-[var(--bg)] text-[var(--fg)] overflow-hidden pt-safe">
+      {/* Top Swiss Pure Hairline Bar */}
+      <header
+        className={`${
+          isPhone ? "h-11 px-2" : embedMode ? "h-[38px] px-2.5" : "h-10 px-3"
+        } border-b border-[var(--border)] bg-[var(--bg)] flex items-center justify-between gap-2 shrink-0`}
+      >
+        {/* Left: Back + Brand Mark + Title + Version */}
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            type="button"
+            onClick={onBack}
+            className={`${
+              isPhone ? "min-w-[40px] min-h-[40px]" : "p-1"
+            } flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer shrink-0`}
+            title="All artifacts"
+            aria-label="Back to library"
+          >
+            <ArrowLeft size={14} />
+          </button>
+
+          {!isPhone && (
+            <div className="w-5 h-5 rounded-[2px] bg-[var(--accent)] text-[var(--accent-fg)] grid place-items-center shrink-0">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+                <path
+                  d="M2.5 13.5L8 2.5L13.5 13.5M4.8 9.5H11.2"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </div>
+          )}
+
+          <div className="min-w-0 flex items-center gap-1.5">
+            {isDesktop && (
+              <>
+                <span className="text-[12.5px] font-semibold tracking-tight shrink-0">Atelier</span>
+                <span className="text-[var(--fg-muted)] shrink-0">/</span>
+              </>
+            )}
+            <span className="text-[12.5px] font-medium truncate">{artifact.title}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setInspectorTab("history");
+                setRailOpen(true);
+              }}
+              className="mono text-[10px] px-1.5 py-0.5 border border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)] shrink-0 cursor-pointer"
+              title="Revision history"
+            >
+              v{viewingVersion ?? artifact.latestVersion}
+            </button>
+            {/* Compact Live Connection Indicator (always visible on all 3 form factors) */}
+            <span
+              title={
+                isHistorical
+                  ? "Historical read-only view"
+                  : collab.connected
+                    ? `Live synced (${collab.presence.length} online)`
+                    : "Reconnecting…"
+              }
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                isHistorical
+                  ? "bg-[var(--fg-muted)]"
+                  : collab.connected
+                    ? "bg-[var(--live)]"
+                    : "bg-[var(--warn)]"
+              }`}
+            />
+          </div>
+        </div>
+
+        {/* Center: Explicit Render / Split / Raw toggle (visible on Desktop & T3 Side-Browser!) */}
+        {!isPhone && (
+          <div className="flex items-center shrink-0">
+            <div className="sp-seg">
+              <button
+                type="button"
+                data-active={viewMode === "preview"}
+                onClick={() => setViewMode("preview")}
+              >
+                {isMarkdown ? "Rendered" : "Canvas"}
+              </button>
+              {canSplit && (
+                <button
+                  type="button"
+                  data-active={viewMode === "split"}
+                  onClick={() => setViewMode("split")}
+                >
+                  Split
+                </button>
+              )}
+              <button
+                type="button"
+                data-active={viewMode === "source"}
+                onClick={() => setViewMode("source")}
+              >
+                {isMarkdown ? "Raw" : "Code"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Right: Presence + Annotate + Comments + Theme + Share */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {saveToast && (
+            <span className="hidden md:inline mono text-[10px] text-[var(--live)]">
+              {saveToast}
+            </span>
+          )}
+
+          {/* Live Presence Strip */}
+          {!isPhone && collab.presence.length > 0 && (
+            <div className="hidden md:flex items-center gap-1 pr-1.5 border-r border-[var(--border)]">
+              {collab.presence.slice(0, 4).map((actor: PresenceActor) => {
+                const isFollowing = followingActorId === actor.actorId;
+                return (
+                  <button
+                    key={actor.actorId}
+                    type="button"
+                    onClick={() => setFollowingActorId(isFollowing ? null : actor.actorId)}
+                    title={`${actor.label} — ${actor.status ?? actor.activeView} (click to follow)`}
+                    className={`h-6 px-1.5 border rounded-[2px] mono text-[9.5px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                      isFollowing
+                        ? "border-[var(--live)] bg-[var(--bg-subtle)]"
+                        : "border-[var(--border)]"
+                    }`}
+                  >
+                    <span
+                      className="w-1.5 h-1.5 rounded-full"
+                      style={{
+                        background: actor.actorType === "agent" ? "var(--live)" : actor.color,
+                      }}
+                    />
+                    <span>
+                      {actor.actorType === "agent"
+                        ? actor.label
+                        : actor.label.slice(0, 2).toUpperCase()}
+                    </span>
+                  </button>
+                );
+              })}
+
+              {/* Editable own display name trigger */}
+              {editingName ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (nameDraft.trim()) collab.sendPresence({ label: nameDraft.trim() });
+                    setEditingName(false);
+                  }}
+                >
+                  <input
+                    autoFocus
+                    value={nameDraft}
+                    onChange={(e) => setNameDraft(e.target.value)}
+                    onBlur={() => setEditingName(false)}
+                    className="sp-input !py-0.5 !px-1.5 !w-20 !text-[10px] mono"
+                    placeholder="Your name"
+                  />
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNameDraft(collab.localActorLabel);
+                    setEditingName(true);
+                  }}
+                  title="Click to change your collaborator display name"
+                  className="h-6 px-1.5 border border-dashed border-[var(--border)] rounded-[2px] mono text-[9.5px] text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
+                >
+                  {collab.localActorLabel}
+                </button>
+              )}
+
+              {!isMarkdown && !isMarkdownDeck && !isDiagram && (
+                <button
+                  type="button"
+                  onClick={() => setShowPointers((v) => !v)}
+                  className={`h-6 w-6 border rounded-[2px] flex items-center justify-center cursor-pointer ${
+                    showPointers
+                      ? "border-[var(--border)] text-[var(--fg)]"
+                      : "border-[var(--border)] text-[var(--fg-muted)] opacity-50"
+                  }`}
+                  title={showPointers ? "Hide remote pointers" : "Show remote pointers"}
+                >
+                  <MousePointer2 size={11} />
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Quick Render/Raw toggle in phone top bar */}
+          {isPhone && (
+            <button
+              type="button"
+              onClick={() => setViewMode((m) => (m === "source" ? "preview" : "source"))}
+              className="sp-btn sp-btn-ghost min-h-[36px] min-w-[36px] !px-2"
+              title={isMarkdown ? "Toggle Rendered / Raw" : "Toggle Canvas / Code"}
+            >
+              {viewMode === "source" ? <Eye size={14} /> : <Code2 size={14} />}
+            </button>
+          )}
+
+          {/* Desktop & T3 Side-Browser actions */}
+          {!isPhone && (
+            <>
+              <button
+                type="button"
+                data-active={annotateMode}
+                onClick={() => {
+                  if (viewMode === "source") setViewMode("preview");
+                  setAnnotateMode((v) => !v);
+                }}
+                className="sp-btn sp-btn-ghost !py-1.5"
+                title="Annotate any element or text (A)"
+              >
+                <Pin size={12} />
+                {isDesktop && <span>Annotate</span>}
+              </button>
+
+              <button
+                type="button"
+                data-active={railOpen}
+                onClick={() => setRailOpen((v) => !v)}
+                className="sp-btn sp-btn-ghost !py-1.5"
+                title="Toggle Comments & Inspector (R)"
+              >
+                <MessageSquare size={12} />
+                {isDesktop && <span>Comments</span>}
+                {openCommentCount > 0 && (
+                  <span className="mono text-[10px]">({openCommentCount})</span>
+                )}
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            className={`sp-btn sp-btn-ghost ${isPhone ? "min-h-[36px] min-w-[36px] !px-2" : "!px-2 !py-1.5"}`}
+            title="Toggle Light / Dark"
+          >
+            {theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
+          </button>
+
+          {!isPhone && (
+            <button
+              type="button"
+              onClick={() => setShareOpen(true)}
+              className="sp-btn sp-btn-solid !py-1.5"
+            >
+              Share
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Follow Mode Banner */}
+      {followedActor && (
+        <div className="px-3 py-1 border-b border-[var(--border)] bg-[var(--bg-subtle)] flex items-center justify-between text-[11px] shrink-0">
+          <span className="inline-flex items-center gap-1.5 mono">
+            <span className="w-1.5 h-1.5 rounded-full bg-[var(--live)]" />
+            Following <strong>{followedActor.label}</strong>
+            {followedActor.status ? ` · ${followedActor.status}` : ""}
+          </span>
+          <button
+            type="button"
+            onClick={() => setFollowingActorId(null)}
+            className="sp-btn sp-btn-ghost !py-0.5 !px-2 !text-[10px]"
+          >
+            Stop
+          </button>
+        </div>
+      )}
+
+      {/* Historical Version Banner */}
+      {isHistorical && (
+        <div className="px-3 py-1.5 border-b border-[var(--border)] bg-[var(--bg-subtle)] flex items-center justify-between text-[11px] shrink-0">
+          <span className="mono">
+            Viewing historical revision <strong>v{viewingVersion}</strong> (read-only)
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                await api.restoreRevision(artifact.id, viewingVersion);
+                setViewingVersion(undefined);
+                await fetchBundle(undefined, false);
+              }}
+              className="sp-btn sp-btn-solid !py-1 !px-2 !text-[10.5px]"
+            >
+              Restore v{viewingVersion}
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewingVersion(undefined)}
+              className="sp-btn sp-btn-ghost !py-1 !px-2 !text-[10.5px]"
+            >
+              Back to latest
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Edge-to-Edge Workspace (ZERO outer padding; persistent CollabEditor across Split/Source!) */}
+      <div className="relative flex-1 min-h-0 flex overflow-hidden">
+        <div className="flex-1 min-w-0 h-full flex overflow-hidden">
+          {showEditor && (
+            <div
+              className={`h-full min-w-0 overflow-hidden ${
+                viewMode === "split" ? "w-1/2 border-r border-[var(--border)]" : "w-full"
+              }`}
+            >
+              <React.Suspense
+                fallback={
+                  <div className="w-full h-full flex items-center justify-center mono text-xs text-[var(--fg-muted)]">
+                    Loading editor…
+                  </div>
+                }
+              >
+                <CollabEditor
+                  filePaths={filePaths}
+                  activeFile={activeFile || artifact.entryFile}
+                  theme={theme}
+                  readOnlyContent={
+                    isHistorical
+                      ? artifact.files[activeFile || artifact.entryFile] ?? ""
+                      : undefined
+                  }
+                  synced={collab.synced}
+                  awareness={collab.awareness}
+                  onSelectFile={setActiveFile}
+                  getYText={collab.getYText}
+                  onAddFile={(fp) => collab.addVirtualFile(fp, "")}
+                  onDeleteFile={(fp) => collab.deleteVirtualFile(fp)}
+                  onSaveCheckpoint={handleSaveCheckpoint}
+                  saving={saving}
+                  dirty={isDirty}
+                />
+              </React.Suspense>
+            </div>
+          )}
+
+          {showStage && (
+            <div className={`h-full min-w-0 overflow-hidden ${viewMode === "split" ? "w-1/2" : "w-full"}`}>
+              {renderPrimaryStage()}
+            </div>
+          )}
+        </div>
+
+        {/* Desktop Docked Inspector Rail (>= 1024px and not ?embed=1) */}
+        {railOpen && isDesktop && (
+          <aside className="w-[330px] shrink-0 h-full border-l border-[var(--border)] bg-[var(--bg)]">
+            <InspectorPanel
+              artifact={artifact}
+              annotations={annotations}
+              pinNumbers={pinNumbers}
+              diff={diff}
+              kv={kv}
+              presence={collab.presence}
+              activeTab={inspectorTab}
+              onTabChange={setInspectorTab}
+              pendingAnchor={pendingAnchor}
+              onClearPendingAnchor={() => setPendingAnchor(null)}
+              activeAnnotationId={activeAnnotationId}
+              onFocusAnnotation={handleFocusAnnotation}
+              onRefresh={() => fetchBundle(viewingVersion, true)}
+              onRestoreVersion={async (v) => {
+                await api.restoreRevision(artifact.id, v);
+                setViewingVersion(undefined);
+                await fetchBundle(undefined, false);
+              }}
+              onSelectVersion={setViewingVersion}
+              viewingVersion={viewingVersion}
+              onCapturePng={!isMarkdown && !isMarkdownDeck ? handleCapturePng : undefined}
+              onClose={() => setRailOpen(false)}
+            />
+          </aside>
+        )}
+
+        {/* Overlay Drawer for T3 Side-Browser (?embed=1), Tablet, and Phone */}
+        {railOpen && !isDesktop && (
+          <div
+            className="absolute inset-0 z-30 flex justify-end bg-black/30"
+            onClick={() => setRailOpen(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:w-[340px] h-full border-l border-[var(--border)] bg-[var(--bg)]"
+            >
+              <InspectorPanel
+                artifact={artifact}
+                annotations={annotations}
+                pinNumbers={pinNumbers}
+                diff={diff}
+                kv={kv}
+                presence={collab.presence}
+                activeTab={inspectorTab}
+                onTabChange={setInspectorTab}
+                pendingAnchor={pendingAnchor}
+                onClearPendingAnchor={() => setPendingAnchor(null)}
+                activeAnnotationId={activeAnnotationId}
+                onFocusAnnotation={(ann) => {
+                  handleFocusAnnotation(ann);
+                  setRailOpen(false);
+                }}
+                onRefresh={() => fetchBundle(viewingVersion, true)}
+                onRestoreVersion={async (v) => {
+                  await api.restoreRevision(artifact.id, v);
+                  setViewingVersion(undefined);
+                  await fetchBundle(undefined, false);
+                }}
+                onSelectVersion={setViewingVersion}
+                viewingVersion={viewingVersion}
+                onCapturePng={!isMarkdown && !isMarkdownDeck ? handleCapturePng : undefined}
+                onClose={() => setRailOpen(false)}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Phone-Native Thumb-Zone Bottom Bar (STRICTLY < 520px and NEVER in ?embed=1) */}
+      {isPhone && (
+        <nav className="border-t border-[var(--border)] bg-[var(--bg)] grid grid-cols-5 pb-safe shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setViewMode("preview");
+              setRailOpen(false);
+            }}
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold border-r border-[var(--border-subtle)] ${
+              viewMode === "preview" && !railOpen && !annotateMode
+                ? "bg-[var(--bg-subtle)] text-[var(--fg)]"
+                : "text-[var(--fg-muted)]"
+            }`}
+          >
+            <Eye size={15} />
+            <span>{isMarkdown ? "Render" : "Canvas"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setViewMode("preview");
+              setRailOpen(false);
+              setAnnotateMode((v) => !v);
+            }}
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold border-r border-[var(--border-subtle)] ${
+              annotateMode
+                ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                : "text-[var(--fg-muted)]"
+            }`}
+          >
+            <Pin size={15} />
+            <span>Pin</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setInspectorTab("comments");
+              setRailOpen((v) => !v);
+            }}
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold border-r border-[var(--border-subtle)] ${
+              railOpen ? "bg-[var(--bg-subtle)] text-[var(--fg)]" : "text-[var(--fg-muted)]"
+            }`}
+          >
+            <MessageSquare size={15} />
+            <span>{openCommentCount ? `Review (${openCommentCount})` : "Review"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setViewMode("source");
+              setRailOpen(false);
+              setAnnotateMode(false);
+            }}
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold border-r border-[var(--border-subtle)] ${
+              viewMode === "source" && !railOpen
+                ? "bg-[var(--bg-subtle)] text-[var(--fg)]"
+                : "text-[var(--fg-muted)]"
+            }`}
+          >
+            <Code2 size={15} />
+            <span>{isMarkdown ? "Raw" : "Code"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShareOpen(true)}
+            className="min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold text-[var(--fg-muted)]"
+          >
+            <Share2 size={15} />
+            <span>Share</span>
+          </button>
+        </nav>
+      )}
+
+      {/* Share Dialog (Visibility + Custom Slug + Safe Clipboard Fallback) */}
+      {shareOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShareOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-md bg-[var(--bg)] border border-[var(--border)] p-5 flex flex-col gap-4 pb-safe"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-[14px] font-semibold m-0">Share Artifact</h2>
+              <button
+                type="button"
+                onClick={() => setShareOpen(false)}
+                className="p-1 text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  ["private", "Private", Lock],
+                  ["unlisted", "Unlisted", Globe],
+                  ["public", "Public", Globe],
+                ] as const
+              ).map(([vis, label, Icon]) => (
+                <button
+                  key={vis}
+                  type="button"
+                  onClick={() => handleUpdateShare(vis)}
+                  className={`p-2.5 border text-left cursor-pointer flex items-center gap-2 ${
+                    artifact.visibility === vis
+                      ? "border-[var(--fg)] bg-[var(--bg-subtle)]"
+                      : "border-[var(--border)]"
+                  }`}
+                >
+                  <Icon size={13} />
+                  <span className="text-[12px] font-semibold">{label}</span>
+                </button>
+              ))}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (shareSlugDraft.trim() && shareSlugDraft.trim() !== artifact.slug) {
+                  handleUpdateShare(artifact.visibility, shareSlugDraft.trim());
+                }
+              }}
+              className="flex flex-col gap-1.5"
+            >
+              <label className="text-[11px] font-semibold text-[var(--fg-muted)]">
+                Custom slug
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  value={shareSlugDraft}
+                  onChange={(e) => setShareSlugDraft(e.target.value)}
+                  className="sp-input mono !text-[11.5px]"
+                />
+                <button
+                  type="submit"
+                  disabled={shareSlugDraft.trim() === artifact.slug}
+                  className="sp-btn sp-btn-ghost !px-3"
+                >
+                  Save
+                </button>
+              </div>
+              {shareError && <div className="mono text-[10.5px] text-[var(--danger)]">{shareError}</div>}
+            </form>
+
+            {artifact.visibility !== "private" ? (
+              <div className="flex flex-col gap-2">
+                <div className="text-[11px] text-[var(--fg-muted)]">
+                  Read-only public link (opaque-origin sandboxed):
+                </div>
+                <div className="flex gap-1.5">
+                  <input readOnly value={shareUrl} className="sp-input mono !text-[11px]" />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyText(shareUrl);
+                      if (ok) {
+                        setShareCopied(true);
+                        setTimeout(() => setShareCopied(false), 1800);
+                      }
+                    }}
+                    className="sp-btn sp-btn-solid !px-3"
+                  >
+                    {shareCopied ? <Check size={13} /> : <Copy size={13} />}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="text-[11.5px] text-[var(--fg-muted)]">
+                Switch to <strong>Unlisted</strong> or <strong>Public</strong> to enable{" "}
+                <code className="mono">/s/{artifact.slug}</code>.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
