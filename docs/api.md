@@ -1,0 +1,128 @@
+# Navuln Atelier — API & Protocol Reference (v0.0.1)
+
+This document defines the complete HTTP REST API, Streamable HTTP MCP interface, WebSocket multiplayer protocol, and `window.atelier` sandbox SDK.
+
+---
+
+## 1. Authentication & Security Boundaries
+
+| Mode | Studio & `/api/*` & `/mcp` & `/ws` | Public `/s/:slug` & `/api/public/*` | Binary Blobs `/blob/:token/:filename` |
+| :--- | :--- | :--- | :--- |
+| `ATELIER_MODE=local` | Open on allowed local origins (no login friction) | Unlisted & public artifacts | Token-gated, `CSP: default-src 'none'; sandbox` |
+| `ATELIER_MODE=production` | Requires `HttpOnly; SameSite=Lax` owner cookie (`POST /api/auth/login`) **or** `Authorization: Bearer <ATELIER_API_KEY>` | Unauthenticated read-only access for `visibility in ('unlisted', 'public')` only; strips `project`, `threadId`, annotations | Token-gated; `Cache-Control: private, no-store` for private artifacts; tokens rotate on overwrite and when reverting to `private` |
+
+- **CORS & WebSocket Origin:** Restricted to `ATELIER_PUBLIC_URL` (plus `ATELIER_ALLOWED_ORIGINS` and local dev ports in `local` mode). Arbitrary cross-origin browser requests with credentials are rejected (`403`).
+- **Error Envelope:** All errors return JSON `{ "error": "<human-readable message>", "code"?: "<MACHINE_CODE>", "details"?: ... }`.
+
+---
+
+## 2. REST API
+
+### Health & Session
+- `GET /api/health` → `{ ok, name, mode, version }`
+- `GET /api/auth/session` → `{ mode, authenticated, publicUrl, t3DispatchConfigured }`
+- `POST /api/auth/login` — Body: `{ secret }` (rate-limited: 10 attempts / 5 min) → sets `atelier_session` cookie.
+- `POST /api/auth/logout` → clears session cookie.
+
+### Artifacts & Revisions (Owner Auth)
+- `GET /api/artifacts` — Query: `q`, `kind`, `project`, `threadId`, `visibility` → `{ artifacts: ArtifactSummary[] }`
+- `POST /api/artifacts` — Body: `CreateArtifactInput` (`title`, `kind`, `content` or `files`, optional `slug`, `project`, `threadId`, `tags`, `visibility`) → `201 { artifact }` (returns `409 CONFLICT` on duplicate slug)
+- `GET /api/artifacts/:idOrSlug` — Query: `?v=<version>` → `{ artifact, annotations, diff, kv, presence }`. Note `artifact.latestVersion` always reports the head version while `artifact.viewingVersion` reports the inspected revision.
+- `PATCH /api/artifacts/:idOrSlug` (or `PUT`) — Partial metadata or file updates (`content`, `files`, `deleteFiles`, `replaceAll`, `title`, `project`, `threadId`, `tags`, `message`). Flushes live human Yjs edits first and syncs deltas live.
+- `POST /api/artifacts/:idOrSlug/patch` — Targeted search/replace edits `{ filePath?, edits: [{ oldStr, newStr, replaceAll? }], message? }`. Returns `409` with latest file content on conflict.
+- `DELETE /api/artifacts/:idOrSlug` → `{ ok: true }` (evicts live Yjs room).
+- `POST /api/artifacts/:idOrSlug/checkpoint` — Flushes live human Yjs buffer into an immutable revision (`{ saved, artifact }`).
+- `POST /api/artifacts/:idOrSlug/revisions/:version/restore` → creates a new revision matching `:version` and syncs live editors.
+- `GET /api/artifacts/:idOrSlug/diff` — Query: `?from=<v>&to=<v>` (defaults to latest `agent` revision → latest live state) → `{ fromVersion, toVersion, diff }`.
+- `PUT /api/artifacts/:idOrSlug/share` (or `POST`) — Body: `{ visibility: "private" | "unlisted" | "public", slug? }` → `{ artifact, shareUrl }`.
+
+### Sandboxed Rendering & Exports
+- `POST /api/artifacts/:idOrSlug/sandbox` — Body: `{ files?, version?, theme, nonce? }` → `{ nonce, html, compileMs, cached }`.
+- `GET /api/artifacts/:idOrSlug/export/html?theme=light|dark` → downloadable standalone `.html`.
+- `GET /api/artifacts/:idOrSlug/export/zip` → downloadable `.zip` containing normalized source files, all attached binary assets under `assets/`, and `README.md`.
+
+### Threaded Comments & Pinned Annotations
+- `GET /api/artifacts/:idOrSlug/annotations?status=open|resolved` → `{ annotations: AnnotationThread[] }`
+- `POST /api/artifacts/:idOrSlug/annotations` — Body: `{ anchor, body, authorType?, authorLabel? }` → `201 { annotation }`
+- `POST /api/annotations/:annotationId/replies` — Body: `{ body, authorType?, authorLabel? }` → `{ annotation }`
+- `POST /api/annotations/:annotationId/resolve` — Body: `{ resolved: boolean, note?, authorType?, authorLabel? }` → `{ annotation }`
+- `DELETE /api/annotations/:annotationId` → `{ ok: true }`
+
+### Feedback Queue & Prompt Generation
+- `GET /api/artifacts/:idOrSlug/feedback/prompt?summary=...` → `{ prompt: string }`
+- `POST /api/artifacts/:idOrSlug/feedback` — Body: `{ summary?, threadId?, includeDiff?, annotationIds? }` → `201 { dispatch, bridge }`. Queues feedback for MCP `read_feedback` and optionally pushes to `ATELIER_T3_DISPATCH_URL`.
+- `GET /api/artifacts/:idOrSlug/feedback` → `{ dispatches: FeedbackDispatch[] }`
+
+### Binary Assets & Artifact-Scoped KV
+- `POST /api/artifacts/:idOrSlug/assets` — Accepts `multipart/form-data` (`file`) or JSON `{ filename, mimeType?, base64 }` → `201 { asset }`.
+- `DELETE /api/assets/:assetId` → `{ ok: true }`
+- `GET /blob/:token/:filename` — Serves binary asset with `Access-Control-Allow-Origin: *`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` (forces `Content-Disposition: attachment` for SVG/PDF).
+- `GET /api/artifacts/:idOrSlug/kv` → `{ entries: KvEntry[] }`
+- `GET /api/artifacts/:idOrSlug/kv/:key` → `{ key, found, value }`
+- `PUT /api/artifacts/:idOrSlug/kv/:key` — Body: `{ value }` (512 KB max) → `{ entry }`
+- `DELETE /api/artifacts/:idOrSlug/kv/:key` → `{ deleted }`
+
+### Public Unauthenticated Endpoints
+- `GET /api/public/artifacts/:slug?v=<version>`
+- `GET /api/public/artifacts/:slug/sandbox?theme=light|dark&nonce=...&v=<version>`
+- `GET /api/public/artifacts/:slug/export/html?theme=light|dark&v=<version>`
+
+---
+
+## 3. MCP Server (`/mcp` & `bun run mcp`)
+
+Endpoint: `POST /mcp` (Streamable HTTP JSON-RPC 2.0). For stdio-only harnesses, run `bun run mcp` (`apps/server/src/mcp/stdio.ts`), which proxies directly to `${ATELIER_URL}/mcp` so live WebSocket sync and agent presence stay unified.
+
+| Tool | Description |
+| :--- | :--- |
+| `create_artifact` | Create single-file (`content`) or multi-file (`files`) artifact. Returns `id`, `slug`, `studioUrl`, `embedUrl` (`?embed=1`), `shareUrl`. |
+| `update_artifact` | Update metadata or files (`content` shorthand or `files` map). Streams CRDT deltas live without clobbering human cursors. |
+| `patch_artifact` | Targeted `{ oldStr, newStr, replaceAll? }` edits on `filePath` (defaults to `entryFile`). Returns surrounding conflict snippet if stale. |
+| `get_artifact` | Read metadata, live files (or pinned `version`), revisions, assets, and URLs. |
+| `list_artifacts` | Filter artifacts by `project`, `threadId`, `kind`, `query`, `limit`. |
+| `delete_artifact` | Delete artifact and evict its live multiplayer room. |
+| `restore_revision` | Restore a previous version into a new head revision and sync live editors. |
+| `get_diff` | Compact unified diff (`fromVersion`, `toVersion`, `additions`, `deletions`, `changedFiles`, `unified`). Defaults to latest agent revision → latest live state. |
+| `read_feedback` | Compact bundle of open comments/pinned threads, unified human edit diff, recent dispatches, and `formattedMarkdown`. |
+| `create_annotation` | Post an agent comment or question in the Comments panel without editing content. |
+| `reply_annotation` | Reply inside an existing comment/annotation thread. |
+| `resolve_annotation` | Resolve or reopen a thread with an optional final reply `note`. |
+| `upload_asset` | Attach `.glb`, images, JSON, etc. via `base64` (MIME auto-inferred from extension; `localPath` requires `ATELIER_LOCAL_ASSET_ROOTS`). |
+| `artifact_kv` | `list`, `get`, `set`, or `delete` persisted `window.atelier.storage` keys. |
+| `set_share` | Set `private`, `unlisted`, or `public` visibility (and optional custom `slug`). |
+
+Every read/write/comment tool call automatically updates live agent presence (`● T3 Agent`) with a 45s TTL—zero heartbeat or CRDT ceremony required.
+
+---
+
+## 4. WebSocket Multiplayer Protocol (`/ws?artifactId=<idOrSlug>`)
+
+- **Server → Client:**
+  - `init`: `{ artifactId, yjsStateBase64, presence, latestVersion }`
+  - `yjs_update`: `{ updateBase64, origin? }`
+  - `awareness_update`: `{ updateBase64 }` (CodeMirror remote cursors & selections via `y-protocols/awareness`)
+  - `presence_state`: `{ presence: PresenceActor[] }`
+  - `artifact_event`: `{ event, artifactId, version?, actorLabel? }`
+- **Client → Server:**
+  - `yjs_sync_step1`: `{ stateVectorBase64 }`
+  - `yjs_update`: `{ updateBase64 }`
+  - `awareness_update`: `{ updateBase64 }`
+  - `presence_update`: `{ actor }` (server enforces per-socket `actorId` and `actorType: "human"`)
+  - `ping` → `pong`
+
+---
+
+## 5. Sandbox SDK (`window.atelier`)
+
+Available automatically inside `html`, `react`, `3d`, and TSX `deck` sandboxes (running in opaque `null`-origin `srcdoc` iframes communicating via nonce-authenticated `postMessage`):
+
+```ts
+window.atelier.artifact          // { id, slug, title, kind, version }
+window.atelier.theme             // "light" | "dark"
+window.atelier.onThemeChange(cb) // returns unsubscribe()
+window.atelier.assets.url(name)  // resolves uploaded asset filename -> CORS URL
+await window.atelier.storage.get(key)
+await window.atelier.storage.set(key, value)
+await window.atelier.storage.delete(key)
+await window.atelier.storage.list()
+```

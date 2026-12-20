@@ -1,0 +1,1114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Navuln Atelier — Artifact Types (Swiss Pure)</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    --sp-bg: #FFFFFF;
+    --sp-subtle: #F4F4F5;
+    --sp-stage: #FAFAFB;
+    --sp-fg: #000000;
+    --sp-muted: #666666;
+    --sp-border: #E5E5E5;
+    --sp-hairline: #EFEFEF;
+    --sp-accent: #000000;
+    --sp-accent-fg: #FFFFFF;
+    --sp-live: #16A34A;
+    --sp-hl: rgba(22, 163, 74, 0.13);
+    --sp-pin-hl: rgba(0, 0, 0, 0.08);
+    --sp-radius: 2px;
+    --sp-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, monospace;
+
+    width: 100%;
+    background: var(--sp-bg);
+    color: var(--sp-fg);
+    border: 1px solid var(--sp-border);
+    border-radius: 2px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+  .app.dark {
+    --sp-bg: #000000;
+    --sp-subtle: #121212;
+    --sp-stage: #08080A;
+    --sp-fg: #FFFFFF;
+    --sp-muted: #888888;
+    --sp-border: #242424;
+    --sp-hairline: #181818;
+    --sp-accent: #FFFFFF;
+    --sp-accent-fg: #000000;
+    --sp-live: #22C55E;
+    --sp-hl: rgba(34, 197, 94, 0.18);
+    --sp-pin-hl: rgba(255, 255, 255, 0.14);
+  }
+
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 99px;
+    background: var(--sp-live);
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .mono {
+    font-family: var(--sp-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Artifact Tab Strip (flush hairline file bar) */
+  .kind-strip {
+    height: 32px;
+    border-bottom: 1px solid var(--sp-border);
+    background: var(--sp-subtle);
+    display: flex;
+    align-items: stretch;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .kind-strip::-webkit-scrollbar { display: none; }
+  .k-tab {
+    appearance: none;
+    border: 0;
+    border-right: 1px solid var(--sp-border);
+    background: transparent;
+    color: var(--sp-muted);
+    font-size: 11px;
+    font-weight: 550;
+    padding: 0 12px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  .k-tab:hover { color: var(--sp-fg); }
+  .k-tab.active {
+    background: var(--sp-bg);
+    color: var(--sp-fg);
+    font-weight: 650;
+    box-shadow: inset 0 -1px 0 var(--sp-bg);
+  }
+  .k-ext {
+    font-family: var(--sp-mono);
+    font-size: 9.5px;
+    color: var(--sp-muted);
+    opacity: 0.8;
+  }
+
+  /* Primary 40px Swiss Pure Studio Bar */
+  .bar {
+    height: 40px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--sp-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: var(--sp-bg);
+  }
+  .left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .mark {
+    width: 20px;
+    height: 20px;
+    border-radius: var(--sp-radius);
+    background: var(--sp-accent);
+    color: var(--sp-accent-fg);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .crumb {
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .crumb strong { font-weight: 650; letter-spacing: -0.02em; }
+  .crumb span { color: var(--sp-muted); overflow: hidden; text-overflow: ellipsis; }
+
+  .seg {
+    display: flex;
+    background: var(--sp-subtle);
+    padding: 2px;
+    border-radius: var(--sp-radius);
+    gap: 2px;
+  }
+  .seg button {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--sp-muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: var(--sp-radius);
+    cursor: pointer;
+  }
+  .seg button.active {
+    background: var(--sp-bg);
+    color: var(--sp-fg);
+    box-shadow: 0 0 0 1px var(--sp-border);
+  }
+
+  .right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .presence {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding-right: 6px;
+    border-right: 1px solid var(--sp-border);
+  }
+  .p-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-family: var(--sp-mono);
+    font-size: 9.5px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border: 1px solid var(--sp-border);
+    border-radius: var(--sp-radius);
+    white-space: nowrap;
+  }
+  .p-av {
+    width: 20px;
+    height: 20px;
+    border: 1px solid var(--sp-border);
+    border-radius: var(--sp-radius);
+    font-family: var(--sp-mono);
+    font-size: 9px;
+    font-weight: 650;
+    display: grid;
+    place-items: center;
+    color: var(--sp-muted);
+  }
+  .ibtn {
+    appearance: none;
+    border: 1px solid var(--sp-border);
+    background: transparent;
+    color: var(--sp-fg);
+    font-family: var(--sp-mono);
+    font-size: 10px;
+    font-weight: 600;
+    height: 24px;
+    padding: 0 7px;
+    border-radius: var(--sp-radius);
+    cursor: pointer;
+  }
+  .ibtn.active { background: var(--sp-subtle); }
+  .btn-solid {
+    appearance: none;
+    border: 1px solid var(--sp-accent);
+    background: var(--sp-accent);
+    color: var(--sp-accent-fg);
+    font-size: 11px;
+    font-weight: 600;
+    height: 24px;
+    padding: 0 10px;
+    border-radius: var(--sp-radius);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-ghost {
+    appearance: none;
+    border: 1px solid var(--sp-border);
+    background: transparent;
+    color: var(--sp-fg);
+    font-size: 11px;
+    font-weight: 550;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--sp-radius);
+    cursor: pointer;
+  }
+
+  /* Main Studio Workspace */
+  .main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 210px;
+    height: 410px;
+  }
+  .main.rail-closed { grid-template-columns: minmax(0, 1fr); }
+  .main.rail-closed .rail { display: none; }
+  @media (max-width: 580px) {
+    .main { grid-template-columns: minmax(0, 1fr); height: auto; }
+    .seg, .presence { display: none; }
+    .stage { min-height: 330px; }
+  }
+
+  .stage {
+    position: relative;
+    background: var(--sp-bg);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* Artifact Panels */
+  .art-panel {
+    display: none;
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+  .art-panel.active { display: flex; flex-direction: column; }
+
+  /* ============================
+     1. MARKDOWN WORKSPACE
+     ============================ */
+  .md-layout {
+    flex: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    height: 100%;
+    overflow: hidden;
+  }
+  .md-layout.split {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .md-source {
+    display: none;
+    border-right: 1px solid var(--sp-border);
+    background: var(--sp-bg);
+    padding: 12px 14px;
+    font-family: var(--sp-mono);
+    font-size: 10.5px;
+    line-height: 1.7;
+    overflow-y: auto;
+    white-space: pre-wrap;
+  }
+  .md-layout.split .md-source,
+  .md-layout.source-only .md-source {
+    display: block;
+  }
+  .md-layout.source-only .md-source { border-right: 0; }
+  .md-layout.source-only .md-rendered { display: none; }
+
+  .md-rendered {
+    padding: 16px 22px 18px;
+    overflow-y: auto;
+    background: var(--sp-bg);
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .md-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--sp-mono);
+    font-size: 9.5px;
+    color: var(--sp-muted);
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--sp-hairline);
+  }
+  .md-h1 {
+    font-size: 18px;
+    font-weight: 680;
+    letter-spacing: -0.03em;
+    margin: 0;
+    line-height: 1.2;
+  }
+  .md-h2 {
+    font-size: 13px;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    margin: 4px 0 0;
+  }
+  .md-p {
+    font-size: 12px;
+    line-height: 1.62;
+    color: var(--sp-fg);
+    margin: 0;
+  }
+  .md-p code {
+    font-family: var(--sp-mono);
+    font-size: 10.5px;
+    background: var(--sp-subtle);
+    padding: 1px 4px;
+    border-radius: 2px;
+  }
+  .pin-quote {
+    background: var(--sp-pin-hl);
+    border-bottom: 1.5px solid var(--sp-fg);
+    padding: 0 2px;
+  }
+  .pin-inline {
+    display: inline-grid;
+    place-items: center;
+    width: 15px;
+    height: 15px;
+    border-radius: 99px;
+    background: var(--sp-accent);
+    color: var(--sp-accent-fg);
+    font-family: var(--sp-mono);
+    font-size: 9px;
+    font-weight: 700;
+    vertical-align: middle;
+    margin-left: 3px;
+  }
+  .agent-caret {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    vertical-align: baseline;
+    margin-left: 2px;
+  }
+  .agent-caret::before {
+    content: '';
+    display: inline-block;
+    width: 2px;
+    height: 13px;
+    background: var(--sp-live);
+    vertical-align: text-bottom;
+  }
+  .agent-caret::after {
+    content: 'T3 Agent';
+    background: var(--sp-live);
+    color: #FFFFFF;
+    font-family: var(--sp-mono);
+    font-size: 8.5px;
+    font-weight: 600;
+    line-height: 1;
+    padding: 2px 4px;
+    border-radius: 2px;
+    white-space: nowrap;
+  }
+  .agent-live-span {
+    background: var(--sp-hl);
+    padding: 0 2px;
+  }
+
+  .md-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+  }
+  .md-table th, .md-table td {
+    text-align: left;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--sp-border);
+  }
+  .md-table th {
+    font-family: var(--sp-mono);
+    font-size: 9.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--sp-muted);
+    background: var(--sp-subtle);
+  }
+  .md-table td:last-child { font-family: var(--sp-mono); font-size: 10.5px; }
+
+  .md-math {
+    border-left: 2px solid var(--sp-fg);
+    padding: 6px 12px;
+    background: var(--sp-subtle);
+    font-family: Georgia, serif;
+    font-style: italic;
+    font-size: 12.5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .md-math span:last-child {
+    font-family: var(--sp-mono);
+    font-style: normal;
+    font-size: 9.5px;
+    color: var(--sp-muted);
+  }
+  .src-add {
+    background: var(--sp-hl);
+    display: inline;
+  }
+  .src-dim { color: var(--sp-muted); }
+
+  /* ============================
+     2. REACT INTERACTIVE APP
+     ============================ */
+  .react-stage {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    background: var(--sp-bg);
+  }
+  .react-top {
+    padding: 14px 18px 10px;
+    border-bottom: 1px solid var(--sp-hairline);
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+  .react-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    border-bottom: 1px solid var(--sp-border);
+  }
+  .react-kpi {
+    padding: 12px 16px;
+    border-right: 1px solid var(--sp-hairline);
+  }
+  .react-kpi:last-child { border-right: 0; }
+  .kpi-k { font-family: var(--sp-mono); font-size: 9.5px; color: var(--sp-muted); text-transform: uppercase; }
+  .kpi-v { font-family: var(--sp-mono); font-size: 20px; font-weight: 650; margin-top: 3px; letter-spacing: -0.03em; }
+  .react-controls {
+    padding: 14px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    flex: 1;
+  }
+  .slider-row {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .slider-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+  }
+  .slider-row input[type="range"] {
+    width: 100%;
+    accent-color: var(--sp-fg);
+    margin: 0;
+  }
+  .bar-viz {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .bar-track {
+    height: 10px;
+    background: var(--sp-subtle);
+    border-radius: 2px;
+    overflow: hidden;
+    display: flex;
+  }
+  .bar-fill-a { background: var(--sp-fg); transition: width 120ms ease; }
+  .bar-fill-b { background: var(--sp-live); transition: width 120ms ease; }
+
+  /* ============================
+     3. PRESENTATION DECK
+     ============================ */
+  .deck-stage {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    background: var(--sp-bg);
+    position: relative;
+  }
+  .slide-body {
+    flex: 1;
+    padding: 24px 28px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 12px;
+    position: relative;
+  }
+  .slide-num {
+    font-family: var(--sp-mono);
+    font-size: 10px;
+    color: var(--sp-muted);
+    letter-spacing: 0.08em;
+  }
+  .slide-h1 {
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.035em;
+    line-height: 1.12;
+    margin: 0;
+    max-width: 18ch;
+  }
+  .slide-sub {
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--sp-muted);
+    max-width: 44ch;
+    margin: 0;
+  }
+  .slide-cols {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    border-top: 1px solid var(--sp-border);
+    padding-top: 12px;
+    gap: 14px;
+    margin-top: 6px;
+  }
+  .slide-bar {
+    height: 36px;
+    border-top: 1px solid var(--sp-border);
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--sp-mono);
+    font-size: 10.5px;
+  }
+
+  /* ============================
+     4. MERMAID / SVG DIAGRAM
+     ============================ */
+  .diag-stage {
+    flex: 1;
+    position: relative;
+    background: var(--sp-stage);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .diag-hud {
+    position: absolute;
+    bottom: 10px;
+    right: 12px;
+    display: inline-flex;
+    align-items: center;
+    background: var(--sp-bg);
+    border: 1px solid var(--sp-border);
+    border-radius: 2px;
+  }
+  .diag-hud span {
+    font-family: var(--sp-mono);
+    font-size: 9.5px;
+    padding: 3px 7px;
+    border-right: 1px solid var(--sp-border);
+    color: var(--sp-muted);
+  }
+  .diag-hud span:last-child { border-right: 0; color: var(--sp-fg); }
+
+  /* ============================
+     5. 3D SCENE (FULL-BLEED)
+     ============================ */
+  .scene-stage {
+    flex: 1;
+    position: relative;
+    background: var(--sp-stage);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .hud-tl { position: absolute; top: 12px; left: 14px; z-index: 2; }
+  .hud-k { font-family: var(--sp-mono); font-size: 9.5px; color: var(--sp-muted); display: inline-flex; align-items: center; gap: 5px; }
+  .hud-t { font-size: 15px; font-weight: 650; letter-spacing: -0.02em; margin-top: 2px; }
+  .hud-tr {
+    position: absolute; top: 12px; right: 12px; z-index: 2;
+    font-family: var(--sp-mono); font-size: 9.5px; color: var(--sp-muted);
+    background: var(--sp-bg); border: 1px solid var(--sp-border); padding: 2px 6px;
+  }
+  .hud-bottom {
+    position: absolute; bottom: 0; left: 0; right: 0;
+    display: flex; justify-content: space-between; padding: 7px 14px;
+    border-top: 1px solid var(--sp-hairline);
+    background: color-mix(in srgb, var(--sp-bg) 90%, transparent);
+    font-family: var(--sp-mono); font-size: 11px;
+  }
+
+  .pin-float {
+    position: absolute;
+    width: 21px;
+    height: 21px;
+    border-radius: 99px;
+    background: var(--sp-accent);
+    color: var(--sp-accent-fg);
+    font-family: var(--sp-mono);
+    font-size: 10px;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+    box-shadow: 0 0 0 2px var(--sp-bg);
+    z-index: 3;
+  }
+
+  /* Flush Right Hairline Review Rail */
+  .rail {
+    border-left: 1px solid var(--sp-border);
+    background: var(--sp-bg);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  @media (max-width: 580px) {
+    .rail { border-left: 0; border-top: 1px solid var(--sp-border); }
+  }
+  .r-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--sp-muted);
+  }
+  .r-live {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10px;
+    color: var(--sp-fg);
+  }
+  .r-anno {
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--sp-hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .r-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .r-num {
+    width: 16px;
+    height: 16px;
+    border-radius: 99px;
+    background: var(--sp-accent);
+    color: var(--sp-accent-fg);
+    font-family: var(--sp-mono);
+    font-size: 9.5px;
+    display: grid;
+    place-items: center;
+  }
+  .r-anchor {
+    margin-left: auto;
+    font-family: var(--sp-mono);
+    font-size: 9px;
+    color: var(--sp-muted);
+    max-width: 82px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .r-quote {
+    font-family: var(--sp-mono);
+    font-size: 9.5px;
+    color: var(--sp-fg);
+    border-left: 2px solid var(--sp-border);
+    padding-left: 6px;
+    margin: 2px 0;
+  }
+  .r-body { font-size: 11px; line-height: 1.45; color: var(--sp-muted); }
+  .r-diff {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--sp-muted);
+  }
+  .r-diff strong { font-family: var(--sp-mono); color: var(--sp-live); font-size: 10.5px; }
+  .r-foot {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .r-foot button { width: 100%; height: 28px; }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <!-- Open Artifacts Switcher (flush hairline tab bar) -->
+  <div class="kind-strip" id="kindStrip">
+    <button class="k-tab active" data-kind="markdown" type="button">Markdown <span class="k-ext">.md</span></button>
+    <button class="k-tab" data-kind="react" type="button">React App <span class="k-ext">.tsx</span></button>
+    <button class="k-tab" data-kind="deck" type="button">Presentation <span class="k-ext">deck</span></button>
+    <button class="k-tab" data-kind="diagram" type="button">Diagram <span class="k-ext">.mmd</span></button>
+    <button class="k-tab" data-kind="3d" type="button">3D Scene <span class="k-ext">.glb</span></button>
+  </div>
+
+  <!-- Studio Header -->
+  <header class="bar">
+    <div class="left">
+      <div class="mark" aria-hidden="true">
+        <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
+          <path d="M2.5 13.5L8 2.5L13.5 13.5M4.8 9.5H11.2" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="crumb">
+        <strong>Atelier</strong>
+        <span>/</span>
+        <span id="slugLabel">sandbox-security-rfc.md</span>
+      </div>
+    </div>
+
+    <div class="seg" id="modeSeg">
+      <button class="active" data-m="preview" type="button">Preview</button>
+      <button data-m="split" type="button">Split</button>
+      <button data-m="source" type="button">Source</button>
+    </div>
+
+    <div class="right">
+      <div class="presence">
+        <span class="p-chip"><span class="dot"></span>T3 Agent</span>
+        <span class="p-av">AM</span>
+      </div>
+      <button class="ibtn" id="themeBtn" type="button">Dark</button>
+      <button class="ibtn active" id="railBtn" type="button">Review</button>
+      <button class="btn-solid" type="button">Share</button>
+    </div>
+  </header>
+
+  <div class="main" id="main">
+    <section class="stage">
+      <!-- 1. MARKDOWN (DEFAULT) -->
+      <div class="art-panel active" id="panel-markdown">
+        <div class="md-layout" id="mdLayout">
+          <div class="md-source"><span class="src-dim">1</span>  # Sandbox Isolation RFC
+<span class="src-dim">2</span>
+<span class="src-dim">3</span>  Public shares execute inside an `opaque null origin`
+<span class="src-dim">4</span>  iframe with zero access to owner cookies or APIs.
+<span class="src-dim">5</span>
+<span class="src-dim">6</span>  ## Bridge Budget
+<span class="src-dim">7</span>  <span class="src-add">+ Every message validates a per-mount 128-bit nonce.</span>
+<span class="src-dim">8</span>
+<span class="src-dim">9</span>  | Surface | Origin | KV Writes |
+<span class="src-dim">10</span> | :--- | :--- | :--- |
+<span class="src-dim">11</span> | Studio `/a/:id` | null | SQLite |
+<span class="src-dim">12</span> | Public `/s/:slug` | null | Local only |
+<span class="src-dim">13</span>
+<span class="src-dim">14</span> $$T_{bundle} \le 45\text{ms} \quad (\text{cached} &lt; 1\text{ms})$$</div>
+
+          <div class="md-rendered">
+            <div class="md-meta">
+              <span>RFC-04 · 3 MIN READ · CO-EDITING</span>
+              <span>v6 · 14s ago</span>
+            </div>
+            <h1 class="md-h1">Sandbox Isolation RFC</h1>
+            <p class="md-p">
+              Every untrusted artifact executes inside an <span class="pin-quote"><code>opaque null origin</code><span class="pin-inline">1</span></span> iframe with zero access to studio cookies or private APIs. <span class="agent-live-span">Every postMessage frame validates a per-mount 128-bit nonce.</span><span class="agent-caret"></span>
+            </p>
+
+            <h2 class="md-h2">Execution Surfaces</h2>
+            <table class="md-table">
+              <thead>
+                <tr><th>Surface</th><th>Origin</th><th>KV Storage</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Studio <code>/a/:id</code></td><td>null (sandbox)</td><td>SQLite WAL</td></tr>
+                <tr><td>Public <code>/s/:slug</code></td><td>null (sandbox)</td><td>Visitor local</td></tr>
+              </tbody>
+            </table>
+
+            <div class="md-math">
+              <span>T<sub>bundle</sub> ≤ 45 ms &nbsp;&nbsp;(warm LRU cache &lt; 1 ms)</span>
+              <span>KaTeX</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. REACT INTERACTIVE APP -->
+      <div class="art-panel" id="panel-react">
+        <div class="react-stage">
+          <div class="react-top">
+            <div>
+              <div style="font-family:var(--sp-mono);font-size:9.5px;color:var(--sp-muted)">REACT 19 · KV PERSISTED</div>
+              <div style="font-size:15px;font-weight:650;letter-spacing:-0.02em;margin-top:2px">Inference Latency &amp; Cost Modeler</div>
+            </div>
+            <span class="mono" style="font-size:10px;color:var(--sp-live)">● KV synced</span>
+          </div>
+          <div class="react-grid">
+            <div class="react-kpi"><div class="kpi-k">Monthly Spend</div><div class="kpi-v" id="kpiCost">$148</div></div>
+            <div class="react-kpi"><div class="kpi-k">P95 Latency</div><div class="kpi-v" id="kpiLat">420ms</div></div>
+            <div class="react-kpi"><div class="kpi-k">Cache Hit</div><div class="kpi-v" id="kpiHit">68%</div></div>
+          </div>
+          <div class="react-controls">
+            <div class="slider-row">
+              <div class="slider-head"><span>Daily Agent Turns</span><strong class="mono" id="turnsVal">2,400</strong></div>
+              <input type="range" id="turnsSlider" min="500" max="10000" step="100" value="2400" />
+            </div>
+            <div class="slider-row">
+              <div class="slider-head"><span>Prompt Cache Ratio</span><strong class="mono" id="cacheVal">68%</strong></div>
+              <input type="range" id="cacheSlider" min="10" max="95" step="1" value="68" />
+            </div>
+            <div class="bar-viz">
+              <div style="display:flex;justify-content:space-between;font-family:var(--sp-mono);font-size:9.5px;color:var(--sp-muted)">
+                <span>UNCACHED TOKENS</span><span>CACHED TOKENS (90% OFF)</span>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill-a" id="barA" style="width:32%"></div>
+                <div class="bar-fill-b" id="barB" style="width:68%"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. PRESENTATION DECK -->
+      <div class="art-panel" id="panel-deck">
+        <div class="deck-stage">
+          <div class="slide-body">
+            <div class="slide-num" id="slideNum">SLIDE 03 / 08 · ARCHITECTURE</div>
+            <h1 class="slide-h1" id="slideH1">One container. Zero external sync friction.</h1>
+            <p class="slide-sub" id="slideSub">SQLite WAL + content-addressed blobs + server-hosted Yjs rooms let humans and agents collaborate live locally or on a public VPS.</p>
+            <div class="slide-cols" id="slideCols">
+              <div><div class="mono" style="font-size:16px;font-weight:700">&lt;50ms</div><div style="font-size:10.5px;color:var(--sp-muted)">esbuild TSX compile</div></div>
+              <div><div class="mono" style="font-size:16px;font-weight:700">100%</div><div style="font-size:10.5px;color:var(--sp-muted)">null-origin isolated</div></div>
+              <div><div class="mono" style="font-size:16px;font-weight:700">0</div><div style="font-size:10.5px;color:var(--sp-muted)">agent CRDT ceremony</div></div>
+            </div>
+            <div class="pin-float" style="top:24px;right:24px">1</div>
+          </div>
+          <div class="slide-bar">
+            <button class="ibtn" id="prevSlide" type="button">← Prev</button>
+            <span id="slideCounter">03 / 08</span>
+            <button class="ibtn" id="nextSlide" type="button">Next →</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. MERMAID / SVG DIAGRAM -->
+      <div class="art-panel" id="panel-diagram">
+        <div class="diag-stage">
+          <svg width="100%" height="100%" viewBox="0 0 520 340" fill="none">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M0 1L10 5L0 9Z" fill="currentColor"/>
+              </marker>
+            </defs>
+            <!-- Nodes -->
+            <rect x="28" y="136" width="110" height="56" rx="2" fill="var(--sp-bg)" stroke="currentColor" stroke-width="1.3"/>
+            <text x="83" y="160" text-anchor="middle" fill="currentColor" font-size="11" font-weight="650">T3 Code Agent</text>
+            <text x="83" y="177" text-anchor="middle" fill="var(--sp-muted)" font-family="ui-monospace,monospace" font-size="9.5">MCP /mcp</text>
+
+            <rect x="196" y="76" width="128" height="56" rx="2" fill="var(--sp-bg)" stroke="var(--sp-live)" stroke-width="1.6"/>
+            <text x="260" y="100" text-anchor="middle" fill="currentColor" font-size="11" font-weight="650">Yjs Live Room</text>
+            <text x="260" y="117" text-anchor="middle" fill="var(--sp-live)" font-family="ui-monospace,monospace" font-size="9.5">CRDT + Presence</text>
+
+            <rect x="196" y="196" width="128" height="56" rx="2" fill="var(--sp-bg)" stroke="currentColor" stroke-width="1.3"/>
+            <text x="260" y="220" text-anchor="middle" fill="currentColor" font-size="11" font-weight="650">SQLite WAL</text>
+            <text x="260" y="237" text-anchor="middle" fill="var(--sp-muted)" font-family="ui-monospace,monospace" font-size="9.5">v1 → v2 → v3</text>
+
+            <rect x="382" y="136" width="110" height="56" rx="2" fill="var(--sp-bg)" stroke="currentColor" stroke-width="1.3"/>
+            <text x="437" y="160" text-anchor="middle" fill="currentColor" font-size="11" font-weight="650">Studio + Phone</text>
+            <text x="437" y="177" text-anchor="middle" fill="var(--sp-muted)" font-family="ui-monospace,monospace" font-size="9.5">WS /ws</text>
+
+            <!-- Connectors -->
+            <path d="M138 156L194 108" stroke="currentColor" stroke-width="1.2" marker-end="url(#arr)"/>
+            <path d="M138 172L194 220" stroke="currentColor" stroke-width="1.2" stroke-dasharray="3 3" marker-end="url(#arr)"/>
+            <path d="M324 108L380 156" stroke="var(--sp-live)" stroke-width="1.4" marker-end="url(#arr)"/>
+            <path d="M260 132V194" stroke="currentColor" stroke-width="1.2" marker-end="url(#arr)"/>
+          </svg>
+          <div class="pin-float" style="top:21%;left:60%">1</div>
+          <div class="diag-hud">
+            <span>−</span><span>100%</span><span>+</span><span>Fit</span><span>SVG</span><span>PNG</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 5. 3D SCENE -->
+      <div class="art-panel" id="panel-3d">
+        <div class="scene-stage">
+          <div class="hud-tl">
+            <div class="hud-k"><span class="dot"></span> INTERACTIVE 3D · ORBIT CONTROLS</div>
+            <div class="hud-t">Thermal Enclosure Assembly</div>
+          </div>
+          <span class="hud-tr">Three.js · GLB</span>
+          <svg width="100%" height="100%" viewBox="0 0 560 360" preserveAspectRatio="xMidYMid slice" fill="none">
+            <path d="M-40 245L280 355L600 245L280 135L-40 245Z" stroke="currentColor" stroke-opacity="0.08"/>
+            <path d="M280 62L392 118V216L280 272L168 216V118L280 62Z" fill="currentColor" fill-opacity="0.035" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+            <path d="M280 62V174M280 174L392 118M280 174L168 118M280 174V272" stroke="currentColor" stroke-opacity="0.3" stroke-width="1.2"/>
+            <path d="M280 112L336 140V192L280 220L224 192V140L280 112Z" fill="var(--sp-live)" fill-opacity="0.16" stroke="var(--sp-live)" stroke-width="1.8" stroke-linejoin="round"/>
+          </svg>
+          <div class="pin-float" style="top:34%;right:29%">1</div>
+          <div class="hud-bottom">
+            <span>35° ISO</span><span>14.2k tris</span><span>60 fps</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Dynamic Context-Aware Review Rail -->
+    <aside class="rail">
+      <div class="r-head">
+        <span>Review · 2 live</span>
+        <span class="r-live"><span class="dot"></span><span id="agentStatus">Agent editing</span></span>
+      </div>
+
+      <div class="r-anno">
+        <div class="r-top">
+          <span class="r-num">1</span>
+          <span id="annoTitle">Text Selection</span>
+          <span class="r-anchor" id="annoAnchor">L3 · quote</span>
+        </div>
+        <div class="r-quote" id="annoQuote">"opaque null origin"</div>
+        <div class="r-body" id="annoBody">Add a one-liner clarifying why allow-same-origin is intentionally omitted.</div>
+      </div>
+
+      <div class="r-diff">
+        <span>Direct edits</span>
+        <strong id="diffStat">+4 -1</strong>
+      </div>
+
+      <div class="r-foot">
+        <button class="btn-solid" type="button">Send to T3 Thread</button>
+        <button class="btn-ghost" type="button">Copy as Prompt</button>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script>
+  const META = {
+    markdown: {
+      slug: 'sandbox-security-rfc.md',
+      status: 'Agent editing',
+      title: 'Text Selection',
+      anchor: 'L3 · quote',
+      quote: '"opaque null origin"',
+      body: 'Add a one-liner clarifying why allow-same-origin is intentionally omitted.',
+      diff: '+4 -1',
+      showModes: true
+    },
+    react: {
+      slug: 'token-budget.tsx',
+      status: 'Agent viewing',
+      title: 'KPI Header',
+      anchor: '.react-kpi:first',
+      quote: 'Monthly Spend',
+      body: 'Add a toggle to compare Sonnet vs Neon pricing side-by-side.',
+      diff: '+12 -3',
+      showModes: false
+    },
+    deck: {
+      slug: 'architecture-deck',
+      status: 'Agent on Slide 3',
+      title: 'Slide 03',
+      anchor: 'slide[3]',
+      quote: '0 agent CRDT ceremony',
+      body: 'Keep this metric bold—great closer for the MCP section.',
+      diff: '+2 -0',
+      showModes: false
+    },
+    diagram: {
+      slug: 'mcp-sync-flow.mmd',
+      status: 'Agent viewing',
+      title: 'Yjs Live Room',
+      anchor: 'node#yjs-room',
+      quote: 'CRDT + Presence',
+      body: 'Show the return arrow from Studio feedback queue back to MCP.',
+      diff: '+3 -1',
+      showModes: false
+    },
+    '3d': {
+      slug: 'chassis-3d-deck',
+      status: 'Agent viewing',
+      title: 'Core Cutaway',
+      anchor: '#mesh-core',
+      quote: 'EnclosureMesh',
+      body: 'Add an explode toggle on slide 3 so viewers can inspect the inner heatsink.',
+      diff: '+1 -0',
+      showModes: false
+    }
+  };
+
+  const app = document.getElementById('app');
+  const main = document.getElementById('main');
+  const mdLayout = document.getElementById('mdLayout');
+  const modeSeg = document.getElementById('modeSeg');
+
+  function setKind(k) {
+    const m = META[k];
+    document.querySelectorAll('#kindStrip .k-tab').forEach(b => b.classList.toggle('active', b.dataset.kind === k));
+    document.querySelectorAll('.art-panel').forEach(p => p.classList.toggle('active', p.id === 'panel-' + k));
+    document.getElementById('slugLabel').textContent = m.slug;
+    document.getElementById('agentStatus').textContent = m.status;
+    document.getElementById('annoTitle').textContent = m.title;
+    document.getElementById('annoAnchor').textContent = m.anchor;
+    document.getElementById('annoQuote').textContent = m.quote;
+    document.getElementById('annoBody').textContent = m.body;
+    document.getElementById('diffStat').textContent = m.diff;
+    modeSeg.style.visibility = m.showModes ? 'visible' : 'hidden';
+  }
+
+  document.querySelectorAll('#kindStrip .k-tab').forEach(btn => {
+    btn.addEventListener('click', () => setKind(btn.dataset.kind));
+  });
+
+  document.querySelectorAll('#modeSeg button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#modeSeg button').forEach(b => b.classList.toggle('active', b === btn));
+      const mode = btn.dataset.m;
+      mdLayout.classList.toggle('split', mode === 'split');
+      mdLayout.classList.toggle('source-only', mode === 'source');
+    });
+  });
+
+  document.getElementById('themeBtn').addEventListener('click', (e) => {
+    const dark = app.classList.toggle('dark');
+    e.target.textContent = dark ? 'Light' : 'Dark';
+  });
+
+  document.getElementById('railBtn').addEventListener('click', (e) => {
+    const closed = main.classList.toggle('rail-closed');
+    e.target.classList.toggle('active', !closed);
+  });
+
+  // Live React slider interactivity
+  const turns = document.getElementById('turnsSlider');
+  const cache = document.getElementById('cacheSlider');
+  function updateCalc() {
+    const t = Number(turns.value);
+    const c = Number(cache.value);
+    document.getElementById('turnsVal').textContent = t.toLocaleString();
+    document.getElementById('cacheVal').textContent = c + '%';
+    const uncached = 100 - c;
+    const cost = Math.round((t * 30 * (uncached * 0.004 + c * 0.0004)) / 100);
+    const lat = Math.round(620 - c * 2.9);
+    document.getElementById('kpiCost').textContent = '$' + cost;
+    document.getElementById('kpiLat').textContent = lat + 'ms';
+    document.getElementById('kpiHit').textContent = c + '%';
+    document.getElementById('barA').style.width = uncached + '%';
+    document.getElementById('barB').style.width = c + '%';
+  }
+  turns.addEventListener('input', updateCalc);
+  cache.addEventListener('input', updateCalc);
+
+  // Slide navigation interactivity
+  const SLIDES = [
+    { num: 'SLIDE 02 / 08 · PROBLEM', h1: 'Local agents need a persistent interactive canvas.', sub: 'One-off screenshots lose state, diffs, and spatial feedback. Atelier closes the two-way loop.' },
+    { num: 'SLIDE 03 / 08 · ARCHITECTURE', h1: 'One container. Zero external sync friction.', sub: 'SQLite WAL + content-addressed blobs + server-hosted Yjs rooms let humans and agents collaborate live locally or on a public VPS.' },
+    { num: 'SLIDE 04 / 08 · PUBLIC SHARING', h1: 'Flip one env var to share safely with the world.', sub: 'Owner auth protects the studio while /s/:slug serves clean, opaque-origin isolated artifacts.' }
+  ];
+  let sIdx = 1;
+  function renderSlide() {
+    const s = SLIDES[sIdx];
+    document.getElementById('slideNum').textContent = s.num;
+    document.getElementById('slideH1').textContent = s.h1;
+    document.getElementById('slideSub').textContent = s.sub;
+    document.getElementById('slideCounter').textContent = `0${sIdx + 2} / 08`;
+  }
+  document.getElementById('prevSlide').addEventListener('click', () => { sIdx = (sIdx + SLIDES.length - 1) % SLIDES.length; renderSlide(); });
+  document.getElementById('nextSlide').addEventListener('click', () => { sIdx = (sIdx + 1) % SLIDES.length; renderSlide(); });
+</script>
+</body>
+</html>

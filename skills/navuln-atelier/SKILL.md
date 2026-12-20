@@ -1,0 +1,60 @@
+---
+name: navuln-atelier
+description: Create, edit, version, share, and collaborate on interactive artifacts (Markdown RFCs/docs, React apps, HTML prototypes, Keynote slide decks, Mermaid/SVG diagrams, and 3D Three.js/GLB scenes) in Navuln Atelier via MCP. Use when presenting rich visuals, co-editing documents, reviewing pinned comments/annotations, or sharing interactive outputs from T3 Code.
+---
+
+# Navuln Atelier — Agent Skill
+
+Navuln Atelier is a self-hosted collaborative artifact studio with built-in revision control, live Yjs CRDT multiplayer editing, universal pinned annotations/threaded comments, binary asset storage (`.glb`, images, JSON), artifact-scoped KV persistence, and safe public `/s/:slug` sharing.
+
+## When to Use Atelier
+- Co-authoring a **Markdown** spec, RFC, plan, or technical doc where the user wants Rendered / Split / Raw views, KaTeX math, tables, and inline comments outside of editing.
+- Building an interactive **React** app, calculator, dashboard, or multi-file micro-app (zero-config Tailwind CSS v4, `lucide-react`, `recharts`, `d3`, `framer-motion`, etc.).
+- Creating a **Keynote-style presentation deck** (`kind: "deck"`, Markdown slides separated by `---`, or TSX deck).
+- Rendering interactive **Mermaid / SVG** architecture diagrams with pan/zoom and SVG/PNG export.
+- Visualizing **3D models & scenes** (`kind: "3d"`, `three`, `@react-three/fiber`, `@react-three/drei`, plus `.glb` uploads).
+- Creating a quick **HTML/CSS/JS** prototype or shareable link (`/s/:slug`).
+
+## Zero-Ceremony Live Collaboration
+You do **not** need to manage CRDTs, locks, or presence heartbeats:
+- Any MCP call (`get_artifact`, `patch_artifact`, `update_artifact`, `read_feedback`, `reply_annotation`) **automatically surfaces your live presence** (`● T3 Agent`) to humans viewing the artifact.
+- `patch_artifact` and `update_artifact` apply **minimal CRDT deltas** directly into active editor sessions so humans typing elsewhere in the same file never lose their cursor or edits.
+- If a human edited the exact lines you tried to patch, `patch_artifact` returns the latest file snippet so you can retry cleanly in one turn.
+
+## MCP Tool Workflow
+
+### 1. Create an Artifact
+Call `create_artifact` with:
+- `title`: concise human-readable title
+- `kind`: `"markdown" | "react" | "html" | "deck" | "mermaid" | "svg" | "3d"`
+- `content` (single-file) **or** `files` (multi-file map like `{"App.tsx": "...", "data.json": "..."}`)
+- `project` and `threadId` (pass when available so T3 Code work stays organized!)
+- `visibility`: `"private"` (default), `"unlisted"`, or `"public"`
+
+When sharing a link back to the user in T3 Code:
+- For side-browser viewing alongside chat, share **`embedUrl`** (`/a/<slug>?embed=1`).
+- For full desktop/phone studio viewing, share **`studioUrl`** (`/a/<slug>`).
+- For external read-only sharing (when `visibility` is `unlisted`/`public`), share **`shareUrl`** (`/s/<slug>`).
+
+### 2. Iterate Cleanly
+- Prefer **`patch_artifact`** for targeted edits (low tokens, clean CRDT merge, preserves concurrent human edits).
+- Use **`update_artifact`** to add/replace/delete multiple files or update metadata (`title`, `project`, `threadId`, `tags`).
+- Use **`get_diff`** (default args) to inspect direct edits the human made since your last agent revision.
+
+### 3. Close the Comment & Review Loop
+Whenever the user asks you to review feedback or says they left comments:
+1. Call **`read_feedback`** (`{ idOrSlug }`) — returns open pinned annotations (selectors, quoted text, slide index, full reply history), unified human edit diffs, and queued dispatches.
+2. Apply requested changes via **`patch_artifact`** / **`update_artifact`**.
+3. Reply directly inside each comment thread via **`reply_annotation`** (great for answering questions or explaining tradeoffs without editing content).
+4. Mark addressed threads resolved via **`resolve_annotation`** (`{ annotationId, resolved: true, note: "Fixed in v4..." }`).
+
+### 4. Assets, Persistent KV & Runtime SDK (`window.atelier`)
+Inside `html`, `react`, `3d`, and TSX `deck` artifacts, `window.atelier` is injected automatically:
+- **Assets:** Upload `.glb`, `.png`, `.json`, etc. via `upload_asset`, then reference them in code with `window.atelier.assets.url("model.glb")`.
+- **State persistence:** Persist interactive app state across reloads with `await window.atelier.storage.get(key)` / `.set(key, val)` / `.delete(key)` / `.list()`, or seed/inspect it from MCP via `artifact_kv`.
+- **Theme sync:** Read `window.atelier.theme` (`"light" | "dark"`) and subscribe with `window.atelier.onThemeChange(cb)`.
+
+## Authoring Tips
+- **React / 3D:** Export your root component as `export default function ...`. Bare npm imports (`three`, `@react-three/fiber`, `@react-three/drei`, `lucide-react`, `recharts`, `d3`) resolve automatically via pinned ESM. For WebGL PNG capture support, set `gl={{ preserveDrawingBuffer: true }}` on `<Canvas>`.
+- **Markdown:** Standard GFM tables, `$inline$` / `$$block$$` KaTeX math, and fenced ` ```mermaid ` blocks all render natively.
+- **Presentations (`kind: "deck"`):** Separate Markdown slides with `---` on its own line; keep each slide crisp and scannable for Keynote-style viewing.

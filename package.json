@@ -1,0 +1,23 @@
+{
+  "name": "navuln-atelier",
+  "version": "0.0.1",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "bun --filter @atelier/server dev & bun --filter @atelier/web dev",
+    "dev:server": "bun --filter @atelier/server dev",
+    "dev:web": "bun --filter @atelier/web dev",
+    "build": "bun --filter @atelier/shared build && bun --filter @atelier/web build && bun --filter @atelier/server build",
+    "start": "bun run apps/server/src/index.ts",
+    "typecheck": "bun --filter @atelier/shared typecheck && bun --filter @atelier/server typecheck && bun --filter @atelier/web typecheck",
+    "test": "bun test apps/server/tests packages/shared/tests",
+    "mcp": "bun run apps/server/src/mcp/stdio.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.15",
+    "typescript": "^5.8.3"
+  }
+}

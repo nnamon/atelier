@@ -1,0 +1,734 @@
+import { randomBytes } from "node:crypto";
+import { Hono, type Context } from "hono";
+import { z, type ZodError } from "zod";
+import {
+  ArtifactKindSchema,
+  CreateAnnotationInputSchema,
+  CreateArtifactInputSchema,
+  CreateFeedbackDispatchInputSchema,
+  PatchArtifactInputSchema,
+  ReplyAnnotationInputSchema,
+  ResolveAnnotationInputSchema,
+  SetShareInputSchema,
+  UpdateArtifactInputSchema,
+  VisibilitySchema,
+  formatFeedbackPrompt,
+  normalizeFilePath,
+} from "@atelier/shared";
+import type { AtelierConfig } from "../config.js";
+import {
+  checkLoginRateLimit,
+  clearOwnerSession,
+  isRequestAuthenticated,
+  issueOwnerSession,
+  requireOwnerAuth,
+  resetLoginRateLimit,
+  verifyOwnerSecret,
+} from "../auth/auth.js";
+import {
+  ConflictError,
+  PatchConflictError,
+  type AtelierRepository,
+} from "../db/repository.js";
+import type { CollabHub } from "../collab/rooms.js";
+import { exportArtifactZip, renderSandboxHtml } from "../runtime/sandbox.js";
+import { handleMcpHttpRequest } from "../mcp/server.js";
+import { dispatchToT3Bridge } from "../t3/dispatch.js";
+
+function effectivePublicOrigin(req: Request, config: AtelierConfig): string {
+  if (config.mode === "production") {
+    return config.publicUrl;
+  }
+  try {
+    return new URL(req.url).origin;
+  } catch {
+    return config.publicUrl;
+  }
+}
+
+function apiError(
+  c: Context,
+  status: 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 500,
+  code: string,
+  message: string,
+  details?: unknown
+) {
+  return c.json(details !== undefined ? { error: message, code, details } : { error: message, code }, status);
+}
+
+function zodError(c: Context, err: ZodError) {
+  const flat = err.flatten();
+  const firstMsg =
+    flat.formErrors[0] ??
+    Object.entries(flat.fieldErrors)
+      .map(([k, v]) => `${k}: ${(v as string[] | undefined)?.[0] ?? "invalid"}`)
+      .find(Boolean) ??
+    "Validation failed";
+  return apiError(c, 400, "VALIDATION_ERROR", firstMsg, flat);
+}
+
+const SandboxPostSchema = z.object({
+  version: z.number().int().positive().optional(),
+  theme: z.enum(["light", "dark"]).default("light"),
+  nonce: z.string().min(6).max(128).optional(),
+  files: z.record(z.string(), z.string()).optional(),
+});
+
+export function createApiRouter(
+  repo: AtelierRepository,
+  collab: CollabHub,
+  config: AtelierConfig
+): Hono {
+  const api = new Hono();
+
+  // -------------------- Health & Auth --------------------
+
+  api.get("/api/health", (c) =>
+    c.json({
+      ok: true,
+      name: "navuln-atelier",
+      mode: config.mode,
+      version: "0.0.1",
+    })
+  );
+
+  api.get("/api/auth/session", (c) =>
+    c.json({
+      mode: config.mode,
+      authenticated: isRequestAuthenticated(c, config),
+      publicUrl: config.publicUrl,
+      t3DispatchConfigured: Boolean(config.t3DispatchUrl),
+    })
+  );
+
+  api.post("/api/auth/login", async (c) => {
+    const clientKey =
+      c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
+      c.req.header("x-real-ip") ||
+      "local";
+    const rate = checkLoginRateLimit(clientKey);
+    if (!rate.allowed) {
+      return apiError(c, 429, "RATE_LIMITED", `Too many login attempts. Retry in ${rate.retryAfterSec}s.`);
+    }
+
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = z.object({ secret: z.string().min(1) }).safeParse(body);
+    if (!parsed.success) return zodError(c, parsed.error);
+    if (!verifyOwnerSecret(parsed.data.secret, config)) {
+      return apiError(c, 401, "UNAUTHORIZED", "Invalid credentials");
+    }
+    resetLoginRateLimit(clientKey);
+    issueOwnerSession(c, config);
+    return c.json({ ok: true, authenticated: true });
+  });
+
+  api.post("/api/auth/logout", (c) => {
+    clearOwnerSession(c);
+    return c.json({ ok: true });
+  });
+
+  // -------------------- Public Share Endpoints (Unauthenticated, Strict Scoping) --------------------
+
+  api.get("/api/public/artifacts/:slug", (c) => {
+    const slug = c.req.param("slug");
+    const vParam = c.req.query("v");
+    const version = vParam ? Number(vParam) : undefined;
+    const artifact = repo.getArtifact(slug, Number.isFinite(version) ? version : undefined);
+    if (!artifact || artifact.visibility === "private") {
+      return c.json({ error: "Artifact not found" }, 404);
+    }
+    return c.json({
+      id: artifact.id,
+      slug: artifact.slug,
+      title: artifact.title,
+      kind: artifact.kind,
+      entryFile: artifact.entryFile,
+      visibility: artifact.visibility,
+      latestVersion: artifact.latestVersion,
+      viewingVersion: artifact.viewingVersion,
+      files: artifact.files,
+      assets: artifact.assets,
+      updatedAt: artifact.updatedAt,
+    });
+  });
+
+  api.get("/api/public/artifacts/:slug/sandbox", async (c) => {
+    const slug = c.req.param("slug");
+    const vParam = c.req.query("v");
+    const version = vParam ? Number(vParam) : undefined;
+    const theme = c.req.query("theme") === "dark" ? "dark" : "light";
+    const nonce = c.req.query("nonce") || randomBytes(16).toString("hex");
+    const artifact = repo.getArtifact(slug, Number.isFinite(version) ? version : undefined);
+    if (!artifact || artifact.visibility === "private") {
+      return c.json({ error: "Artifact not found" }, 404);
+    }
+
+    try {
+      const rendered = await renderSandboxHtml({
+        artifact,
+        config,
+        nonce,
+        theme,
+        studioMode: false,
+        publicOrigin: effectivePublicOrigin(c.req.raw, config),
+      });
+      return c.json({
+        nonce,
+        html: rendered.html,
+        compileMs: rendered.compileMs,
+        cached: rendered.cached,
+      });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "Failed to bundle artifact" },
+        422
+      );
+    }
+  });
+
+  api.get("/api/public/artifacts/:slug/export/html", async (c) => {
+    const slug = c.req.param("slug");
+    const vParam = c.req.query("v");
+    const version = vParam ? Number(vParam) : undefined;
+    const artifact = repo.getArtifact(slug, Number.isFinite(version) ? version : undefined);
+    if (!artifact || artifact.visibility === "private") {
+      return c.json({ error: "Artifact not found" }, 404);
+    }
+    const theme = c.req.query("theme") === "dark" ? "dark" : "light";
+    try {
+      const rendered = await renderSandboxHtml({
+        artifact,
+        config,
+        nonce: "export",
+        theme,
+        studioMode: false,
+        standaloneExport: true,
+        publicOrigin: effectivePublicOrigin(c.req.raw, config),
+      });
+      return new Response(rendered.html, {
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "content-disposition": `attachment; filename="${artifact.slug}.html"`,
+        },
+      });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "Export failed" },
+        422
+      );
+    }
+  });
+
+  // Sandboxed, CORS-safe binary asset route (`/blob/:token/:filename` so Vite `/assets/*` never collides)
+  api.get("/blob/:token/:filename", (c) => {
+    const token = c.req.param("token");
+    const filename = c.req.param("filename");
+    const payload = repo.getAssetPayloadByToken(token, filename);
+    if (!payload) return c.json({ error: "Asset not found" }, 404);
+
+    const isPrivate = payload.visibility === "private";
+    const forceDownload =
+      payload.asset.mime_type === "image/svg+xml" ||
+      payload.asset.mime_type === "application/pdf";
+
+    const headers: Record<string, string> = {
+      "content-type": payload.asset.mime_type,
+      "content-length": String(payload.bytes.byteLength),
+      "access-control-allow-origin": "*",
+      "cross-origin-resource-policy": "cross-origin",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
+      "cache-control": isPrivate
+        ? "private, no-store"
+        : "public, max-age=31536000, immutable",
+    };
+    if (forceDownload) {
+      headers["content-disposition"] = `attachment; filename="${payload.asset.filename}"`;
+    }
+
+    return new Response(new Blob([payload.bytes as BlobPart]), { headers });
+  });
+
+  // -------------------- Authenticated MCP Endpoint --------------------
+
+  api.all("/mcp", requireOwnerAuth(config), async (c) => {
+    return handleMcpHttpRequest(c.req.raw, repo, collab, config);
+  });
+
+  // -------------------- Authenticated Studio API --------------------
+
+  const authed = new Hono();
+  authed.use("*", requireOwnerAuth(config));
+
+  authed.get("/artifacts", (c) => {
+    const kindRaw = c.req.query("kind");
+    const visRaw = c.req.query("visibility");
+    const kind = kindRaw ? ArtifactKindSchema.safeParse(kindRaw).data : undefined;
+    const visibility = visRaw ? VisibilitySchema.safeParse(visRaw).data : undefined;
+    const items = repo.listArtifacts({
+      project: c.req.query("project") || undefined,
+      threadId: c.req.query("threadId") || undefined,
+      kind,
+      visibility,
+      query: c.req.query("q") || undefined,
+    });
+    return c.json({ artifacts: items });
+  });
+
+  authed.post("/artifacts", async (c) => {
+    const raw = await c.req.json().catch(() => null);
+    const parsed = CreateArtifactInputSchema.safeParse(raw);
+    if (!parsed.success) return zodError(c, parsed.error);
+    try {
+      const created = repo.createArtifact(parsed.data);
+      return c.json({ artifact: created }, 201);
+    } catch (err) {
+      if (err instanceof ConflictError) return apiError(c, 409, "CONFLICT", err.message);
+      return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
+    }
+  });
+
+  authed.get("/artifacts/:id", (c) => {
+    const vParam = c.req.query("v");
+    const version = vParam ? Number(vParam) : undefined;
+    const artifact = repo.getArtifact(
+      c.req.param("id"),
+      Number.isFinite(version) ? version : undefined
+    );
+    if (!artifact) return c.json({ error: "Artifact not found" }, 404);
+
+    const liveFiles = version === undefined ? collab.getLiveFiles(artifact.id) : null;
+    const annotations = repo.listAnnotations(artifact.id);
+    const diff = repo.getDiff(artifact.id, undefined, undefined, liveFiles ?? undefined);
+    const kv = repo.listKv(artifact.id);
+    const presence = collab.getPresence(artifact.id);
+
+    return c.json({
+      artifact: {
+        ...artifact,
+        files: liveFiles ?? artifact.files,
+      },
+      annotations,
+      diff,
+      kv,
+      presence,
+    });
+  });
+
+  const handleArtifactUpdate = async (c: Context) => {
+    const raw = await c.req.json().catch(() => null);
+    const parsed = UpdateArtifactInputSchema.safeParse(raw);
+    if (!parsed.success) return zodError(c, parsed.error);
+
+    const idParam = c.req.param("id");
+    if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
+    const row = repo.findArtifactRow(idParam);
+    if (!row) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
+
+    try {
+      collab.flushHumanCheckpoint(row.id, "Human edit before update");
+      const result = repo.updateArtifact(row.id, parsed.data);
+      if (!result) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
+      const { artifact: updated, createdRevision } = result;
+      if (createdRevision) {
+        collab.syncExternalFilesToRoom(updated.id, updated.files, `rest:${parsed.data.authorLabel}`);
+        collab.broadcastEvent(updated.id, "revision_created", updated.latestVersion, parsed.data.authorLabel);
+      } else {
+        collab.broadcastEvent(updated.id, "meta_updated", updated.latestVersion, parsed.data.authorLabel);
+      }
+      return c.json({ artifact: updated });
+    } catch (err) {
+      return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
+    }
+  };
+  authed.put("/artifacts/:id", handleArtifactUpdate);
+  authed.patch("/artifacts/:id", handleArtifactUpdate);
+
+  authed.post("/artifacts/:id/patch", async (c) => {
+    const raw = await c.req.json().catch(() => null);
+    const parsed = PatchArtifactInputSchema.safeParse(raw);
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+
+    const idParam = c.req.param("id");
+    if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
+    const row = repo.findArtifactRow(idParam);
+    if (!row) return c.json({ error: "Artifact not found" }, 404);
+
+    try {
+      collab.flushHumanCheckpoint(row.id);
+      const liveFiles = collab.getLiveFiles(row.id);
+      const targetPath = parsed.data.filePath
+        ? normalizeFilePath(parsed.data.filePath)
+        : row.entry_file;
+      const res = repo.patchArtifact(
+        row.id,
+        { ...parsed.data, filePath: targetPath },
+        liveFiles?.[targetPath]
+      );
+      if (!res) return c.json({ error: "Artifact not found" }, 404);
+
+      collab.syncExternalFilesToRoom(res.artifact.id, res.artifact.files, `rest:${parsed.data.authorLabel}`);
+      collab.broadcastEvent(
+        res.artifact.id,
+        "revision_created",
+        res.artifact.latestVersion,
+        parsed.data.authorLabel
+      );
+      return c.json({ artifact: res.artifact, filePath: res.filePath });
+    } catch (err) {
+      if (err instanceof PatchConflictError) {
+        return c.json(
+          { error: err.message, filePath: err.filePath, currentContent: err.currentContent },
+          409
+        );
+      }
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  authed.delete("/artifacts/:id", (c) => {
+    const deleted = repo.deleteArtifact(c.req.param("id"));
+    if (!deleted) return c.json({ error: "Artifact not found" }, 404);
+    collab.evictRoom(deleted.id);
+    return c.json({ ok: true });
+  });
+
+  authed.post("/artifacts/:id/revisions/:version/restore", async (c) => {
+    const version = Number(c.req.param("version"));
+    if (!Number.isFinite(version)) return c.json({ error: "Invalid version" }, 400);
+    const idParam = c.req.param("id");
+    if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
+    const row = repo.findArtifactRow(idParam);
+    if (!row) return c.json({ error: "Artifact not found" }, 404);
+    collab.flushHumanCheckpoint(row.id, "Human edit before restore");
+    const restored = repo.restoreRevision(row.id, version, "human", "Human");
+    if (!restored) return c.json({ error: "Revision not found" }, 404);
+    collab.syncExternalFilesToRoom(restored.id, restored.files, "restore");
+    collab.broadcastEvent(restored.id, "revision_created", restored.latestVersion, "Human");
+    return c.json({ artifact: restored });
+  });
+
+  authed.post("/artifacts/:id/checkpoint", async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const message = typeof body?.message === "string" ? body.message : "Manual save";
+    const idParam = c.req.param("id");
+    if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
+    const row = repo.findArtifactRow(idParam);
+    if (!row) return c.json({ error: "Artifact not found" }, 404);
+    const saved = collab.flushHumanCheckpoint(row.id, message);
+    const artifact = repo.getArtifact(row.id);
+    return c.json({ saved, artifact });
+  });
+
+  authed.get("/artifacts/:id/diff", (c) => {
+    const fromParam = c.req.query("from");
+    const toParam = c.req.query("to");
+    const fromVersion = fromParam ? Number(fromParam) : undefined;
+    const toVersion = toParam ? Number(toParam) : undefined;
+    const idParam = c.req.param("id");
+    if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
+    const row = repo.findArtifactRow(idParam);
+    if (!row) return c.json({ error: "Artifact not found" }, 404);
+    const liveFiles = toVersion === undefined ? collab.getLiveFiles(row.id) ?? undefined : undefined;
+    const diff = repo.getDiff(row.id, fromVersion, toVersion, liveFiles);
+    if (!diff) return c.json({ error: "Diff unavailable" }, 404);
+    return c.json(diff);
+  });
+
+  const handleShareUpdate = async (c: Context) => {
+    const raw = await c.req.json().catch(() => null);
+    const parsed = SetShareInputSchema.safeParse(raw);
+    if (!parsed.success) return zodError(c, parsed.error);
+    const idParam = c.req.param("id");
+    if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
+    try {
+      const updated = repo.setShare(idParam, parsed.data);
+      if (!updated) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
+      collab.broadcastEvent(updated.id, "meta_updated");
+      return c.json({
+        artifact: updated,
+        shareUrl: updated.visibility === "private" ? null : `/s/${updated.slug}`,
+      });
+    } catch (err) {
+      if (err instanceof ConflictError) return apiError(c, 409, "CONFLICT", err.message);
+      return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
+    }
+  };
+  authed.post("/artifacts/:id/share", handleShareUpdate);
+  authed.put("/artifacts/:id/share", handleShareUpdate);
+
+  authed.post("/artifacts/:id/sandbox", async (c) => {
+    const raw = await c.req.json().catch(() => ({}));
+    const parsed = SandboxPostSchema.safeParse(raw);
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+
+    const { version: vParam, theme, files } = parsed.data;
+    const nonce = parsed.data.nonce ?? randomBytes(16).toString("hex");
+    const artifact = repo.getArtifact(c.req.param("id"), vParam);
+    if (!artifact) return c.json({ error: "Artifact not found" }, 404);
+
+    const filesOverride =
+      files ?? (vParam === undefined ? collab.getLiveFiles(artifact.id) ?? artifact.files : artifact.files);
+
+    try {
+      const rendered = await renderSandboxHtml({
+        artifact: { ...artifact, files: filesOverride },
+        config,
+        nonce,
+        theme,
+        studioMode: true,
+        publicOrigin: effectivePublicOrigin(c.req.raw, config),
+      });
+      return c.json({
+        nonce,
+        html: rendered.html,
+        compileMs: rendered.compileMs,
+        cached: rendered.cached,
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Bundle failed" }, 422);
+    }
+  });
+
+  // Exports
+  authed.get("/artifacts/:id/export/html", async (c) => {
+    const artifact = repo.getArtifact(c.req.param("id"));
+    if (!artifact) return c.json({ error: "Artifact not found" }, 404);
+    const theme = c.req.query("theme") === "dark" ? "dark" : "light";
+    const liveFiles = collab.getLiveFiles(artifact.id) ?? artifact.files;
+    try {
+      const rendered = await renderSandboxHtml({
+        artifact: { ...artifact, files: liveFiles },
+        config,
+        nonce: "export",
+        theme,
+        studioMode: false,
+        standaloneExport: true,
+        publicOrigin: effectivePublicOrigin(c.req.raw, config),
+      });
+      return new Response(rendered.html, {
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "content-disposition": `attachment; filename="${artifact.slug}.html"`,
+        },
+      });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Export failed" }, 422);
+    }
+  });
+
+  authed.get("/artifacts/:id/export/zip", (c) => {
+    const artifact = repo.getArtifact(c.req.param("id"));
+    if (!artifact) return c.json({ error: "Artifact not found" }, 404);
+    const liveFiles = collab.getLiveFiles(artifact.id) ?? artifact.files;
+    const assets = repo.getAssetBytesList(artifact.id);
+    const zipBytes = exportArtifactZip({ ...artifact, files: liveFiles }, assets);
+    return new Response(new Blob([zipBytes as BlobPart]), {
+      headers: {
+        "content-type": "application/zip",
+        "content-disposition": `attachment; filename="${artifact.slug}-v${artifact.latestVersion}.zip"`,
+      },
+    });
+  });
+
+  // -------------------- Threaded Annotations & Comments --------------------
+
+  authed.get("/artifacts/:id/annotations", (c) => {
+    const status = c.req.query("status");
+    const validStatus = status === "open" || status === "resolved" ? status : undefined;
+    return c.json({ annotations: repo.listAnnotations(c.req.param("id"), validStatus) });
+  });
+
+  authed.post("/artifacts/:id/annotations", async (c) => {
+    const raw = await c.req.json().catch(() => null);
+    const parsed = CreateAnnotationInputSchema.safeParse(raw);
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+
+    const thread = repo.createAnnotation(c.req.param("id"), parsed.data);
+    if (!thread) return c.json({ error: "Artifact not found" }, 404);
+    collab.broadcastEvent(thread.artifactId, "annotation_updated", undefined, parsed.data.authorLabel);
+    return c.json({ annotation: thread }, 201);
+  });
+
+  authed.post("/annotations/:annotationId/replies", async (c) => {
+    const raw = await c.req.json().catch(() => null);
+    const parsed = ReplyAnnotationInputSchema.safeParse(raw);
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+
+    const thread = repo.replyAnnotation(c.req.param("annotationId"), parsed.data);
+    if (!thread) return c.json({ error: "Annotation not found" }, 404);
+    collab.broadcastEvent(thread.artifactId, "annotation_updated", undefined, parsed.data.authorLabel);
+    return c.json({ annotation: thread });
+  });
+
+  authed.post("/annotations/:annotationId/resolve", async (c) => {
+    const raw = await c.req.json().catch(() => ({}));
+    const parsed = ResolveAnnotationInputSchema.safeParse(raw);
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+
+    const thread = repo.resolveAnnotation(c.req.param("annotationId"), parsed.data);
+    if (!thread) return c.json({ error: "Annotation not found" }, 404);
+    collab.broadcastEvent(thread.artifactId, "annotation_updated", undefined, parsed.data.authorLabel);
+    return c.json({ annotation: thread });
+  });
+
+  authed.delete("/annotations/:annotationId", (c) => {
+    const removed = repo.deleteAnnotation(c.req.param("annotationId"));
+    if (!removed) return c.json({ error: "Annotation not found" }, 404);
+    collab.broadcastEvent(removed.artifactId, "annotation_updated");
+    return c.json({ ok: true });
+  });
+
+  // -------------------- Feedback Queue & Prompt Formatter --------------------
+
+  authed.get("/artifacts/:id/feedback/prompt", (c) => {
+    const artifact = repo.getArtifact(c.req.param("id"));
+    if (!artifact) return c.json({ error: "Artifact not found" }, 404);
+    const liveFiles = collab.getLiveFiles(artifact.id) ?? undefined;
+    const annotations = repo.listAnnotations(artifact.id, "open");
+    const diff = repo.getDiff(artifact.id, undefined, undefined, liveFiles);
+    const summary = c.req.query("summary") || undefined;
+    const prompt = formatFeedbackPrompt({
+      artifactId: artifact.id,
+      slug: artifact.slug,
+      title: artifact.title,
+      version: artifact.latestVersion,
+      studioUrl: `${effectivePublicOrigin(c.req.raw, config)}/a/${artifact.slug}`,
+      summary,
+      annotations,
+      diff: diff?.diff ?? null,
+    });
+    return c.json({ prompt });
+  });
+
+  authed.post("/artifacts/:id/feedback", async (c) => {
+    const raw = await c.req.json().catch(() => ({}));
+    const parsed = CreateFeedbackDispatchInputSchema.safeParse(raw);
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+
+    const idParam = c.req.param("id");
+    if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
+    const row = repo.findArtifactRow(idParam);
+    if (!row) return c.json({ error: "Artifact not found" }, 404);
+    collab.flushHumanCheckpoint(row.id, "Human edits included in feedback");
+    const liveFiles = collab.getLiveFiles(row.id) ?? undefined;
+
+    const dispatch = repo.createFeedbackDispatch(
+      row.id,
+      parsed.data,
+      `${effectivePublicOrigin(c.req.raw, config)}/a/${row.slug}`,
+      liveFiles
+    );
+    if (!dispatch) return c.json({ error: "Artifact not found" }, 404);
+
+    const bridge = await dispatchToT3Bridge(dispatch, config);
+    if (bridge.delivered) {
+      repo.markDispatchStatus(dispatch.id, "delivered");
+      dispatch.status = "delivered";
+    }
+    collab.broadcastEvent(row.id, "feedback_dispatched");
+    return c.json({ dispatch, bridge }, 201);
+  });
+
+  authed.get("/artifacts/:id/feedback", (c) => {
+    return c.json({ dispatches: repo.listFeedbackDispatches(c.req.param("id")) });
+  });
+
+  // -------------------- Assets --------------------
+
+  authed.post("/artifacts/:id/assets", async (c) => {
+    const contentType = c.req.header("content-type") ?? "";
+    const contentLength = Number(c.req.header("content-length") ?? 0);
+    if (contentLength > config.maxAssetBytes * 1.4) {
+      return c.json({ error: "Upload exceeds maxAssetBytes" }, 413);
+    }
+
+    try {
+      if (contentType.includes("multipart/form-data")) {
+        const form = await c.req.formData();
+        const file = form.get("file");
+        if (!(file instanceof File)) {
+          return c.json({ error: "Expected multipart field `file`" }, 400);
+        }
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const asset = repo.uploadAsset(
+          c.req.param("id"),
+          file.name || "asset.bin",
+          file.type || undefined,
+          bytes
+        );
+        if (!asset) return c.json({ error: "Artifact not found" }, 404);
+        collab.broadcastEvent(asset.artifactId, "asset_updated");
+        return c.json({ asset }, 201);
+      }
+
+      const body = await c.req.json().catch(() => null);
+      const parsed = z
+        .object({
+          filename: z.string().min(1),
+          mimeType: z.string().optional(),
+          base64: z.string().min(1),
+        })
+        .safeParse(body);
+      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      const bytes = new Uint8Array(Buffer.from(parsed.data.base64, "base64"));
+      const asset = repo.uploadAsset(
+        c.req.param("id"),
+        parsed.data.filename,
+        parsed.data.mimeType,
+        bytes
+      );
+      if (!asset) return c.json({ error: "Artifact not found" }, 404);
+      collab.broadcastEvent(asset.artifactId, "asset_updated");
+      return c.json({ asset }, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  authed.delete("/assets/:assetId", (c) => {
+    const removed = repo.deleteAsset(c.req.param("assetId"));
+    if (!removed) return c.json({ error: "Asset not found" }, 404);
+    collab.broadcastEvent(removed.artifactId, "asset_updated");
+    return c.json({ ok: true });
+  });
+
+  // -------------------- Artifact-Scoped KV --------------------
+
+  authed.get("/artifacts/:id/kv", (c) => {
+    return c.json({ entries: repo.listKv(c.req.param("id")) });
+  });
+
+  authed.get("/artifacts/:id/kv/:key", (c) => {
+    const res = repo.getKv(c.req.param("id"), c.req.param("key"));
+    return c.json({ key: c.req.param("key"), found: res.found, value: res.found ? res.value : null });
+  });
+
+  authed.put("/artifacts/:id/kv/:key", async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    try {
+      const entry = repo.setKv(c.req.param("id"), c.req.param("key"), body?.value);
+      if (!entry) return c.json({ error: "Artifact not found" }, 404);
+      const idParam = c.req.param("id");
+    if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
+    const row = repo.findArtifactRow(idParam);
+      if (row) collab.broadcastEvent(row.id, "kv_updated");
+      return c.json({ entry });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  authed.delete("/artifacts/:id/kv/:key", (c) => {
+    const deleted = repo.deleteKv(c.req.param("id"), c.req.param("key"));
+    const idParam = c.req.param("id");
+    if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
+    const row = repo.findArtifactRow(idParam);
+    if (row) collab.broadcastEvent(row.id, "kv_updated");
+    return c.json({ deleted });
+  });
+
+  api.route("/api", authed);
+
+  return api;
+}
