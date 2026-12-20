@@ -220,7 +220,10 @@ html, body, #root {
   line-height: 1.6;
 }
 .swiss-prose table {
+  display: block;
   width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border-collapse: collapse;
   margin: 18px 0;
   font-size: 13px;
@@ -229,6 +232,7 @@ html, body, #root {
   text-align: left;
   padding: 8px 10px;
   border-bottom: 1px solid var(--border);
+  min-width: 110px;
 }
 .swiss-prose th {
   font-family: var(--font-mono);
@@ -275,4 +279,352 @@ html, body, #root {
 }
 .cm-cursor {
   border-left-color: var(--fg) !important;
+}
+
+/* Obsidian-Style Live Preview Markdown (Swiss Pure) */
+.obsidian-editor .cm-editor {
+  background: var(--bg);
+  color: var(--fg);
+}
+.obsidian-editor .obs-h1 {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.25;
+  padding-top: 8px !important;
+  padding-bottom: 10px !important;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.obsidian-editor .obs-h2 {
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  padding-top: 18px !important;
+  padding-bottom: 4px !important;
+}
+.obsidian-editor .obs-h3 {
+  font-size: 15.5px;
+  font-weight: 650;
+  padding-top: 12px !important;
+  padding-bottom: 2px !important;
+}
+.obsidian-editor .obs-h4 {
+  font-size: 14px;
+  font-weight: 650;
+  padding-top: 8px !important;
+}
+.obsidian-editor .obs-syntax {
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-weight: 400;
+}
+.obsidian-editor .obs-bold {
+  font-weight: 680;
+}
+.obsidian-editor .obs-italic {
+  font-style: italic;
+}
+.obsidian-editor .obs-strike {
+  text-decoration: line-through;
+  color: var(--fg-muted);
+}
+.obsidian-editor .obs-inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.87em;
+  background: var(--bg-subtle);
+  padding: 1px 4px;
+  border-radius: 2px;
+}
+.obsidian-editor .obs-link {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.obsidian-editor .obs-quote {
+  border-left: 2px solid var(--fg);
+  padding-left: 14px !important;
+  color: var(--fg-muted);
+  background: var(--bg-subtle);
+}
+.obsidian-editor .obs-bullet {
+  color: var(--fg-muted);
+  font-weight: 700;
+  margin-right: 2px;
+}
+.obsidian-editor .obs-checkbox {
+  width: 13px;
+  height: 13px;
+  margin: 0 4px 0 0;
+  vertical-align: -2px;
+  accent-color: var(--fg);
+  cursor: pointer;
+}
+.obsidian-editor .obs-task-done {
+  text-decoration: line-through;
+  color: var(--fg-muted);
+}
+.obsidian-editor .obs-hr {
+  height: 1px;
+  width: 100%;
+  background: var(--border);
+  margin: 14px 0;
+}
+.obsidian-editor .obs-code-line,
+.obsidian-editor .obs-code-fence {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  background: var(--bg-subtle);
+  padding-left: 12px !important;
+  padding-right: 12px !important;
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+}
+.obsidian-editor .obs-code-fence {
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+.obsidian-editor .obs-widget-table {
+  margin: 10px 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  cursor: pointer;
+}
+.obsidian-editor .obs-widget-table table {
+  width: 100%;
+  min-width: 460px;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.obsidian-editor .obs-widget-table th,
+.obsidian-editor .obs-widget-table td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.obsidian-editor .obs-widget-table th {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--fg-muted);
+  background: var(--bg-subtle);
+}
+.obsidian-editor .obs-widget-math {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-left: 2px solid var(--fg);
+  background: var(--bg-subtle);
+  overflow-x: auto;
+  cursor: pointer;
+}
+.obsidian-editor .obs-inline-math {
+  cursor: pointer;
+}
+.obsidian-editor .obs-widget-mermaid {
+  margin: 14px 0;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.obsidian-editor .obs-widget-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--fg-muted);
+}
+.obsidian-editor .obs-widget-bar button {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+.obsidian-editor .obs-mermaid-canvas {
+  padding: 16px;
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+}
+@media (max-width: 520px) {
+  .obsidian-editor.obsidian-floating .cm-content {
+    padding: 48px 16px 88px;
+  }
+  .obsidian-editor:not(.obsidian-floating) .cm-content {
+    padding: 18px 16px 64px;
+  }
+}
+
+/* Google Docs-style Live Multiplayer Carets & Always-Legible Name Flags (y-codemirror.next) */
+.cm-ySelectionCaret {
+  position: relative;
+  border-left: 2px solid currentColor;
+  margin-left: -1px;
+  margin-right: -1px;
+  box-sizing: border-box;
+  display: inline;
+  pointer-events: none;
+}
+.cm-ySelectionCaretDot {
+  position: absolute;
+  top: -3px;
+  left: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.cm-ySelectionInfo {
+  position: absolute !important;
+  top: -1.45em !important;
+  left: -1px !important;
+  font-family: var(--font-mono) !important;
+  font-size: 9.5px !important;
+  font-weight: 600 !important;
+  line-height: 1.25 !important;
+  padding: 1px 5px !important;
+  border-radius: 2px !important;
+  color: #ffffff !important;
+  white-space: nowrap !important;
+  pointer-events: none !important;
+  opacity: 0.96 !important;
+  z-index: 25 !important;
+  user-select: none !important;
+}
+
+/* Non-Blocking Google Docs-style Inline Comment Highlights & Author Pills */
+.obs-ann-mark {
+  background: color-mix(in srgb, var(--pin-color, #2563eb) 14%, transparent);
+  border-bottom: 1.5px solid var(--pin-color, #2563eb);
+  border-radius: 2px;
+  transition: background 120ms ease;
+}
+.obs-ann-mark:hover,
+.obs-ann-mark.is-active {
+  background: color-mix(in srgb, var(--pin-color, #2563eb) 28%, transparent);
+}
+
+.obs-ann-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  padding: 1px 6px 1px 2px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--pin-color, #2563eb) 45%, var(--border));
+  background: color-mix(in srgb, var(--pin-color, #2563eb) 10%, var(--bg));
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.3;
+  vertical-align: middle;
+  cursor: pointer;
+  user-select: none;
+  transition: transform 100ms ease, background 100ms ease;
+}
+.obs-ann-pill:hover,
+.obs-ann-pill.is-active {
+  background: color-mix(in srgb, var(--pin-color, #2563eb) 22%, var(--bg));
+  border-color: var(--pin-color, #2563eb);
+}
+.obs-ann-pill-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--pin-color, #2563eb);
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 700;
+}
+.obs-ann-pill-who {
+  font-weight: 600;
+  max-width: 92px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Remote Collaborator Live Line Indicator ("Where They Are Looking / Editing") */
+.obs-presence-line {
+  border-left: 2px solid var(--actor-color, #16a34a);
+  padding-left: 8px !important;
+}
+.obs-presence-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 2px;
+  background: var(--actor-color, #16a34a);
+  color: #ffffff;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.35;
+  vertical-align: middle;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.92;
+}
+.obs-presence-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #ffffff;
+}
+
+/* Sleek Non-Intrusive Spatial Pins for Canvas / Deck / Diagram (compact dot -> author pill on hover/active) */
+.obs-spatial-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--pin-color, #2563eb);
+  color: #ffffff;
+  box-shadow: 0 0 0 2px var(--bg);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.85;
+  transition: opacity 120ms ease, transform 120ms ease, padding 120ms ease;
+}
+.obs-spatial-pin:hover,
+.obs-spatial-pin.is-active {
+  opacity: 1;
+  z-index: 20;
+  padding: 2px 7px 2px 3px;
+  gap: 4px;
+  transform: scale(1.06);
+}
+.obs-spatial-pin-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.obs-spatial-pin-who {
+  display: none;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.obs-spatial-pin:hover .obs-spatial-pin-who,
+.obs-spatial-pin.is-active .obs-spatial-pin-who {
+  display: inline;
 }

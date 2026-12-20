@@ -2,6 +2,7 @@ import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Download, Grid2x2, Minus, Plus, RotateCcw } from "lucide-react";
 import type { AnnotationAnchor, AnnotationThread } from "@atelier/shared";
 import { sanitizeSvg } from "../lib/markdown.js";
+import { colorForAuthor, shortActorLabel } from "../lib/actor.js";
 
 export interface DiagramHandle {
   capturePng(): Promise<string>;
@@ -216,25 +217,33 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
             className="relative p-6 inline-flex items-center justify-center max-w-full"
           >
             <div dangerouslySetInnerHTML={{ __html: svgMarkup }} />
-            {openPins.map((pin, idx) => (
-              <button
-                key={pin.id}
-                type="button"
-                data-atelier-hud="1"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectAnnotation?.(pin.id);
-                }}
-                style={{ left: `${pin.anchor.xPct}%`, top: `${pin.anchor.yPct}%` }}
-                className={`absolute -translate-x-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] mono text-[10px] font-bold flex items-center justify-center ring-2 cursor-pointer ${
-                  pin.id === activeAnnotationId
-                    ? "ring-[var(--live)] scale-125"
-                    : "ring-[var(--bg)]"
-                }`}
-              >
-                {pinNumbers?.get(pin.id) ?? idx + 1}
-              </button>
-            ))}
+            {openPins.map((pin, idx) => {
+              const color = colorForAuthor(pin.authorLabel, pin.authorType);
+              const active = pin.id === activeAnnotationId;
+              return (
+                <button
+                  key={pin.id}
+                  type="button"
+                  data-atelier-hud="1"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectAnnotation?.(pin.id);
+                  }}
+                  title={`${pin.authorLabel}: ${pin.body}`}
+                  style={{
+                    left: `${pin.anchor.xPct}%`,
+                    top: `${pin.anchor.yPct}%`,
+                    ["--pin-color" as string]: color,
+                  }}
+                  className={`group absolute -translate-x-1/2 -translate-y-1/2 obs-spatial-pin ${
+                    active ? "is-active" : ""
+                  }`}
+                >
+                  <span className="obs-spatial-pin-dot">{pinNumbers?.get(pin.id) ?? idx + 1}</span>
+                  <span className="obs-spatial-pin-who">{shortActorLabel(pin.authorLabel)}</span>
+                </button>
+              );
+            })}
           </div>
         )}
 

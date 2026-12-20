@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type { AnnotationAnchor, AnnotationThread } from "@atelier/shared";
+import type { AnnotationAnchor, AnnotationThread, PresenceActor } from "@atelier/shared";
+import { colorForAuthor, shortActorLabel } from "../lib/actor.js";
 import { renderSafeMarkdown } from "../lib/markdown.js";
 
 interface MarkdownViewProps {
@@ -7,11 +8,13 @@ interface MarkdownViewProps {
   theme: "light" | "dark";
   annotateMode: boolean;
   annotations: AnnotationThread[];
+  presence?: PresenceActor[];
   pinNumbers?: Map<string, number>;
   activeAnnotationId?: string | null;
   focusNonce?: number;
   onPickAnchor?: (anchor: AnnotationAnchor) => void;
   onSelectAnnotation?: (id: string) => void;
+  onScrollTop?: (scrollTop: number) => void;
 }
 
 export const MarkdownView: React.FC<MarkdownViewProps> = ({
@@ -19,11 +22,13 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
   theme,
   annotateMode,
   annotations,
+  presence,
   pinNumbers,
   activeAnnotationId,
   focusNonce = 0,
   onPickAnchor,
   onSelectAnnotation,
+  onScrollTop,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const articleWrapRef = useRef<HTMLDivElement>(null);
@@ -159,13 +164,12 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     });
   };
 
-  const openPins = annotations.filter(
-    (a) => a.status === "open" && a.anchor.xPct !== undefined && a.anchor.yPct !== undefined
-  );
+  const openPins = annotations.filter((a) => a.status === "open");
 
   return (
     <div
       ref={scrollRef}
+      onScroll={(e) => onScrollTop?.(e.currentTarget.scrollTop)}
       className={`relative w-full h-full overflow-y-auto bg-[var(--bg)] ${
         annotateMode ? "cursor-crosshair select-text" : ""
       }`}
@@ -177,7 +181,37 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
         </div>
       )}
 
-      {/* Relative wrapper around full article height so pins scroll accurately with content */}
+      {/* Non-blocking author-attributed comment pill strip (never overlaps words!) */}
+      {openPins.length > 0 && onSelectAnnotation && (
+        <div className="max-w-[780px] mx-auto px-4 sm:px-7 pt-3 flex flex-wrap items-center gap-1.5">
+          {openPins.map((pin, idx) => {
+            const color = colorForAuthor(pin.authorLabel, pin.authorType, presence);
+            const active = pin.id === activeAnnotationId;
+            return (
+              <button
+                key={pin.id}
+                type="button"
+                data-atelier-pin="1"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectAnnotation(pin.id);
+                }}
+                style={{ ["--pin-color" as string]: color }}
+                title={`${pin.authorLabel}: ${pin.body}`}
+                className={`obs-ann-pill ${active ? "is-active" : ""}`}
+              >
+                <span className="obs-ann-pill-dot">{pinNumbers?.get(pin.id) ?? idx + 1}</span>
+                <span className="obs-ann-pill-who">
+                  {shortActorLabel(pin.authorLabel)}
+                  {pin.replies.length > 0 ? ` +${pin.replies.length}` : ""}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Relative wrapper around full article height */}
       <div ref={articleWrapRef} onClick={handleClick} className="relative min-h-full">
         {selectionBtn && onPickAnchor && (
           <button
@@ -206,34 +240,6 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
         )}
 
         <article className="swiss-prose" dangerouslySetInnerHTML={{ __html: html }} />
-
-        {openPins.length > 0 && onSelectAnnotation && (
-          <div className="pointer-events-none absolute inset-0 z-10">
-            {openPins.map((pin, idx) => (
-              <button
-                key={pin.id}
-                type="button"
-                data-atelier-pin="1"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectAnnotation(pin.id);
-                }}
-                style={{
-                  left: `${Math.min(96, Math.max(3, pin.anchor.xPct ?? 92))}%`,
-                  top: `${Math.min(98, Math.max(1, pin.anchor.yPct ?? 10))}%`,
-                }}
-                title={pin.body}
-                className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] mono text-[10px] font-bold flex items-center justify-center ring-2 cursor-pointer ${
-                  pin.id === activeAnnotationId
-                    ? "ring-[var(--live)] scale-125"
-                    : "ring-[var(--bg)]"
-                }`}
-              >
-                {pinNumbers?.get(pin.id) ?? idx + 1}
-              </button>
-            ))}
-          </div>
-        )}
       </div>
     </div>
   );

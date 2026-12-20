@@ -271,6 +271,18 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
     });
   }
 
+  if (!CFG.standalone) {
+    let lastScrollSent = 0;
+    window.addEventListener("scroll", () => {
+      const now = Date.now();
+      const st = window.scrollY || document.documentElement.scrollTop || 0;
+      if (st <= 24 || now - lastScrollSent > 60) {
+        lastScrollSent = now;
+        postToHost({ type: "scroll_top", scrollTop: st });
+      }
+    }, { passive: true });
+  }
+
   if (CFG.studioMode) {
     let lastMoveSent = 0;
     document.addEventListener("pointermove", (e) => {

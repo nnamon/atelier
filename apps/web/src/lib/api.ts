@@ -200,12 +200,17 @@ export const api = {
       }
     ),
 
-  resolveAnnotation: (annotationId: string, resolved: boolean, note?: string) =>
+  resolveAnnotation: (
+    annotationId: string,
+    resolved: boolean,
+    note?: string,
+    authorLabel = "You"
+  ) =>
     reqJson<{ annotation: AnnotationThread }>(
       `/api/annotations/${encodeURIComponent(annotationId)}/resolve`,
       {
         method: "POST",
-        body: JSON.stringify({ resolved, authorType: "human", authorLabel: "You", note }),
+        body: JSON.stringify({ resolved, authorType: "human", authorLabel, note }),
       }
     ),
 

@@ -19,6 +19,7 @@ interface ArtifactRoom {
   doc: Y.Doc;
   clients: Set<WsClient>;
   humanPresence: Map<string, PresenceActor>; // keyed by WsClient.id (zero multi-tab collision)
+  clientAwareness: Map<string, string>; // latest base64 awareness frame per socket for instant replay
   dirtyHuman: boolean;
   lastHumanLabel: string;
   checkpointTimer: ReturnType<typeof setTimeout> | null;
@@ -196,6 +197,7 @@ export class CollabHub {
       doc,
       clients: new Set(),
       humanPresence: new Map(),
+      clientAwareness: new Map(),
       dirtyHuman: false,
       lastHumanLabel: "Human",
       checkpointTimer: null,
@@ -348,20 +350,50 @@ export class CollabHub {
     const initMsg: ServerWsMessage = {
       type: "init",
       artifactId: room.artifactId,
+      selfActorId: client.id,
       yjsStateBase64: toBase64(state),
       presence: this.getPresence(room.artifactId),
       latestVersion: artifact?.latestVersion ?? 1,
     };
     client.send(JSON.stringify(initMsg));
+    // Immediately replay existing peers' Yjs awareness so remote cursors appear on join
+    for (const [peerId, updateBase64] of room.clientAwareness.entries()) {
+      if (peerId === client.id) continue;
+      try {
+        client.send(
+          JSON.stringify({
+            type: "awareness_update",
+            updateBase64,
+          } satisfies ServerWsMessage)
+        );
+      } catch {
+        // ignore
+      }
+    }
     return true;
   }
 
   leave(client: WsClient): void {
     const room = this.rooms.get(client.artifactId);
     if (!room) return;
+    const departing = room.humanPresence.get(client.id);
     room.clients.delete(client);
     room.humanPresence.delete(client.id);
+    room.clientAwareness.delete(client.id);
     this.broadcastPresence(room);
+    if (departing?.awarenessClientId !== undefined) {
+      const leftMsg = JSON.stringify({
+        type: "peer_left",
+        awarenessClientId: departing.awarenessClientId,
+      } satisfies ServerWsMessage);
+      for (const peer of room.clients) {
+        try {
+          peer.send(leftMsg);
+        } catch {
+          // ignore
+        }
+      }
+    }
 
     if (room.clients.size === 0) {
       try {
@@ -430,6 +462,8 @@ export class CollabHub {
     }
 
     if (msg.type === "awareness_update") {
+      if (typeof msg.updateBase64 !== "string" || msg.updateBase64.length === 0) return;
+      room.clientAwareness.set(client.id, msg.updateBase64);
       const payload = JSON.stringify({
         type: "awareness_update",
         updateBase64: msg.updateBase64,
@@ -454,15 +488,33 @@ export class CollabHub {
         actorId: client.id,
         actorType: "human",
         label: safeLabel,
-        color: typeof msg.actor.color === "string" ? msg.actor.color.slice(0, 24) : "#000000",
+        color:
+          typeof msg.actor.color === "string" && /^#[0-9a-fA-F]{6}$/.test(msg.actor.color)
+            ? msg.actor.color
+            : "#2563EB",
         activeView: msg.actor.activeView ?? "canvas",
         activeFile: typeof msg.actor.activeFile === "string" ? msg.actor.activeFile.slice(0, 200) : undefined,
+        activeLine:
+          typeof msg.actor.activeLine === "number" &&
+          Number.isInteger(msg.actor.activeLine) &&
+          msg.actor.activeLine >= 1
+            ? msg.actor.activeLine
+            : undefined,
+        activeSection:
+          typeof msg.actor.activeSection === "string"
+            ? msg.actor.activeSection.slice(0, 120)
+            : undefined,
         slideIndex: typeof msg.actor.slideIndex === "number" ? msg.actor.slideIndex : undefined,
         pointerPct:
           msg.actor.pointerPct &&
           typeof msg.actor.pointerPct.x === "number" &&
           typeof msg.actor.pointerPct.y === "number"
             ? { x: msg.actor.pointerPct.x, y: msg.actor.pointerPct.y }
+            : undefined,
+        awarenessClientId:
+          typeof msg.actor.awarenessClientId === "number" &&
+          Number.isInteger(msg.actor.awarenessClientId)
+            ? msg.actor.awarenessClientId
             : undefined,
         status: typeof msg.actor.status === "string" ? msg.actor.status.slice(0, 120) : undefined,
         updatedAt: Date.now(),
@@ -478,6 +530,8 @@ export class CollabHub {
       label?: string;
       status: string;
       activeFile?: string;
+      activeLine?: number;
+      activeSection?: string;
       activeView?: PresenceActor["activeView"];
     }
   ): void {
@@ -494,6 +548,8 @@ export class CollabHub {
       color: "#16A34A",
       activeView: opts.activeView ?? (opts.activeFile ? "code" : "canvas"),
       activeFile: opts.activeFile,
+      activeLine: opts.activeLine,
+      activeSection: opts.activeSection,
       status: opts.status,
       updatedAt: Date.now(),
     });

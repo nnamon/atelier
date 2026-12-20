@@ -26,6 +26,9 @@ interface CollabEditorProps {
   onAddFile: (path: string) => void;
   onDeleteFile: (path: string) => void;
   onSaveCheckpoint: () => void;
+  onScrollTop?: (scrollTop: number) => void;
+  onLocationChange?: (loc: { line: number }) => void;
+  jumpToLine?: { line: number; nonce: number } | null;
   saving?: boolean;
   dirty?: boolean;
 }
@@ -79,12 +82,21 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
   onAddFile,
   onDeleteFile,
   onSaveCheckpoint,
+  onScrollTop,
+  onLocationChange,
+  jumpToLine = null,
   saving = false,
   dirty = false,
 }) => {
   const hostRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<EditorView | null>(null);
   const saveRef = useRef(onSaveCheckpoint);
   saveRef.current = onSaveCheckpoint;
+  const scrollRef = useRef(onScrollTop);
+  scrollRef.current = onScrollTop;
+  const locRef = useRef(onLocationChange);
+  locRef.current = onLocationChange;
+  const lastLineRef = useRef(0);
 
   const [addingFile, setAddingFile] = useState(false);
   const [newFileName, setNewFileName] = useState("");
@@ -103,6 +115,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
           },
           ".cm-content": {
             caretColor: "var(--fg)",
+            paddingBottom: "52px",
           },
           ".cm-selectionBackground, ::selection": {
             backgroundColor: theme === "dark" ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.12)",
@@ -155,6 +168,15 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
         langExtensionFor(activeFile),
         ...themeExt,
         yCollab(ytext, awareness, { undoManager }),
+        EditorView.updateListener.of((update) => {
+          if (update.selectionSet || update.docChanged) {
+            const ln = update.state.doc.lineAt(update.state.selection.main.head).number;
+            if (ln !== lastLineRef.current) {
+              lastLineRef.current = ln;
+              locRef.current?.({ line: ln });
+            }
+          }
+        }),
         keymap.of([
           {
             key: "Mod-s",
@@ -168,11 +190,27 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
     });
 
     const view = new EditorView({ state, parent: hostRef.current });
+    viewRef.current = view;
+    const scroller = view.scrollDOM;
+    const onScroll = () => scrollRef.current?.(scroller.scrollTop);
+    scroller.addEventListener("scroll", onScroll, { passive: true });
     return () => {
+      scroller.removeEventListener("scroll", onScroll);
       view.destroy();
+      viewRef.current = null;
       undoManager.destroy();
     };
   }, [activeFile, ytext, awareness, isReadOnly, readOnlyContent, themeExt]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !jumpToLine) return;
+    const targetLn = Math.min(Math.max(1, jumpToLine.line), view.state.doc.lines);
+    const lineObj = view.state.doc.line(targetLn);
+    view.dispatch({
+      effects: EditorView.scrollIntoView(lineObj.from, { y: "center" }),
+    });
+  }, [jumpToLine]);
 
   const submitNewFile = (e: React.FormEvent) => {
     e.preventDefault();

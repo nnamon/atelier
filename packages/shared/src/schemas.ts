@@ -263,8 +263,11 @@ export const PresenceActorSchema = z.object({
   color: z.string(),
   activeView: z.enum(["canvas", "split", "code", "review", "preview", "source"]).default("canvas"),
   activeFile: z.string().optional(),
+  activeLine: z.number().int().min(1).optional(),
+  activeSection: z.string().max(120).optional(),
   slideIndex: z.number().int().min(0).optional(),
   pointerPct: z.object({ x: z.number(), y: z.number() }).optional(),
+  awarenessClientId: z.number().int().optional(),
   status: z.string().optional(),
   updatedAt: z.number(),
 });

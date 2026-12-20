@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Check, Code2, Copy, Download, Eye, Maximize2, Minimize2, Moon, Sun } from "lucide-react";
 import { api, type PublicArtifact } from "../lib/api.js";
 import { copyText } from "../lib/clipboard.js";
+import { useScrollChrome } from "../lib/useScrollChrome.js";
 import { MarkdownView } from "../components/MarkdownView.js";
 import { DeckView } from "../components/DeckView.js";
 import { DiagramView } from "../components/DiagramView.js";
@@ -27,6 +28,10 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
   const [copiedSource, setCopiedSource] = useState(false);
   const [slideIndex, setSlideIndex] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const { chromeVisible, reportScroll } = useScrollChrome({
+    pinned: showSource,
+    resetKey: slug,
+  });
 
   useEffect(() => {
     api
@@ -87,10 +92,14 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
 
   return (
     <div className="relative w-full h-full flex flex-col bg-[var(--bg)] text-[var(--fg)] overflow-hidden pt-safe pb-safe">
-      {/* Whisper-quiet safe-area-aware corner bar (hides title on tiny screens to avoid overlap) */}
+      {/* Whisper-quiet safe-area-aware corner bar — auto-hides on scroll-down */}
       <div
         style={{ top: "calc(env(safe-area-inset-top, 0px) + 8px)" }}
-        className="fixed right-2.5 z-30 inline-flex items-center border border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur-sm"
+        className={`fixed right-2.5 z-30 inline-flex items-center border border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur-sm transition-all duration-200 ease-out ${
+          chromeVisible
+            ? "translate-y-0 opacity-100"
+            : "-translate-y-20 opacity-0 pointer-events-none"
+        }`}
       >
         <span className="hidden sm:inline px-2.5 py-1.5 text-[11px] font-semibold border-r border-[var(--border)] max-w-[180px] truncate">
           {artifact.title}
@@ -173,6 +182,7 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
             theme={theme}
             annotateMode={false}
             annotations={[]}
+            onScrollTop={reportScroll}
           />
         ) : isMarkdownDeck ? (
           <DeckView
@@ -198,6 +208,7 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
             version={version}
             theme={theme}
             publicMode
+            onScrollTop={reportScroll}
           />
         )}
       </div>
