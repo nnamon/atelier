@@ -17,12 +17,14 @@ export type ServerWsMessage =
   | {
       type: "init";
       artifactId: string;
+      selfActorId?: string;
       yjsStateBase64: string;
       presence: PresenceActor[];
       latestVersion: number;
     }
   | { type: "yjs_update"; updateBase64: string; origin?: string }
   | { type: "awareness_update"; updateBase64: string }
+  | { type: "peer_left"; awarenessClientId: number }
   | { type: "presence_state"; presence: PresenceActor[] }
   | {
       type: "artifact_event";
@@ -77,6 +79,12 @@ export type SandboxToHostMessage =
       type: "pointer_move";
       xPct: number;
       yPct: number;
+    }
+  | {
+      channel: "atelier-sandbox";
+      nonce: string;
+      type: "scroll_top";
+      scrollTop: number;
     }
   | {
       channel: "atelier-sandbox";

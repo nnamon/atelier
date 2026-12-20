@@ -26,6 +26,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/api.js";
+import { colorForAuthor } from "../lib/actor.js";
 import { copyText } from "../lib/clipboard.js";
 
 export type InspectorTab = "comments" | "history" | "assets" | "kv" | "export";
@@ -37,6 +38,7 @@ interface InspectorPanelProps {
   diff: { fromVersion: number; toVersion: number; diff: TreeDiff } | null;
   kv: KvEntry[];
   presence: PresenceActor[];
+  localActorLabel?: string;
   activeTab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
   pendingAnchor: AnnotationAnchor | null;
@@ -68,6 +70,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   diff,
   kv,
   presence,
+  localActorLabel = "You",
   activeTab,
   onTabChange,
   pendingAnchor,
@@ -127,6 +130,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       await api.createAnnotation(artifact.id, {
         anchor: pendingAnchor ?? { type: "general" },
         body: newComment.trim(),
+        authorLabel: localActorLabel,
       });
       setNewComment("");
       onClearPendingAnchor();
@@ -145,7 +149,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     if (!text || busy) return;
     setBusy(true);
     try {
-      await api.replyAnnotation(annotationId, text);
+      await api.replyAnnotation(annotationId, text, localActorLabel);
       setReplyDrafts((prev) => ({ ...prev, [annotationId]: "" }));
       setOpenReplyId(null);
       onRefresh();
@@ -158,7 +162,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   const handleToggleResolve = async (ann: AnnotationThread) => {
     try {
-      await api.resolveAnnotation(ann.id, ann.status === "open");
+      await api.resolveAnnotation(ann.id, ann.status === "open", undefined, localActorLabel);
       onRefresh();
     } catch (err) {
       flash(err instanceof Error ? err.message : "Failed to update status", "error");
@@ -400,6 +404,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               visibleAnnotations.map((ann) => {
                 const isSelected = ann.id === activeAnnotationId;
                 const pinNum = pinNumbers.get(ann.id);
+                const pinColor = colorForAuthor(ann.authorLabel, ann.authorType, presence);
                 const confirming = confirmDeleteId === ann.id;
                 return (
                   <div
@@ -416,15 +421,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => onFocusAnnotation(ann)}
-                        className="w-5 h-5 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] mono text-[9.5px] font-bold flex items-center justify-center shrink-0 cursor-pointer"
-                        title="Locate pin on artifact"
+                        style={{ backgroundColor: pinColor, color: "#FFFFFF" }}
+                        className="w-5 h-5 rounded-full mono text-[9.5px] font-bold flex items-center justify-center shrink-0 cursor-pointer"
+                        title={`Pinned by ${ann.authorLabel} — click to locate`}
                       >
                         {pinNum ?? "·"}
                       </button>
-                      <span className="text-[11px] font-semibold">
-                        {ann.authorType === "agent" && (
-                          <span className="inline-block w-1.5 h-1.5 rounded-full bg-[var(--live)] mr-1" />
-                        )}
+                      <span className="text-[11px] font-semibold truncate">
                         {ann.authorLabel}
                       </span>
                       <span className="mono text-[9.5px] text-[var(--fg-muted)]">
@@ -465,22 +468,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
                     {ann.replies.length > 0 && (
                       <div className="pl-3 border-l border-[var(--border)] flex flex-col gap-2 mt-1">
-                        {ann.replies.map((rep) => (
-                          <div key={rep.id} className="text-[11.5px]">
-                            <div className="flex items-center gap-1.5 mb-0.5">
-                              {rep.authorType === "agent" && (
-                                <span className="w-1.5 h-1.5 rounded-full bg-[var(--live)]" />
-                              )}
-                              <span className="font-semibold text-[10.5px]">{rep.authorLabel}</span>
-                              <span className="mono text-[9px] text-[var(--fg-muted)]">
-                                {relativeTime(rep.createdAt)}
-                              </span>
+                        {ann.replies.map((rep) => {
+                          const repColor = colorForAuthor(rep.authorLabel, rep.authorType, presence);
+                          return (
+                            <div key={rep.id} className="text-[11.5px]">
+                              <div className="flex items-center gap-1.5 mb-0.5">
+                                <span
+                                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                                  style={{ backgroundColor: repColor }}
+                                />
+                                <span className="font-semibold text-[10.5px]">{rep.authorLabel}</span>
+                                <span className="mono text-[9px] text-[var(--fg-muted)]">
+                                  {relativeTime(rep.createdAt)}
+                                </span>
+                              </div>
+                              <div className="text-[var(--fg-muted)] whitespace-pre-wrap">
+                                {rep.body}
+                              </div>
                             </div>
-                            <div className="text-[var(--fg-muted)] whitespace-pre-wrap">
-                              {rep.body}
-                            </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
 

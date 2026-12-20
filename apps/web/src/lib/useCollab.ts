@@ -4,8 +4,10 @@ import {
   Awareness,
   applyAwarenessUpdate,
   encodeAwarenessUpdate,
+  removeAwarenessStates,
 } from "y-protocols/awareness";
 import type { ClientWsMessage, PresenceActor, ServerWsMessage } from "@atelier/shared";
+import { getOrCreateSessionActor } from "./actor.js";
 
 function toBase64(bytes: Uint8Array): string {
   let bin = "";
@@ -18,24 +20,6 @@ function fromBase64(b64: string): Uint8Array {
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
-}
-
-const CURSOR_PALETTE = ["#0284C7", "#9333EA", "#D97706", "#E11D48", "#0D9488", "#2563EB"];
-
-function getSessionActor(): { sessionId: string; label: string; color: string } {
-  const sidKey = "atelier_tab_session_id";
-  let sessionId = sessionStorage.getItem(sidKey);
-  if (!sessionId) {
-    sessionId =
-      typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID().slice(0, 12)
-        : Math.random().toString(36).slice(2, 12);
-    sessionStorage.setItem(sidKey, sessionId);
-  }
-  const colorIdx =
-    sessionId.split("").reduce((acc, ch) => acc + ch.charCodeAt(0), 0) % CURSOR_PALETTE.length;
-  const label = localStorage.getItem("atelier_actor_name") || "You";
-  return { sessionId, label, color: CURSOR_PALETTE[colorIdx]! };
 }
 
 export interface UseCollabOptions {
@@ -52,13 +36,14 @@ export function useCollabRoom(opts: UseCollabOptions) {
   const [connected, setConnected] = useState(false);
   const [synced, setSynced] = useState(false);
   const [presence, setPresence] = useState<PresenceActor[]>([]);
+  const [selfActorId, setSelfActorId] = useState<string | null>(null);
   const [awarenessState, setAwarenessState] = useState<Awareness | null>(null);
-  const [actorLabel, setActorLabel] = useState(() => getSessionActor().label);
+  const [actorLabel, setActorLabel] = useState(() => getOrCreateSessionActor().label);
 
   const docRef = useRef<Y.Doc | null>(null);
   const awarenessRef = useRef<Awareness | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  const actorRef = useRef(getSessionActor());
+  const actorRef = useRef(getOrCreateSessionActor());
   const localPresenceRef = useRef<Omit<PresenceActor, "updatedAt" | "actorType">>({
     actorId: actorRef.current.sessionId,
     label: actorRef.current.label,
@@ -102,6 +87,10 @@ export function useCollabRoom(opts: UseCollabOptions) {
       color: actorRef.current.color,
       colorLight: actorRef.current.color + "28",
     });
+    localPresenceRef.current = {
+      ...localPresenceRef.current,
+      awarenessClientId: doc.clientID,
+    };
 
     docRef.current = doc;
     awarenessRef.current = awareness;
@@ -135,10 +124,10 @@ export function useCollabRoom(opts: UseCollabOptions) {
     ) => {
       if (origin === "remote") return;
       const changedClients = [...changes.added, ...changes.updated, ...changes.removed];
-      if (changedClients.length === 0) return;
+      if (!changedClients.includes(doc.clientID)) return;
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
-        const encoded = encodeAwarenessUpdate(awareness, changedClients);
+        const encoded = encodeAwarenessUpdate(awareness, [doc.clientID]);
         const msg: ClientWsMessage = {
           type: "awareness_update",
           updateBase64: toBase64(encoded),
@@ -191,6 +180,7 @@ export function useCollabRoom(opts: UseCollabOptions) {
 
         if (msg.type === "init") {
           Y.applyUpdate(doc, fromBase64(msg.yjsStateBase64), "remote");
+          if (msg.selfActorId) setSelfActorId(msg.selfActorId);
           setPresence(msg.presence);
           hasSyncedOnce = true;
           setSynced(true);
@@ -211,6 +201,15 @@ export function useCollabRoom(opts: UseCollabOptions) {
             applyAwarenessUpdate(awareness, fromBase64(msg.updateBase64), "remote");
           } catch {
             // ignore malformed awareness frames
+          }
+          return;
+        }
+
+        if (msg.type === "peer_left") {
+          try {
+            removeAwarenessStates(awareness, [msg.awarenessClientId], "remote");
+          } catch {
+            // ignore
           }
           return;
         }
@@ -312,6 +311,7 @@ export function useCollabRoom(opts: UseCollabOptions) {
     connected,
     synced,
     presence,
+    selfActorId,
     awareness: awarenessState,
     localActorLabel: actorLabel,
     localColor: actorRef.current.color,

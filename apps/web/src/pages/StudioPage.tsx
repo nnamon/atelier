@@ -25,8 +25,10 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/api.js";
+import { actorInitials, shortActorLabel } from "../lib/actor.js";
 import { copyText } from "../lib/clipboard.js";
 import { useCollabRoom } from "../lib/useCollab.js";
+import { useScrollChrome } from "../lib/useScrollChrome.js";
 import { MarkdownView } from "../components/MarkdownView.js";
 import { DeckView } from "../components/DeckView.js";
 import { DiagramView, type DiagramHandle } from "../components/DiagramView.js";
@@ -35,6 +37,11 @@ import { InspectorPanel, type InspectorTab } from "../components/InspectorPanel.
 
 const CollabEditor = React.lazy(() =>
   import("../components/CollabEditor.js").then((m) => ({ default: m.CollabEditor }))
+);
+const ObsidianMarkdownEditor = React.lazy(() =>
+  import("../components/ObsidianMarkdownEditor.js").then((m) => ({
+    default: m.ObsidianMarkdownEditor,
+  }))
 );
 
 interface StudioPageProps {
@@ -100,8 +107,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const [saveToast, setSaveToast] = useState<string | null>(null);
 
   const [followingActorId, setFollowingActorId] = useState<string | null>(null);
+  const [jumpToLine, setJumpToLine] = useState<{ line: number; nonce: number } | null>(null);
   const [showPointers, setShowPointers] = useState(true);
-  const [editingName, setEditingName] = useState(false);
+  const [presenceOpen, setPresenceOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
 
   const sandboxRef = useRef<SandboxHandle>(null);
@@ -116,6 +124,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     setPendingAnchor(null);
     setActiveAnnotationId(null);
     setFollowingActorId(null);
+    setJumpToLine(null);
+    setPresenceOpen(false);
     setShareOpen(false);
   }, [idOrSlug]);
 
@@ -187,10 +197,19 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     });
   }, [viewMode, activeFile, slideIndex, artifact?.entryFile, artifact?.kind, collab.sendPresence]);
 
-  // Follow mode: mirror target's view, file, and slide; auto-clear if target disconnects
+  // Remote collaborators (excludes self so we only render OTHER people's cursors/lines)
+  const remotePresence = useMemo(
+    () =>
+      collab.presence.filter((p) =>
+        collab.selfActorId ? p.actorId !== collab.selfActorId : true
+      ),
+    [collab.presence, collab.selfActorId]
+  );
+
+  // Follow mode: mirror target's view, file, slide, and scroll line; auto-clear if target disconnects
   const followedActor = useMemo(
-    () => (followingActorId ? collab.presence.find((p) => p.actorId === followingActorId) ?? null : null),
-    [followingActorId, collab.presence]
+    () => (followingActorId ? remotePresence.find((p) => p.actorId === followingActorId) ?? null : null),
+    [followingActorId, remotePresence]
   );
 
   useEffect(() => {
@@ -204,6 +223,12 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     }
     if (followedActor.slideIndex !== undefined) {
       setSlideIndex(followedActor.slideIndex);
+    }
+    if (followedActor.activeLine !== undefined) {
+      setJumpToLine((prev) => ({
+        line: followedActor.activeLine!,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
     }
     if (followedActor.activeView === "code") {
       setViewMode("source");
@@ -251,7 +276,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       if (e.key === "Escape") {
         setAnnotateMode(false);
         setShareOpen(false);
-        setEditingName(false);
+        setPresenceOpen(false);
       } else if (e.key.toLowerCase() === "a") {
         if (viewMode === "source") setViewMode("preview");
         setAnnotateMode((v) => !v);
@@ -379,15 +404,81 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const isHistorical = viewingVersion !== undefined;
   const showEditor = viewMode === "source" || viewMode === "split";
   const showStage = viewMode === "preview" || viewMode === "split";
+  const isObsidianReader = isMarkdown && viewMode === "preview";
+
+  // Auto-hide anchored top & bottom bars when scrolling down to read distraction-free
+  const { chromeVisible, reportScroll } = useScrollChrome({
+    pinned:
+      annotateMode ||
+      railOpen ||
+      shareOpen ||
+      presenceOpen ||
+      isHistorical ||
+      Boolean(followedActor),
+    resetKey: `${idOrSlug}:${viewMode}`,
+  });
+
+  // Use zero-reflow overlay header & phone bottom bar ONLY on Obsidian Markdown reader
+  // when no flow banner, desktop docked rail, or annotate mode is active;
+  // all other views collapse smoothly in flow so Inspector tabs, CollabEditor tabs, Deck & Diagram HUDs are never obscured!
+  const floatingChrome =
+    isObsidianReader && !followedActor && !isHistorical && !annotateMode && !(railOpen && isDesktop);
 
   const renderPrimaryStage = () => {
     if (isMarkdown) {
+      // Rendered mode uses Obsidian-style Live Preview (edit directly in rendered view!)
+      // Split mode uses sanitized MarkdownView beside the Raw editor
+      if (viewMode === "preview") {
+        return (
+          <React.Suspense
+            fallback={
+              <div className="w-full h-full flex items-center justify-center mono text-xs text-[var(--fg-muted)]">
+                Loading live preview…
+              </div>
+            }
+          >
+            <ObsidianMarkdownEditor
+              ytext={collab.getYText(artifact.entryFile)}
+              readOnlyContent={isHistorical ? currentEntryContent : undefined}
+              activeFile={artifact.entryFile}
+              synced={collab.synced}
+              awareness={collab.awareness}
+              theme={theme}
+              annotateMode={annotateMode}
+              annotations={annotations}
+              pinNumbers={pinNumbers}
+              activeAnnotationId={activeAnnotationId}
+              focusNonce={focusNonce}
+              remotePresence={remotePresence}
+              jumpToLine={jumpToLine}
+              onLocationChange={({ line, section }) =>
+                collab.sendPresence({
+                  activeLine: line,
+                  activeSection: section,
+                  status: section ? `L${line} · ${section}` : `Line ${line}`,
+                })
+              }
+              onSaveCheckpoint={handleSaveCheckpoint}
+              onPickAnchor={handlePickAnchor}
+              onSelectAnnotation={(id) => {
+                setActiveAnnotationId(id);
+                setFocusNonce((n) => n + 1);
+                setInspectorTab("comments");
+                setRailOpen(true);
+              }}
+              onScrollTop={reportScroll}
+              floatingHeader={floatingChrome}
+            />
+          </React.Suspense>
+        );
+      }
       return (
         <MarkdownView
           content={currentEntryContent}
           theme={theme}
           annotateMode={annotateMode}
           annotations={annotations}
+          presence={collab.presence}
           pinNumbers={pinNumbers}
           activeAnnotationId={activeAnnotationId}
           focusNonce={focusNonce}
@@ -398,6 +489,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             setInspectorTab("comments");
             setRailOpen(true);
           }}
+          onScrollTop={reportScroll}
         />
       );
     }
@@ -454,7 +546,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         annotations={annotations}
         pinNumbers={pinNumbers}
         activeAnnotationId={activeAnnotationId}
-        remotePresence={collab.presence}
+        remotePresence={remotePresence}
         onPickAnchor={handlePickAnchor}
         onSelectAnnotation={(id) => {
           setActiveAnnotationId(id);
@@ -462,18 +554,32 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           setRailOpen(true);
         }}
         onPointerMove={(pointerPct) => collab.sendPresence({ pointerPct })}
+        onScrollTop={reportScroll}
         onKvMutated={() => fetchBundle(viewingVersion, true)}
       />
     );
   };
 
   return (
-    <div className="w-full h-full flex flex-col bg-[var(--bg)] text-[var(--fg)] overflow-hidden pt-safe">
-      {/* Top Swiss Pure Hairline Bar */}
+    <div className="relative w-full h-full flex flex-col bg-[var(--bg)] text-[var(--fg)] overflow-hidden pt-safe">
+      {/* Top Swiss Pure Hairline Bar — smoothly slides/collapses away on scroll-down */}
       <header
+        style={floatingChrome ? { top: "env(safe-area-inset-top, 0px)" } : undefined}
         className={`${
-          isPhone ? "h-11 px-2" : embedMode ? "h-[38px] px-2.5" : "h-10 px-3"
-        } border-b border-[var(--border)] bg-[var(--bg)] flex items-center justify-between gap-2 shrink-0`}
+          floatingChrome
+            ? `absolute left-0 right-0 z-20 transition-all duration-200 ease-out ${
+                chromeVisible
+                  ? "translate-y-0 opacity-100"
+                  : "-translate-y-full opacity-0 pointer-events-none"
+              }`
+            : `relative shrink-0 overflow-hidden transition-[max-height,opacity,border-color] duration-200 ease-out ${
+                chromeVisible
+                  ? "max-h-12 opacity-100"
+                  : "max-h-0 opacity-0 !border-b-0 pointer-events-none"
+              }`
+        } ${
+          isPhone ? "h-10 px-2" : embedMode ? "h-[38px] px-2.5" : "h-10 px-3"
+        } border-b border-[var(--border)] bg-[var(--bg)]/95 backdrop-blur-sm flex items-center justify-between gap-2`}
       >
         {/* Left: Back + Brand Mark + Title + Version */}
         <div className="flex items-center gap-1.5 min-w-0">
@@ -539,6 +645,18 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                     : "bg-[var(--warn)]"
               }`}
             />
+            {/* One-tap Save Checkpoint pill when editing directly in Obsidian Rendered mode */}
+            {isDirty && !showEditor && !isHistorical && (
+              <button
+                type="button"
+                onClick={handleSaveCheckpoint}
+                disabled={saving}
+                className="mono text-[10px] px-1.5 py-0.5 border border-[var(--fg)] bg-[var(--fg)] text-[var(--bg)] rounded-[2px] shrink-0 cursor-pointer"
+                title="Save revision checkpoint (⌘S)"
+              >
+                {saving ? "…" : "Save"}
+              </button>
+            )}
           </div>
         </div>
 
@@ -581,86 +699,68 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             </span>
           )}
 
-          {/* Live Presence Strip */}
-          {!isPhone && collab.presence.length > 0 && (
-            <div className="hidden md:flex items-center gap-1 pr-1.5 border-r border-[var(--border)]">
-              {collab.presence.slice(0, 4).map((actor: PresenceActor) => {
+          {/* Google Docs-style Live Presence Avatar Stack (visible on Desktop, Side-Browser, AND Phone!) */}
+          <div className="flex items-center gap-1 pr-1 border-r border-[var(--border)]">
+            <button
+              type="button"
+              onClick={() => {
+                setNameDraft(collab.localActorLabel);
+                setPresenceOpen((v) => !v);
+              }}
+              title="Collaborators online — click to jump, follow, or rename yourself"
+              className="flex items-center -space-x-1.5 cursor-pointer py-0.5 px-1 rounded-[2px] hover:bg-[var(--bg-subtle)]"
+            >
+              {(collab.presence.length > 0
+                ? collab.presence.slice(0, isPhone ? 3 : 5)
+                : [
+                    {
+                      actorId: "self",
+                      actorType: "human" as const,
+                      label: collab.localActorLabel,
+                      color: collab.localColor,
+                      activeView: "canvas" as const,
+                      updatedAt: Date.now(),
+                    },
+                  ]
+              ).map((actor: PresenceActor) => {
                 const isFollowing = followingActorId === actor.actorId;
+                const bg = actor.actorType === "agent" ? "var(--live)" : actor.color;
                 return (
-                  <button
+                  <span
                     key={actor.actorId}
-                    type="button"
-                    onClick={() => setFollowingActorId(isFollowing ? null : actor.actorId)}
-                    title={`${actor.label} — ${actor.status ?? actor.activeView} (click to follow)`}
-                    className={`h-6 px-1.5 border rounded-[2px] mono text-[9.5px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
-                      isFollowing
-                        ? "border-[var(--live)] bg-[var(--bg-subtle)]"
-                        : "border-[var(--border)]"
+                    style={{ backgroundColor: bg }}
+                    className={`${
+                      isPhone ? "w-5 h-5 text-[8.5px]" : "w-6 h-6 text-[9.5px]"
+                    } rounded-full text-white mono font-bold inline-flex items-center justify-center ring-2 ${
+                      isFollowing ? "ring-[var(--live)] scale-110" : "ring-[var(--bg)]"
                     }`}
                   >
-                    <span
-                      className="w-1.5 h-1.5 rounded-full"
-                      style={{
-                        background: actor.actorType === "agent" ? "var(--live)" : actor.color,
-                      }}
-                    />
-                    <span>
-                      {actor.actorType === "agent"
-                        ? actor.label
-                        : actor.label.slice(0, 2).toUpperCase()}
-                    </span>
-                  </button>
+                    {actorInitials(actor.label, actor.actorType)}
+                  </span>
                 );
               })}
-
-              {/* Editable own display name trigger */}
-              {editingName ? (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (nameDraft.trim()) collab.sendPresence({ label: nameDraft.trim() });
-                    setEditingName(false);
-                  }}
-                >
-                  <input
-                    autoFocus
-                    value={nameDraft}
-                    onChange={(e) => setNameDraft(e.target.value)}
-                    onBlur={() => setEditingName(false)}
-                    className="sp-input !py-0.5 !px-1.5 !w-20 !text-[10px] mono"
-                    placeholder="Your name"
-                  />
-                </form>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNameDraft(collab.localActorLabel);
-                    setEditingName(true);
-                  }}
-                  title="Click to change your collaborator display name"
-                  className="h-6 px-1.5 border border-dashed border-[var(--border)] rounded-[2px] mono text-[9.5px] text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
-                >
-                  {collab.localActorLabel}
-                </button>
+              {collab.presence.length > (isPhone ? 3 : 5) && (
+                <span className="w-5 h-5 rounded-full bg-[var(--bg-subtle)] border border-[var(--border)] text-[var(--fg)] mono text-[8.5px] font-bold inline-flex items-center justify-center ring-2 ring-[var(--bg)]">
+                  +{collab.presence.length - (isPhone ? 3 : 5)}
+                </span>
               )}
+            </button>
 
-              {!isMarkdown && !isMarkdownDeck && !isDiagram && (
-                <button
-                  type="button"
-                  onClick={() => setShowPointers((v) => !v)}
-                  className={`h-6 w-6 border rounded-[2px] flex items-center justify-center cursor-pointer ${
-                    showPointers
-                      ? "border-[var(--border)] text-[var(--fg)]"
-                      : "border-[var(--border)] text-[var(--fg-muted)] opacity-50"
-                  }`}
-                  title={showPointers ? "Hide remote pointers" : "Show remote pointers"}
-                >
-                  <MousePointer2 size={11} />
-                </button>
-              )}
-            </div>
-          )}
+            {!isPhone && !isMarkdown && !isMarkdownDeck && !isDiagram && (
+              <button
+                type="button"
+                onClick={() => setShowPointers((v) => !v)}
+                className={`h-6 w-6 border rounded-[2px] flex items-center justify-center cursor-pointer ${
+                  showPointers
+                    ? "border-[var(--border)] text-[var(--fg)]"
+                    : "border-[var(--border)] text-[var(--fg-muted)] opacity-50"
+                }`}
+                title={showPointers ? "Hide remote pointers" : "Show remote pointers"}
+              >
+                <MousePointer2 size={11} />
+              </button>
+            )}
+          </div>
 
           {/* Quick Render/Raw toggle in phone top bar */}
           {isPhone && (
@@ -807,6 +907,14 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                   onAddFile={(fp) => collab.addVirtualFile(fp, "")}
                   onDeleteFile={(fp) => collab.deleteVirtualFile(fp)}
                   onSaveCheckpoint={handleSaveCheckpoint}
+                  onScrollTop={reportScroll}
+                  onLocationChange={({ line }) =>
+                    collab.sendPresence({
+                      activeLine: line,
+                      status: `Editing ${activeFile || artifact.entryFile} · L${line}`,
+                    })
+                  }
+                  jumpToLine={jumpToLine}
                   saving={saving}
                   dirty={isDirty}
                 />
@@ -831,6 +939,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               diff={diff}
               kv={kv}
               presence={collab.presence}
+              localActorLabel={collab.localActorLabel}
               activeTab={inspectorTab}
               onTabChange={setInspectorTab}
               pendingAnchor={pendingAnchor}
@@ -868,6 +977,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 diff={diff}
                 kv={kv}
                 presence={collab.presence}
+                localActorLabel={collab.localActorLabel}
                 activeTab={inspectorTab}
                 onTabChange={setInspectorTab}
                 pendingAnchor={pendingAnchor}
@@ -893,23 +1003,38 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         )}
       </div>
 
-      {/* Phone-Native Thumb-Zone Bottom Bar (STRICTLY < 520px and NEVER in ?embed=1) */}
+      {/* Ultra-Slim Auto-Hiding Phone Bottom Bar (< 520px, never in ?embed=1) */}
       {isPhone && (
-        <nav className="border-t border-[var(--border)] bg-[var(--bg)] grid grid-cols-5 pb-safe shrink-0">
+        <nav
+          className={`${
+            floatingChrome
+              ? `fixed bottom-0 left-0 right-0 z-20 transition-all duration-200 ease-out ${
+                  chromeVisible
+                    ? "translate-y-0 opacity-100"
+                    : "translate-y-full opacity-0 pointer-events-none"
+                }`
+              : `relative shrink-0 overflow-hidden transition-[max-height,opacity,border-color] duration-200 ease-out ${
+                  chromeVisible
+                    ? "max-h-16 opacity-100"
+                    : "max-h-0 opacity-0 !border-t-0 pointer-events-none"
+                }`
+          } border-t border-[var(--border)] bg-[var(--bg)]/95 backdrop-blur-sm grid grid-cols-5 pb-safe`}
+        >
           <button
             type="button"
             onClick={() => {
               setViewMode("preview");
               setRailOpen(false);
             }}
-            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold border-r border-[var(--border-subtle)] ${
+            aria-label={isMarkdown ? "Rendered" : "Canvas"}
+            className={`h-9 flex items-center justify-center gap-1 text-[10px] font-semibold border-r border-[var(--border-subtle)] ${
               viewMode === "preview" && !railOpen && !annotateMode
                 ? "bg-[var(--bg-subtle)] text-[var(--fg)]"
                 : "text-[var(--fg-muted)]"
             }`}
           >
-            <Eye size={15} />
-            <span>{isMarkdown ? "Render" : "Canvas"}</span>
+            <Eye size={14} />
+            <span className="sr-only sm:not-sr-only">{isMarkdown ? "Read" : "View"}</span>
           </button>
 
           <button
@@ -919,14 +1044,14 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               setRailOpen(false);
               setAnnotateMode((v) => !v);
             }}
-            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold border-r border-[var(--border-subtle)] ${
+            aria-label="Pin comment"
+            className={`h-9 flex items-center justify-center gap-1 text-[10px] font-semibold border-r border-[var(--border-subtle)] ${
               annotateMode
                 ? "bg-[var(--accent)] text-[var(--accent-fg)]"
                 : "text-[var(--fg-muted)]"
             }`}
           >
-            <Pin size={15} />
-            <span>Pin</span>
+            <Pin size={14} />
           </button>
 
           <button
@@ -935,12 +1060,13 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               setInspectorTab("comments");
               setRailOpen((v) => !v);
             }}
-            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold border-r border-[var(--border-subtle)] ${
+            aria-label="Comments & Inspector"
+            className={`h-9 flex items-center justify-center gap-1 text-[10px] font-semibold border-r border-[var(--border-subtle)] ${
               railOpen ? "bg-[var(--bg-subtle)] text-[var(--fg)]" : "text-[var(--fg-muted)]"
             }`}
           >
-            <MessageSquare size={15} />
-            <span>{openCommentCount ? `Review (${openCommentCount})` : "Review"}</span>
+            <MessageSquare size={14} />
+            {openCommentCount > 0 && <span className="mono text-[9.5px]">{openCommentCount}</span>}
           </button>
 
           <button
@@ -950,25 +1076,153 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               setRailOpen(false);
               setAnnotateMode(false);
             }}
-            className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold border-r border-[var(--border-subtle)] ${
+            aria-label={isMarkdown ? "Raw Markdown" : "Code"}
+            className={`h-9 flex items-center justify-center gap-1 text-[10px] font-semibold border-r border-[var(--border-subtle)] ${
               viewMode === "source" && !railOpen
                 ? "bg-[var(--bg-subtle)] text-[var(--fg)]"
                 : "text-[var(--fg-muted)]"
             }`}
           >
-            <Code2 size={15} />
-            <span>{isMarkdown ? "Raw" : "Code"}</span>
+            <Code2 size={14} />
           </button>
 
           <button
             type="button"
             onClick={() => setShareOpen(true)}
-            className="min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold text-[var(--fg-muted)]"
+            aria-label="Share"
+            className="h-9 flex items-center justify-center text-[var(--fg-muted)]"
           >
-            <Share2 size={15} />
-            <span>Share</span>
+            <Share2 size={14} />
           </button>
         </nav>
+      )}
+
+      {/* Google Docs-style Collaborators Popover (who is viewing/editing + Jump/Follow + Rename) */}
+      {presenceOpen && (
+        <div
+          className="fixed inset-0 z-40"
+          onClick={() => setPresenceOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ top: "calc(env(safe-area-inset-top, 0px) + 44px)" }}
+            className="fixed right-2 sm:right-3 w-[calc(100vw-16px)] max-w-[300px] bg-[var(--bg)] border border-[var(--border)] shadow-lg flex flex-col"
+          >
+            <div className="px-3 py-2 border-b border-[var(--border)] flex items-center justify-between">
+              <span className="mono text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+                In this document ({Math.max(1, collab.presence.length)})
+              </span>
+              <button
+                type="button"
+                onClick={() => setPresenceOpen(false)}
+                className="p-0.5 text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
+                aria-label="Close collaborators"
+              >
+                <X size={13} />
+              </button>
+            </div>
+
+            <div className="max-h-60 overflow-y-auto divide-y divide-[var(--border-subtle)]">
+              {(collab.presence.length > 0
+                ? collab.presence
+                : [
+                    {
+                      actorId: collab.selfActorId ?? "self",
+                      actorType: "human" as const,
+                      label: collab.localActorLabel,
+                      color: collab.localColor,
+                      activeView: "canvas" as const,
+                      updatedAt: Date.now(),
+                    },
+                  ]
+              ).map((actor) => {
+                const isSelf = collab.selfActorId
+                  ? actor.actorId === collab.selfActorId
+                  : actor.actorId === "self";
+                const isFollowing = followingActorId === actor.actorId;
+                const bg = actor.actorType === "agent" ? "var(--live)" : actor.color;
+                return (
+                  <div key={actor.actorId} className="px-3 py-2 flex items-center gap-2.5">
+                    <span
+                      style={{ backgroundColor: bg }}
+                      className="w-6 h-6 rounded-full text-white mono text-[9.5px] font-bold flex items-center justify-center shrink-0"
+                    >
+                      {actorInitials(actor.label, actor.actorType)}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11.5px] font-semibold truncate flex items-center gap-1">
+                        <span>{actor.label}</span>
+                        {isSelf && (
+                          <span className="mono text-[9px] text-[var(--fg-muted)] font-normal">
+                            (you)
+                          </span>
+                        )}
+                      </div>
+                      <div className="mono text-[9.5px] text-[var(--fg-muted)] truncate">
+                        {actor.status ||
+                          (actor.activeLine
+                            ? `Line ${actor.activeLine}`
+                            : actor.activeView === "code"
+                              ? "Raw / Code"
+                              : "Viewing")}
+                      </div>
+                    </div>
+                    {!isSelf && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isFollowing) {
+                            setFollowingActorId(null);
+                          } else {
+                            setFollowingActorId(actor.actorId);
+                            if (actor.activeLine) {
+                              setJumpToLine((prev) => ({
+                                line: actor.activeLine!,
+                                nonce: (prev?.nonce ?? 0) + 1,
+                              }));
+                            }
+                          }
+                          setPresenceOpen(false);
+                        }}
+                        className={`sp-btn !py-1 !px-2 !text-[10px] shrink-0 ${
+                          isFollowing ? "sp-btn-solid" : "sp-btn-ghost"
+                        }`}
+                      >
+                        {isFollowing ? "Following" : "Jump"}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (nameDraft.trim()) {
+                  collab.sendPresence({ label: nameDraft.trim() });
+                  setPresenceOpen(false);
+                }
+              }}
+              className="p-2.5 border-t border-[var(--border)] bg-[var(--bg-subtle)] flex flex-col gap-1.5"
+            >
+              <label className="mono text-[9.5px] uppercase tracking-wider text-[var(--fg-muted)]">
+                Your name ({shortActorLabel(collab.localActorLabel)})
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  placeholder="Anonymous Narwhal"
+                  className="sp-input !py-1 !px-2 !text-[11px]"
+                />
+                <button type="submit" className="sp-btn sp-btn-solid !py-1 !px-2.5 !text-[10.5px]">
+                  Save
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       {/* Share Dialog (Visibility + Custom Slug + Safe Clipboard Fallback) */}

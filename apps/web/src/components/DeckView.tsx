@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Grid, Maximize2, Minimize2 } from "lucide-react";
 import type { AnnotationAnchor, AnnotationThread } from "@atelier/shared";
 import { renderSafeMarkdown, splitMarkdownSlides } from "../lib/markdown.js";
+import { colorForAuthor, shortActorLabel } from "../lib/actor.js";
 
 interface DeckViewProps {
   markdown: string;
@@ -211,24 +212,32 @@ export const DeckView: React.FC<DeckViewProps> = ({
             />
           </div>
 
-          {slidePins.map((pin, idx) => (
-            <button
-              key={pin.id}
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onSelectAnnotation?.(pin.id);
-              }}
-              style={{ left: `${pin.anchor.xPct}%`, top: `${pin.anchor.yPct}%` }}
-              className={`absolute -translate-x-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] mono text-[10px] font-bold flex items-center justify-center ring-2 cursor-pointer ${
-                pin.id === activeAnnotationId
-                  ? "ring-[var(--live)] scale-125"
-                  : "ring-[var(--bg)]"
-              }`}
-            >
-              {pinNumbers?.get(pin.id) ?? idx + 1}
-            </button>
-          ))}
+          {slidePins.map((pin, idx) => {
+            const color = colorForAuthor(pin.authorLabel, pin.authorType);
+            const active = pin.id === activeAnnotationId;
+            return (
+              <button
+                key={pin.id}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectAnnotation?.(pin.id);
+                }}
+                title={`${pin.authorLabel}: ${pin.body}`}
+                style={{
+                  left: `${pin.anchor.xPct}%`,
+                  top: `${pin.anchor.yPct}%`,
+                  ["--pin-color" as string]: color,
+                }}
+                className={`group absolute -translate-x-1/2 -translate-y-1/2 obs-spatial-pin ${
+                  active ? "is-active" : ""
+                }`}
+              >
+                <span className="obs-spatial-pin-dot">{pinNumbers?.get(pin.id) ?? idx + 1}</span>
+                <span className="obs-spatial-pin-who">{shortActorLabel(pin.authorLabel)}</span>
+              </button>
+            );
+          })}
         </div>
       )}
 

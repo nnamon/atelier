@@ -7,6 +7,7 @@ import type {
   SandboxToHostMessage,
 } from "@atelier/shared";
 import { api } from "../lib/api.js";
+import { colorForAuthor, shortActorLabel } from "../lib/actor.js";
 
 export interface SandboxHandle {
   capturePng(): Promise<string>;
@@ -28,6 +29,7 @@ interface SandboxViewProps {
   onPickAnchor?: (anchor: AnnotationAnchor) => void;
   onSelectAnnotation?: (id: string) => void;
   onPointerMove?: (pos: { x: number; y: number }) => void;
+  onScrollTop?: (scrollTop: number) => void;
   onRuntimeError?: (err: { message: string; stack?: string }) => void;
   onKvMutated?: () => void;
 }
@@ -62,6 +64,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
       onPickAnchor,
       onSelectAnnotation,
       onPointerMove,
+      onScrollTop,
       onRuntimeError,
       onKvMutated,
     },
@@ -182,6 +185,13 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
           return;
         }
 
+        if (msg.type === "scroll_top") {
+          if (typeof msg.scrollTop === "number" && Number.isFinite(msg.scrollTop)) {
+            onScrollTop?.(msg.scrollTop);
+          }
+          return;
+        }
+
         if (msg.type === "capture_response") {
           const resolver = captureResolverRef.current;
           captureResolverRef.current = null;
@@ -256,6 +266,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
       annotateMode,
       onPickAnchor,
       onPointerMove,
+      onScrollTop,
       onRuntimeError,
       onKvMutated,
     ]);
@@ -342,22 +353,33 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
 
           {!publicMode && openPins.length > 0 && (
             <div className="pointer-events-none absolute inset-0 z-10">
-              {openPins.map((pin, idx) => (
-                <button
-                  key={pin.id}
-                  type="button"
-                  onClick={() => onSelectAnnotation?.(pin.id)}
-                  style={{ left: `${pin.anchor.xPct}%`, top: `${pin.anchor.yPct}%` }}
-                  title={pin.body}
-                  className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] mono text-[10px] font-bold flex items-center justify-center ring-2 cursor-pointer ${
-                    pin.id === activeAnnotationId
-                      ? "ring-[var(--live)] scale-125"
-                      : "ring-[var(--bg)]"
-                  }`}
-                >
-                  {pinNumbers?.get(pin.id) ?? idx + 1}
-                </button>
-              ))}
+              {openPins.map((pin, idx) => {
+                const color = colorForAuthor(pin.authorLabel, pin.authorType, remotePresence);
+                const active = pin.id === activeAnnotationId;
+                return (
+                  <button
+                    key={pin.id}
+                    type="button"
+                    onClick={() => onSelectAnnotation?.(pin.id)}
+                    style={{
+                      left: `${pin.anchor.xPct}%`,
+                      top: `${pin.anchor.yPct}%`,
+                      ["--pin-color" as string]: color,
+                    }}
+                    title={`${pin.authorLabel}: ${pin.body}`}
+                    className={`pointer-events-auto group absolute -translate-x-1/2 -translate-y-1/2 obs-spatial-pin ${
+                      active ? "is-active" : ""
+                    }`}
+                  >
+                    <span className="obs-spatial-pin-dot">
+                      {pinNumbers?.get(pin.id) ?? idx + 1}
+                    </span>
+                    <span className="obs-spatial-pin-who">
+                      {shortActorLabel(pin.authorLabel)}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           )}
 

@@ -74,7 +74,7 @@ export function createAtelierMcpServer(
 ): McpServer {
   const server = new McpServer({
     name: "navuln-atelier",
-    version: "0.0.1",
+    version: "0.0.2",
   });
 
   const studioUrlFor = (slug: string) => `${config.publicUrl}/a/${slug}`;
@@ -263,11 +263,20 @@ export function createAtelierMcpServer(
           patched.artifact.files,
           `agent:${args.authorLabel}`
         );
+        const updatedText = patched.artifact.files[patched.filePath] ?? "";
+        const firstNew = args.edits[0]?.newStr;
+        const editIdx = firstNew ? updatedText.indexOf(firstNew) : -1;
+        const activeLine =
+          editIdx >= 0 ? updatedText.slice(0, editIdx).split("\n").length : undefined;
+
         collab.touchAgentPresence(patched.artifact.id, {
           label: args.authorLabel,
-          status: args.status ?? `Edited ${patched.filePath}`,
+          status:
+            args.status ??
+            (activeLine ? `Edited ${patched.filePath} · L${activeLine}` : `Edited ${patched.filePath}`),
           activeFile: patched.filePath,
-          activeView: "code",
+          activeLine,
+          activeView: patched.artifact.kind === "markdown" ? "canvas" : "code",
         });
         collab.broadcastEvent(
           patched.artifact.id,
