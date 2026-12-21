@@ -98,7 +98,7 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
             backgroundColor: "var(--bg)",
             color: "var(--fg)",
             fontFamily: "var(--font-sans)",
-            fontSize: "15px",
+            fontSize: "16px",
           },
           ".cm-scroller": {
             overflowY: "auto",
@@ -109,7 +109,7 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
           },
           ".cm-content": {
             width: "100%",
-            maxWidth: "min(780px, 100%)",
+            maxWidth: "min(820px, 100%)",
             minWidth: "0",
             boxSizing: "border-box",
             margin: "0 auto",
