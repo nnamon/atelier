@@ -347,7 +347,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
                   }}
                   onBlur={() => !newFileName.trim() && setAddingFile(false)}
                   placeholder="Component.tsx"
-                  className="sp-input !py-0.5 !px-1.5 !text-[11px] mono !w-32"
+                  className="sp-input !py-0.5 !px-1.5 text-[16px] md:text-[11px] mono !w-32"
                 />
               </form>
             ) : (

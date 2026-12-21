@@ -17,6 +17,7 @@ export interface SessionInfo {
   authenticated: boolean;
   publicUrl: string;
   t3DispatchConfigured: boolean;
+  version?: string;
 }
 
 export interface ArtifactBundleResponse {

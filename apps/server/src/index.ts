@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { ServerWebSocket } from "bun";
+import { ATELIER_VERSION } from "@atelier/shared";
 import { loadConfig } from "./config.js";
 import { createAtelierApp } from "./app.js";
 import { isOriginAllowed, isRawRequestAuthenticated } from "./auth/auth.js";
@@ -82,7 +83,7 @@ const server = Bun.serve<WsData>({
 });
 
 console.log(
-  `[navuln-atelier] v0.0.14 listening on http://${server.hostname}:${server.port} (mode=${config.mode}, mcp=${config.publicUrl}/mcp)`
+  `[navuln-atelier] v${ATELIER_VERSION} listening on http://${server.hostname}:${server.port} (mode=${config.mode}, mcp=${config.publicUrl}/mcp)`
 );
 
 const shutdown = () => {

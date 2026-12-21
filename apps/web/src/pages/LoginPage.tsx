@@ -2,10 +2,11 @@ import React, { useState } from "react";
 import { api } from "../lib/api.js";
 
 interface LoginPageProps {
+  appVersion?: string;
   onSuccess: () => void;
 }
 
-export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
+export const LoginPage: React.FC<LoginPageProps> = ({ appVersion, onSuccess }) => {
   const [secret, setSecret] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -43,6 +44,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
             </svg>
           </div>
           <span className="text-[14px] font-semibold tracking-tight">Navuln Atelier</span>
+          {appVersion && (
+            <span className="mono text-[10px] px-1.5 py-0.5 border border-[var(--border)] text-[var(--fg-muted)] ml-auto">
+              v{appVersion}
+            </span>
+          )}
         </div>
 
         <p className="text-[12px] text-[var(--fg-muted)] m-0 leading-relaxed">

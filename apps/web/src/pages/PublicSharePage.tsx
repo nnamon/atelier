@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { ATELIER_VERSION } from "@atelier/shared";
 import { Check, Code2, Copy, Download, Eye, Maximize2, Minimize2, Moon, Sun } from "lucide-react";
 import { api, type PublicArtifact } from "../lib/api.js";
 import { copyText } from "../lib/clipboard.js";
@@ -101,7 +102,10 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
             : "-translate-y-20 opacity-0 pointer-events-none"
         }`}
       >
-        <span className="hidden sm:inline px-2.5 py-1.5 text-[11px] font-semibold border-r border-[var(--border)] max-w-[180px] truncate">
+        <span
+          className="hidden sm:inline px-2.5 py-1.5 text-[11px] font-semibold border-r border-[var(--border)] max-w-[180px] truncate"
+          title={`${artifact.title} — Navuln Atelier v${ATELIER_VERSION}`}
+        >
           {artifact.title}
         </span>
         <button

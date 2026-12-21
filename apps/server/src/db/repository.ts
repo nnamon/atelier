@@ -750,28 +750,66 @@ export class AtelierRepository {
     const toRev = toVersion !== undefined ? revRows.find((r) => r.version === toVersion) : latestRev;
     if (!toRev) return null;
 
-    let fromRev: RevisionRow | undefined;
-    if (fromVersion !== undefined) {
-      fromRev = revRows.find((r) => r.version === fromVersion);
-    } else {
-      for (let i = revRows.length - 1; i >= 0; i--) {
-        const candidate = revRows[i]!;
-        if (candidate.version <= toRev.version && candidate.author_type === "agent") {
-          fromRev = candidate;
-          break;
-        }
-      }
-      if (!fromRev) {
-        fromRev = revRows[Math.max(0, revRows.indexOf(toRev) - 1)]!;
-      }
-    }
-    if (!fromRev) return null;
-
-    const oldFiles = this.getFilesFromManifest(JSON.parse(fromRev.manifest_json));
+    const toIdx = revRows.indexOf(toRev);
     const newFiles =
       liveFilesOverride && toVersion === undefined
         ? liveFilesOverride
         : this.getFilesFromManifest(JSON.parse(toRev.manifest_json));
+
+    if (fromVersion === 0) {
+      return {
+        fromVersion: 0,
+        toVersion: toRev.version,
+        diff: computeTreeDiff({}, newFiles),
+      };
+    }
+
+    let fromRev: RevisionRow | undefined;
+    if (fromVersion !== undefined) {
+      fromRev = revRows.find((r) => r.version === fromVersion);
+      if (!fromRev) return null;
+    } else {
+      // Check if there are unsaved live edits on top of the latest revision
+      const latestFiles = this.getFilesFromManifest(JSON.parse(toRev.manifest_json));
+      const hasUnsavedLiveChanges =
+        Boolean(liveFilesOverride && toVersion === undefined) &&
+        computeTreeDiff(latestFiles, newFiles).files.length > 0;
+
+      // When the latest state is a human edit (committed or unsaved live Yjs), diff
+      // against the most recent agent revision so feedback captures all human edits
+      // since the agent's last turn. When the latest revision itself is an agent push
+      // with no unsaved human edits, diff against its immediate predecessor (v(N-1) -> vN).
+      if (hasUnsavedLiveChanges || toRev.author_type === "human") {
+        for (let i = revRows.length - 1; i >= 0; i--) {
+          const candidate = revRows[i]!;
+          if (
+            candidate.author_type === "agent" &&
+            (hasUnsavedLiveChanges
+              ? candidate.version <= toRev.version
+              : candidate.version < toRev.version)
+          ) {
+            fromRev = candidate;
+            break;
+          }
+        }
+      }
+      if (!fromRev) {
+        if (toIdx > 0) {
+          fromRev = revRows[toIdx - 1]!;
+        } else if (hasUnsavedLiveChanges) {
+          fromRev = toRev;
+        } else {
+          // v1 with no prior revision: diff from empty state so initial creation is inspectable
+          return {
+            fromVersion: 0,
+            toVersion: toRev.version,
+            diff: computeTreeDiff({}, newFiles),
+          };
+        }
+      }
+    }
+
+    const oldFiles = this.getFilesFromManifest(JSON.parse(fromRev.manifest_json));
 
     return {
       fromVersion: fromRev.version,

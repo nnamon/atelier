@@ -4,6 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import {
+  ATELIER_VERSION,
   AnchorSchema,
   ArtifactKindSchema,
   SlugSchema,
@@ -74,7 +75,7 @@ export function createAtelierMcpServer(
 ): McpServer {
   const server = new McpServer({
     name: "navuln-atelier",
-    version: "0.0.14",
+    version: ATELIER_VERSION,
   });
 
   const studioUrlFor = (slug: string) => `${config.publicUrl}/a/${slug}`;

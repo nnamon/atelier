@@ -37,6 +37,7 @@ import { DeckView } from "../components/DeckView.js";
 import { DiagramView, type DiagramHandle } from "../components/DiagramView.js";
 import { SandboxView, type SandboxHandle } from "../components/SandboxView.js";
 import { InspectorPanel, type InspectorTab } from "../components/InspectorPanel.js";
+import { RevisionDiffView } from "../components/RevisionDiffView.js";
 
 const CollabEditor = React.lazy(() =>
   import("../components/CollabEditor.js").then((m) => ({ default: m.CollabEditor }))
@@ -51,6 +52,7 @@ interface StudioPageProps {
   idOrSlug: string;
   embedMode: boolean;
   theme: "light" | "dark";
+  appVersion: string;
   onToggleTheme: () => void;
   onBack: () => void;
 }
@@ -71,6 +73,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   idOrSlug,
   embedMode,
   theme,
+  appVersion,
   onToggleTheme,
   onBack,
 }) => {
@@ -95,6 +98,14 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const [markdownEditMode, setMarkdownEditMode] = useState(false);
   const [activeFile, setActiveFile] = useState<string>("");
   const [viewingVersion, setViewingVersion] = useState<number | undefined>(undefined);
+  const [diffRange, setDiffRange] = useState<{ from: number; to: number } | null>(null);
+  const [customDiff, setCustomDiff] = useState<{
+    fromVersion: number;
+    toVersion: number;
+    diff: TreeDiff;
+  } | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffError, setDiffError] = useState<string | null>(null);
   const [slideIndex, setSlideIndex] = useState(0);
 
   const [annotateMode, setAnnotateMode] = useState(false);
@@ -143,6 +154,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const switchViewMode = useCallback(
     (next: ViewMode | ((prev: ViewMode) => ViewMode)) => {
       captureReadingAnchor();
+      setDiffRange(null);
       setViewMode(next);
     },
     [captureReadingAnchor]
@@ -151,6 +163,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const toggleMarkdownEditMode = useCallback(
     (next?: boolean) => {
       captureReadingAnchor();
+      setDiffRange(null);
       setMarkdownEditMode((prev) => (next !== undefined ? next : !prev));
     },
     [captureReadingAnchor]
@@ -159,6 +172,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   // Reset transient state cleanly when switching between artifacts
   useEffect(() => {
     setViewingVersion(undefined);
+    setDiffRange(null);
+    setCustomDiff(null);
+    setDiffError(null);
     setMarkdownEditMode(false);
     setReadingAnchor(null);
     setSlideIndex(0);
@@ -200,6 +216,36 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     setLoading(true);
     fetchBundle(viewingVersion, false);
   }, [fetchBundle, viewingVersion]);
+
+  // Fetch exact revision diff whenever user opens or changes the Quip Redline Diff range
+  useEffect(() => {
+    if (!diffRange || !artifact) {
+      setCustomDiff(null);
+      setDiffError(null);
+      setDiffLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setDiffLoading(true);
+    setDiffError(null);
+    api
+      .getDiff(artifact.id, diffRange.from, diffRange.to)
+      .then((res) => {
+        if (!cancelled) {
+          setCustomDiff(res);
+          setDiffLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setDiffError(err instanceof Error ? err.message : "Failed to load diff");
+          setDiffLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [diffRange, artifact?.id]);
 
   // Keep document.title informative
   useEffect(() => {
@@ -488,6 +534,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     (isObsidianReader || isScrollableSandbox) &&
     !followedActor &&
     !isHistorical &&
+    !diffRange &&
     !annotateMode &&
     !(railOpen && isDesktop);
 
@@ -730,7 +777,19 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           <div className="min-w-0 flex items-center gap-1.5">
             {isDesktop && (
               <>
-                <span className="text-[12.5px] font-semibold tracking-tight shrink-0">Atelier</span>
+                <span
+                  className="text-[12.5px] font-semibold tracking-tight shrink-0"
+                  title={`Navuln Atelier v${appVersion}`}
+                >
+                  Atelier
+                </span>
+                <span
+                  data-testid="atelier-version"
+                  className="mono text-[10px] text-[var(--fg-muted)] shrink-0"
+                  title={`Navuln Atelier v${appVersion}`}
+                >
+                  v{appVersion}
+                </span>
                 <span className="text-[var(--fg-muted)] shrink-0">/</span>
               </>
             )}
@@ -990,12 +1049,22 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       )}
 
       {/* Historical Version Banner */}
-      {isHistorical && (
-        <div className="px-3 py-1.5 border-b border-[var(--border)] bg-[var(--bg-subtle)] flex items-center justify-between text-[11px] shrink-0">
-          <span className="mono">
-            Viewing historical revision <strong>v{viewingVersion}</strong> (read-only)
+      {isHistorical && !diffRange && (
+        <div className="px-3 py-1.5 border-b border-[var(--border)] bg-[var(--bg-subtle)] flex items-center justify-between gap-2 text-[11px] shrink-0">
+          <span className="mono truncate">
+            Viewing snapshot <strong>v{viewingVersion}</strong> (read-only)
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const from = Math.max(0, viewingVersion - 1);
+                setDiffRange({ from, to: viewingVersion });
+              }}
+              className="sp-btn sp-btn-ghost !py-1 !px-2 !text-[10.5px]"
+            >
+              Show changes
+            </button>
             <button
               type="button"
               onClick={async () => {
@@ -1012,7 +1081,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               onClick={() => setViewingVersion(undefined)}
               className="sp-btn sp-btn-ghost !py-1 !px-2 !text-[10.5px]"
             >
-              Back to latest
+              Latest
             </button>
           </div>
         </div>
@@ -1021,67 +1090,93 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       {/* Main Edge-to-Edge Workspace (ZERO outer padding; persistent CollabEditor across Split/Source!) */}
       <div className="relative flex-1 min-h-0 flex overflow-hidden">
         <div className="flex-1 min-w-0 h-full flex overflow-hidden">
-          {showEditor && (
-            <div
-              className={`h-full min-w-0 overflow-hidden ${
-                viewMode === "split" ? "w-1/2 border-r border-[var(--border)]" : "w-full"
-              }`}
-            >
-              <React.Suspense
-                fallback={
-                  <div className="w-full h-full flex items-center justify-center mono text-xs text-[var(--fg-muted)]">
-                    Loading editor…
-                  </div>
-                }
-              >
-                <CollabEditor
-                  filePaths={filePaths}
-                  activeFile={activeFile || artifact.entryFile}
-                  theme={theme}
-                  readOnlyContent={
-                    isHistorical
-                      ? artifact.files[activeFile || artifact.entryFile] ?? ""
-                      : undefined
-                  }
-                  synced={collab.synced}
-                  awareness={collab.awareness}
-                  onSelectFile={setActiveFile}
-                  getYText={collab.getYText}
-                  onAddFile={(fp) => collab.addVirtualFile(fp, "")}
-                  onDeleteFile={(fp) => collab.deleteVirtualFile(fp)}
-                  onSaveCheckpoint={handleSaveCheckpoint}
-                  onScrollTop={reportScroll}
-                  onLocationChange={({ line }) =>
-                    collab.sendPresence({
-                      activeLine: line,
-                      status: `Editing ${activeFile || artifact.entryFile} · L${line}`,
-                    })
-                  }
-                  jumpToLine={jumpToLine}
-                  initialAnchor={readingAnchor}
-                  onRegisterAnchorCapture={viewMode === "source" ? registerAnchorCapture : undefined}
-                  saving={saving}
-                  dirty={isDirty}
-                />
-              </React.Suspense>
-            </div>
-          )}
+          {diffRange ? (
+            <RevisionDiffView
+              artifact={artifact}
+              fromVersion={diffRange.from}
+              toVersion={diffRange.to}
+              diff={customDiff?.diff ?? null}
+              loading={diffLoading}
+              error={diffError}
+              isPhone={isPhone}
+              onChangeRange={(from, to) => setDiffRange({ from, to })}
+              onViewSnapshot={(v) => {
+                setDiffRange(null);
+                setViewingVersion(v === artifact.latestVersion ? undefined : v);
+              }}
+              onRestoreVersion={async (v) => {
+                await api.restoreRevision(artifact.id, v);
+                setDiffRange(null);
+                setViewingVersion(undefined);
+                await fetchBundle(undefined, false);
+              }}
+              onClose={() => setDiffRange(null)}
+            />
+          ) : (
+            <>
+              {showEditor && (
+                <div
+                  className={`h-full min-w-0 overflow-hidden ${
+                    viewMode === "split" ? "w-1/2 border-r border-[var(--border)]" : "w-full"
+                  }`}
+                >
+                  <React.Suspense
+                    fallback={
+                      <div className="w-full h-full flex items-center justify-center mono text-xs text-[var(--fg-muted)]">
+                        Loading editor…
+                      </div>
+                    }
+                  >
+                    <CollabEditor
+                      filePaths={filePaths}
+                      activeFile={activeFile || artifact.entryFile}
+                      theme={theme}
+                      readOnlyContent={
+                        isHistorical
+                          ? artifact.files[activeFile || artifact.entryFile] ?? ""
+                          : undefined
+                      }
+                      synced={collab.synced}
+                      awareness={collab.awareness}
+                      onSelectFile={setActiveFile}
+                      getYText={collab.getYText}
+                      onAddFile={(fp) => collab.addVirtualFile(fp, "")}
+                      onDeleteFile={(fp) => collab.deleteVirtualFile(fp)}
+                      onSaveCheckpoint={handleSaveCheckpoint}
+                      onScrollTop={reportScroll}
+                      onLocationChange={({ line }) =>
+                        collab.sendPresence({
+                          activeLine: line,
+                          status: `Editing ${activeFile || artifact.entryFile} · L${line}`,
+                        })
+                      }
+                      jumpToLine={jumpToLine}
+                      initialAnchor={readingAnchor}
+                      onRegisterAnchorCapture={viewMode === "source" ? registerAnchorCapture : undefined}
+                      saving={saving}
+                      dirty={isDirty}
+                    />
+                  </React.Suspense>
+                </div>
+              )}
 
-          {showStage && (
-            <div className={`h-full min-w-0 overflow-hidden ${viewMode === "split" ? "w-1/2" : "w-full"}`}>
-              {renderPrimaryStage()}
-            </div>
+              {showStage && (
+                <div className={`h-full min-w-0 overflow-hidden ${viewMode === "split" ? "w-1/2" : "w-full"}`}>
+                  {renderPrimaryStage()}
+                </div>
+              )}
+            </>
           )}
         </div>
 
         {/* Desktop Docked Inspector Rail (>= 1024px and not ?embed=1) */}
         {railOpen && isDesktop && (
-          <aside className="w-[330px] shrink-0 h-full border-l border-[var(--border)] bg-[var(--bg)]">
+          <aside className="w-[356px] shrink-0 h-full border-l border-[var(--border)] bg-[var(--bg)]">
             <InspectorPanel
               artifact={artifact}
               annotations={annotations}
               pinNumbers={pinNumbers}
-              diff={diff}
+              diff={diffRange && customDiff ? customDiff : diff}
               kv={kv}
               presence={collab.presence}
               localActorLabel={collab.localActorLabel}
@@ -1094,11 +1189,21 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               onRefresh={() => fetchBundle(viewingVersion, true)}
               onRestoreVersion={async (v) => {
                 await api.restoreRevision(artifact.id, v);
+                setDiffRange(null);
                 setViewingVersion(undefined);
                 await fetchBundle(undefined, false);
               }}
-              onSelectVersion={setViewingVersion}
+              onSelectVersion={(v) => {
+                setDiffRange(null);
+                setViewingVersion(v);
+              }}
+              onCompareVersions={(from, to) => {
+                setDiffRange({ from, to });
+              }}
+              activeDiffRange={diffRange}
+              onCloseDiff={() => setDiffRange(null)}
               viewingVersion={viewingVersion}
+              appVersion={appVersion}
               onCapturePng={!isMarkdown && !isMarkdownDeck ? handleCapturePng : undefined}
               onClose={() => setRailOpen(false)}
             />
@@ -1119,7 +1224,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 artifact={artifact}
                 annotations={annotations}
                 pinNumbers={pinNumbers}
-                diff={diff}
+                diff={diffRange && customDiff ? customDiff : diff}
                 kv={kv}
                 presence={collab.presence}
                 localActorLabel={collab.localActorLabel}
@@ -1135,11 +1240,24 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 onRefresh={() => fetchBundle(viewingVersion, true)}
                 onRestoreVersion={async (v) => {
                   await api.restoreRevision(artifact.id, v);
+                  setDiffRange(null);
                   setViewingVersion(undefined);
+                  setRailOpen(false);
                   await fetchBundle(undefined, false);
                 }}
-                onSelectVersion={setViewingVersion}
+                onSelectVersion={(v) => {
+                  setDiffRange(null);
+                  setViewingVersion(v);
+                  setRailOpen(false);
+                }}
+                onCompareVersions={(from, to) => {
+                  setDiffRange({ from, to });
+                  setRailOpen(false);
+                }}
+                activeDiffRange={diffRange}
+                onCloseDiff={() => setDiffRange(null)}
                 viewingVersion={viewingVersion}
+                appVersion={appVersion}
                 onCapturePng={!isMarkdown && !isMarkdownDeck ? handleCapturePng : undefined}
                 onPinnedCommentPosted={(watchers) => {
                   setRailOpen(false);
@@ -1487,6 +1605,10 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 </button>
               </div>
             </form>
+            <div className="px-2.5 py-1.5 border-t border-[var(--border)] flex items-center justify-between mono text-[9.5px] text-[var(--fg-muted)]">
+              <span>Navuln Atelier</span>
+              <span>v{appVersion}</span>
+            </div>
           </div>
         </div>
       )}

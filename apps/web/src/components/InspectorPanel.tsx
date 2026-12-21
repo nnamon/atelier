@@ -12,6 +12,7 @@ import {
   Copy,
   Database,
   Download,
+  Eye,
   FileArchive,
   FileCode2,
   GitCompare,
@@ -48,7 +49,11 @@ interface InspectorPanelProps {
   onRefresh: () => void;
   onRestoreVersion: (version: number) => void;
   onSelectVersion: (version: number | undefined) => void;
+  onCompareVersions?: (fromVersion: number, toVersion: number) => void;
+  activeDiffRange?: { from: number; to: number } | null;
+  onCloseDiff?: () => void;
   viewingVersion?: number;
+  appVersion?: string;
   onCapturePng?: () => Promise<void>;
   onPinnedCommentPosted?: (notifiedWatchers: number) => void;
   onClose?: () => void;
@@ -81,7 +86,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onRefresh,
   onRestoreVersion,
   onSelectVersion,
+  onCompareVersions,
+  activeDiffRange,
+  onCloseDiff,
   viewingVersion,
+  appVersion,
   onCapturePng,
   onPinnedCommentPosted,
   onClose,
@@ -622,76 +631,170 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </div>
       )}
 
-      {/* TAB 2: REVISIONS & HUMAN DIFF */}
+      {/* TAB 2: REVISIONS & QUIP-STYLE REDLINE DIFF */}
       {activeTab === "history" && (
         <div className="flex-1 overflow-y-auto flex flex-col divide-y divide-[var(--border)]">
-          {diff && diff.diff.files.length > 0 && (
-            <div className="p-3">
-              <div className="flex items-center justify-between mb-2">
+          {/* Top Compare Summary Card */}
+          {diff && (
+            <div className="p-3 bg-[var(--bg-subtle)]/60 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold">
                   <GitCompare size={12} />
-                  Diff (v{diff.fromVersion} → v{diff.toVersion})
+                  {activeDiffRange
+                    ? `Comparing v${activeDiffRange.from} → v${activeDiffRange.to}`
+                    : `Latest change (v${diff.fromVersion} → v${diff.toVersion})`}
                 </span>
-                <span className="mono text-[10.5px]">
-                  <span className="text-[var(--live)]">+{diff.diff.additions}</span>{" "}
-                  <span className="text-[var(--danger)]">-{diff.diff.deletions}</span>
-                </span>
+                {diff.diff.files.length > 0 && (
+                  <span className="mono text-[10.5px] font-semibold">
+                    <span style={{ color: "var(--diff-add-border)" }}>+{diff.diff.additions}</span>{" "}
+                    <span style={{ color: "var(--diff-del-border)" }}>−{diff.diff.deletions}</span>
+                  </span>
+                )}
               </div>
-              <pre className="p-2.5 bg-[var(--bg-subtle)] border border-[var(--border)] mono text-[10px] leading-relaxed overflow-x-auto max-h-56">
-                {diff.diff.unified}
-              </pre>
+
+              {diff.diff.files.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {diff.diff.files.slice(0, 4).map((f) => (
+                    <span
+                      key={f.path}
+                      className="mono text-[9.5px] px-1.5 py-0.5 border border-[var(--border)] bg-[var(--bg)] text-[var(--fg-muted)] max-w-full truncate"
+                    >
+                      {f.path}{" "}
+                      <span style={{ color: "var(--diff-add-border)" }}>+{f.additions}</span>{" "}
+                      <span style={{ color: "var(--diff-del-border)" }}>−{f.deletions}</span>
+                    </span>
+                  ))}
+                  {diff.diff.files.length > 4 && (
+                    <span className="mono text-[9.5px] px-1.5 py-0.5 text-[var(--fg-muted)]">
+                      +{diff.diff.files.length - 4} more files
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <div className="flex items-center gap-1.5">
+                {activeDiffRange ? (
+                  <button
+                    type="button"
+                    onClick={() => onCloseDiff?.()}
+                    className="sp-btn sp-btn-ghost w-full !py-1.5"
+                  >
+                    <X size={12} />
+                    Exit Redline Diff
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onCompareVersions?.(diff.fromVersion, diff.toVersion)
+                    }
+                    className="sp-btn sp-btn-solid w-full !py-1.5"
+                  >
+                    <GitCompare size={12} />
+                    View Redline Diff (v{diff.fromVersion} → v{diff.toVersion})
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
           <div className="p-3 flex flex-col gap-2">
-            <div className="text-[11px] font-semibold text-[var(--fg-muted)]">
-              Revisions ({artifact.revisions.length})
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-[var(--fg-muted)]">
+                Revisions ({artifact.revisions.length})
+              </span>
+              <span className="mono text-[9.5px] text-[var(--fg-muted)]">
+                Click any revision to see redlines
+              </span>
             </div>
-            {artifact.revisions.map((rev) => {
-              const isViewing =
-                viewingVersion === rev.version ||
-                (viewingVersion === undefined && rev.version === artifact.latestVersion);
+            {artifact.revisions.map((rev, idx) => {
+              const prevRev = artifact.revisions[idx + 1];
+              const compareFrom = prevRev ? prevRev.version : 0;
+              const isDiffTarget =
+                activeDiffRange?.to === rev.version && activeDiffRange?.from === compareFrom;
+              const isViewingSnapshot =
+                !activeDiffRange &&
+                (viewingVersion === rev.version ||
+                  (viewingVersion === undefined && rev.version === artifact.latestVersion));
+              const authorColor = colorForAuthor(rev.authorLabel, rev.authorType, presence);
               return (
                 <div
                   key={rev.id}
-                  className={`p-2.5 border flex flex-col gap-1 ${
-                    isViewing
+                  className={`p-2.5 border flex flex-col gap-1.5 transition-colors ${
+                    isDiffTarget
                       ? "border-[var(--fg)] bg-[var(--bg-subtle)]"
-                      : "border-[var(--border)]"
+                      : isViewingSnapshot
+                        ? "border-[var(--fg)]/60 bg-[var(--bg-subtle)]/50"
+                        : "border-[var(--border)] hover:border-[var(--fg-muted)]"
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onSelectVersion(
-                          rev.version === artifact.latestVersion ? undefined : rev.version
-                        )
-                      }
-                      className="mono text-[11px] font-semibold hover:underline cursor-pointer"
-                    >
-                      v{rev.version} · {rev.authorLabel}
-                    </button>
-                    <span className="mono text-[9.5px] text-[var(--fg-muted)]">
-                      {rev.version === artifact.latestVersion ? "latest" : rev.authorType}
+                  <button
+                    type="button"
+                    onClick={() => onCompareVersions?.(compareFrom, rev.version)}
+                    className="w-full text-left flex items-center justify-between gap-2 cursor-pointer"
+                    title={`View redline changes in v${rev.version} (v${compareFrom} → v${rev.version})`}
+                  >
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: authorColor }}
+                      />
+                      <span className="mono text-[11px] font-semibold truncate">
+                        v{rev.version} · {rev.authorLabel}
+                      </span>
                     </span>
-                  </div>
+                    <span className="mono text-[9.5px] text-[var(--fg-muted)] shrink-0">
+                      {rev.version === artifact.latestVersion ? "latest" : relativeTime(rev.createdAt)}
+                    </span>
+                  </button>
+
                   {rev.message && (
-                    <div className="text-[11px] text-[var(--fg-muted)]">{rev.message}</div>
+                    <div className="text-[11px] text-[var(--fg-muted)] leading-snug">
+                      {rev.message}
+                    </div>
                   )}
-                  <div className="flex items-center justify-between pt-1">
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
                     <span className="mono text-[9.5px] text-[var(--fg-muted)]">
                       {relativeTime(rev.createdAt)}
                     </span>
-                    {rev.version !== artifact.latestVersion && (
+                    <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => onRestoreVersion(rev.version)}
-                        className="inline-flex items-center gap-1 mono text-[10px] hover:underline cursor-pointer"
+                        onClick={() => onCompareVersions?.(compareFrom, rev.version)}
+                        className={`inline-flex items-center gap-1 mono text-[10px] cursor-pointer ${
+                          isDiffTarget
+                            ? "font-semibold text-[var(--fg)] underline"
+                            : "text-[var(--fg)] hover:underline"
+                        }`}
+                        title={`Compare v${compareFrom} → v${rev.version}`}
                       >
-                        <RotateCcw size={10} /> Restore
+                        <GitCompare size={10} />
+                        Changes
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSelectVersion(
+                            rev.version === artifact.latestVersion ? undefined : rev.version
+                          )
+                        }
+                        className="inline-flex items-center gap-1 mono text-[10px] text-[var(--fg-muted)] hover:text-[var(--fg)] hover:underline cursor-pointer"
+                        title={`Preview clean snapshot of v${rev.version}`}
+                      >
+                        <Eye size={10} />
+                        View
+                      </button>
+                      {rev.version !== artifact.latestVersion && (
+                        <button
+                          type="button"
+                          onClick={() => onRestoreVersion(rev.version)}
+                          className="inline-flex items-center gap-1 mono text-[10px] text-[var(--fg-muted)] hover:text-[var(--fg)] hover:underline cursor-pointer"
+                        >
+                          <RotateCcw size={10} /> Restore
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               );
@@ -774,13 +877,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               value={kvKey}
               onChange={(e) => setKvKey(e.target.value)}
               placeholder="key (e.g. state)"
-              className="sp-input !py-1.5 mono !text-[11px]"
+              className="sp-input !py-1.5 mono text-[16px] md:text-[11px]"
             />
             <input
               value={kvVal}
               onChange={(e) => setKvVal(e.target.value)}
               placeholder='JSON or string value (e.g. {"count":1})'
-              className="sp-input !py-1.5 mono !text-[11px]"
+              className="sp-input !py-1.5 mono text-[16px] md:text-[11px]"
             />
             <button type="submit" className="sp-btn sp-btn-solid !py-1.5">
               Set KV Entry
@@ -853,6 +956,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <ImageIcon size={13} />
               Capture Canvas / SVG as PNG
             </button>
+          )}
+          {appVersion && (
+            <div className="mt-auto pt-4 border-t border-[var(--border-subtle)] flex items-center justify-between mono text-[10px] text-[var(--fg-muted)]">
+              <span>Navuln Atelier</span>
+              <span>v{appVersion}</span>
+            </div>
           )}
         </div>
       )}
