@@ -175,7 +175,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search artifacts, slugs, tags…"
-              className="sp-input !pl-8 !py-1.5 !text-[12px]"
+              className="sp-input !pl-8 !py-1.5 text-[16px] md:text-[12px]"
             />
           </div>
 
