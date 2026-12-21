@@ -355,7 +355,8 @@ describe("Navuln Atelier Production Integration Suite", () => {
     );
     expect(sent2.some((m) => m.includes('"awareness_update"') && m.includes('"AQID"'))).toBe(true);
 
-    const initPayload = JSON.parse(sent1[0]!) as { yjsStateBase64: string };
+    const initPayload = JSON.parse(sent1[0]!) as { yjsStateBase64: string; roomEpoch: string };
+    expect(initPayload.roomEpoch).toMatch(/^ep_/);
     const browserDoc = new Y.Doc();
     Y.applyUpdate(browserDoc, new Uint8Array(Buffer.from(initPayload.yjsStateBase64, "base64")));
 
@@ -369,6 +370,7 @@ describe("Navuln Atelier Production Integration Suite", () => {
       client1,
       JSON.stringify({
         type: "yjs_update",
+        roomEpoch: initPayload.roomEpoch,
         updateBase64: Buffer.from(humanUpdates[0]!).toString("base64"),
       })
     );
@@ -389,6 +391,87 @@ describe("Navuln Atelier Production Integration Suite", () => {
     browserDoc.destroy();
     ctx.collab.leave(client1);
     ctx.collab.leave(client2);
+  });
+
+  it("prevents stale/sleeping tabs from rolling back newer revisions across room eviction or restart", async () => {
+    const ctx = createTestContext();
+    const created = ctx.repo.createArtifact({
+      title: "No Rollback Spec",
+      kind: "markdown",
+      content: "# Version 1\n\nOriginal v1 content.",
+      visibility: "private",
+      authorType: "agent",
+      authorLabel: "T3 Agent",
+    });
+
+    // 1. Mobile tab connects to Room Epoch 1 (at v1)
+    const sentTab: string[] = [];
+    const tab1 = { id: "ws_mobile_1", artifactId: created.id, send: (d: string) => sentTab.push(d) };
+    ctx.collab.join(tab1);
+    const init1 = JSON.parse(sentTab[0]!) as {
+      type: string;
+      roomEpoch: string;
+      yjsStateBase64: string;
+      latestVersion: number;
+    };
+    expect(init1.latestVersion).toBe(1);
+
+    const staleTabDoc = new Y.Doc();
+    Y.applyUpdate(staleTabDoc, new Uint8Array(Buffer.from(init1.yjsStateBase64, "base64")));
+    const staleFullState = Buffer.from(Y.encodeStateAsUpdate(staleTabDoc)).toString("base64");
+
+    // 2. Mobile tab sleeps & disconnects; room is evicted (simulating 60s idle or container restart)
+    ctx.collab.leave(tab1);
+    ctx.collab.evictRoom(created.id);
+
+    // 3. Agent makes major updates -> v2
+    const updated = ctx.repo.updateArtifact(created.id, {
+      content: "# Version 2\n\nMajor agent rewrite that must NEVER be rolled back.",
+      replaceAll: false,
+      authorType: "agent",
+      authorLabel: "T3 Agent",
+      message: "Major agent rewrite",
+    });
+    expect(updated?.artifact.latestVersion).toBe(2);
+
+    // 4. Mobile tab wakes up and connects to fresh Room Epoch 2
+    const sentTab2: string[] = [];
+    const tab2 = { id: "ws_mobile_2", artifactId: created.id, send: (d: string) => sentTab2.push(d) };
+    ctx.collab.join(tab2);
+    const init2 = JSON.parse(sentTab2[0]!) as {
+      type: string;
+      roomEpoch: string;
+      latestVersion: number;
+    };
+    expect(init2.latestVersion).toBe(2);
+    expect(init2.roomEpoch).not.toBe(init1.roomEpoch);
+
+    // 5a. Attempt rollback with OLD roomEpoch -> MUST BE REJECTED & trigger fresh init
+    ctx.collab.handleClientMessage(
+      tab2,
+      JSON.stringify({
+        type: "yjs_update",
+        roomEpoch: init1.roomEpoch,
+        updateBase64: staleFullState,
+      })
+    );
+    // 5b. Attempt rollback with legacy client (NO roomEpoch) -> MUST BE REJECTED
+    ctx.collab.handleClientMessage(
+      tab2,
+      JSON.stringify({
+        type: "yjs_update",
+        updateBase64: staleFullState,
+      })
+    );
+
+    // Verify ZERO rollback, ZERO dirty checkpoint, and server pushed resync `init`
+    expect(ctx.collab.getLiveFiles(created.id)?.["index.md"]).toContain("Major agent rewrite");
+    expect(ctx.collab.flushHumanCheckpoint(created.id)).toBe(false);
+    expect(ctx.repo.getArtifact(created.id)?.latestVersion).toBe(2);
+    expect(sentTab2.filter((m) => m.includes('"type":"init"')).length).toBeGreaterThanOrEqual(3);
+
+    staleTabDoc.destroy();
+    ctx.collab.leave(tab2);
   });
 
   it("sandboxes /blob assets (SVG attachment + CSP sandbox + token rotation) and supports O(1) KV get", async () => {

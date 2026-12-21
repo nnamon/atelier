@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import * as Y from "yjs";
 import {
   diffLines,
@@ -16,6 +17,7 @@ export interface WsClient {
 
 interface ArtifactRoom {
   artifactId: string;
+  epoch: string;
   doc: Y.Doc;
   clients: Set<WsClient>;
   humanPresence: Map<string, PresenceActor>; // keyed by WsClient.id (zero multi-tab collision)
@@ -194,6 +196,7 @@ export class CollabHub {
 
     const room: ArtifactRoom = {
       artifactId: artifact.id,
+      epoch: `ep_${randomBytes(6).toString("hex")}`,
       doc,
       clients: new Set(),
       humanPresence: new Map(),
@@ -220,11 +223,6 @@ export class CollabHub {
             // Socket cleanup handled on close
           }
         }
-      }
-
-      if (typeof origin === "string" && origin.startsWith("ws_")) {
-        room.dirtyHuman = true;
-        this.scheduleHumanCheckpoint(room);
       }
     });
 
@@ -340,22 +338,27 @@ export class CollabHub {
     }, origin);
   }
 
-  join(client: WsClient): boolean {
-    const room = this.getOrCreateRoom(client.artifactId);
-    if (!room) return false;
-    room.clients.add(client);
-
+  private sendInit(room: ArtifactRoom, client: WsClient): void {
     const artifact = this.repo.getArtifact(room.artifactId);
     const state = Y.encodeStateAsUpdate(room.doc);
     const initMsg: ServerWsMessage = {
       type: "init",
       artifactId: room.artifactId,
+      roomEpoch: room.epoch,
       selfActorId: client.id,
       yjsStateBase64: toBase64(state),
       presence: this.getPresence(room.artifactId),
       latestVersion: artifact?.latestVersion ?? 1,
     };
     client.send(JSON.stringify(initMsg));
+  }
+
+  join(client: WsClient): boolean {
+    const room = this.getOrCreateRoom(client.artifactId);
+    if (!room) return false;
+    room.clients.add(client);
+
+    this.sendInit(room, client);
     // Immediately replay existing peers' Yjs awareness so remote cursors appear on join
     for (const [peerId, updateBase64] of room.clientAwareness.entries()) {
       if (peerId === client.id) continue;
@@ -433,6 +436,10 @@ export class CollabHub {
     }
 
     if (msg.type === "yjs_sync_step1") {
+      if (msg.roomEpoch !== room.epoch) {
+        this.sendInit(room, client);
+        return;
+      }
       try {
         const sv = fromBase64(msg.stateVectorBase64);
         const diff = Y.encodeStateAsUpdate(room.doc, sv);
@@ -452,9 +459,27 @@ export class CollabHub {
     }
 
     if (msg.type === "yjs_update") {
+      // CRITICAL DATA-INTEGRITY GUARD:
+      // Reject any update from a stale/evicted Y.Doc epoch (or legacy tab without roomEpoch)
+      // so sleeping mobile/desktop tabs can NEVER overwrite a newer revision with stale state!
+      if (msg.roomEpoch !== room.epoch) {
+        this.sendInit(room, client);
+        return;
+      }
       try {
+        const before = this.getLiveFiles(room.artifactId);
         const update = fromBase64(msg.updateBase64);
         Y.applyUpdate(room.doc, update, client.id);
+        const after = this.getLiveFiles(room.artifactId);
+        const changed =
+          before !== null &&
+          after !== null &&
+          (Object.keys(before).length !== Object.keys(after).length ||
+            Object.entries(after).some(([k, v]) => before[k] !== v));
+        if (changed) {
+          room.dirtyHuman = true;
+          this.scheduleHumanCheckpoint(room);
+        }
       } catch {
         // ignore malformed binary CRDT update
       }

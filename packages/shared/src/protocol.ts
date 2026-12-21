@@ -4,8 +4,8 @@ import type { AnnotationAnchor, PresenceActor } from "./schemas.js";
  * WebSocket messages exchanged on `/ws?artifactId=...`
  */
 export type ClientWsMessage =
-  | { type: "yjs_sync_step1"; stateVectorBase64: string }
-  | { type: "yjs_update"; updateBase64: string }
+  | { type: "yjs_sync_step1"; stateVectorBase64: string; roomEpoch?: string }
+  | { type: "yjs_update"; updateBase64: string; roomEpoch?: string }
   | { type: "awareness_update"; updateBase64: string }
   | {
       type: "presence_update";
@@ -17,6 +17,7 @@ export type ServerWsMessage =
   | {
       type: "init";
       artifactId: string;
+      roomEpoch: string;
       selfActorId?: string;
       yjsStateBase64: string;
       presence: PresenceActor[];
