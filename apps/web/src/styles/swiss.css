@@ -199,6 +199,12 @@ html, body {
 .swiss-prose .md-ann-block.is-active {
   background: color-mix(in srgb, var(--pin-color, #2563eb) 18%, transparent);
 }
+.swiss-prose .md-presence-block {
+  border-left: 2px solid var(--actor-color, #16a34a);
+  background: color-mix(in srgb, var(--actor-color, #16a34a) 6%, transparent);
+  padding-left: 10px;
+  border-radius: 2px;
+}
 .swiss-prose h1 {
   font-size: 30px;
   font-weight: 700;

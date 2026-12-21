@@ -1,7 +1,13 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AnnotationAnchor, AnnotationThread, PresenceActor } from "@atelier/shared";
 import { colorForAuthor, shortActorLabel } from "../lib/actor.js";
 import { renderSafeMarkdown } from "../lib/markdown.js";
+import {
+  findBestDomBlock,
+  findBestSourceLine,
+  snippetFromSourceLine,
+  type ReadingAnchor,
+} from "../lib/readingAnchor.js";
 
 interface MarkdownViewProps {
   content: string;
@@ -9,14 +15,19 @@ interface MarkdownViewProps {
   annotateMode: boolean;
   annotations: AnnotationThread[];
   presence?: PresenceActor[];
+  remotePresence?: PresenceActor[];
+  activeFile?: string;
   pinNumbers?: Map<string, number>;
   activeAnnotationId?: string | null;
   focusNonce?: number;
+  jumpToLine?: { line: number; nonce: number } | null;
+  initialAnchor?: ReadingAnchor | null;
+  onRegisterAnchorCapture?: (fn: (() => Omit<ReadingAnchor, "nonce"> | null) | null) => void;
   floatingHeader?: boolean;
   onPickAnchor?: (anchor: AnnotationAnchor) => void;
   onSelectAnnotation?: (id: string) => void;
-  onScrollTop?: (scrollTop: number, maxScrollTop?: number) => void;
-  onLocationChange?: (loc: { section?: string }) => void;
+  onScrollTop?: (scrollTop: number, maxScrollTop?: number, silent?: boolean) => void;
+  onLocationChange?: (loc: { line?: number; section?: string }) => void;
 }
 
 export const MarkdownView: React.FC<MarkdownViewProps> = ({
@@ -25,9 +36,14 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
   annotateMode,
   annotations,
   presence,
+  remotePresence = [],
+  activeFile = "",
   pinNumbers,
   activeAnnotationId,
   focusNonce = 0,
+  jumpToLine = null,
+  initialAnchor = null,
+  onRegisterAnchorCapture,
   floatingHeader = false,
   onPickAnchor,
   onSelectAnnotation,
@@ -37,10 +53,15 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
   const scrollRef = useRef<HTMLDivElement>(null);
   const articleWrapRef = useRef<HTMLDivElement>(null);
   const lastFocusNonceRef = useRef<number>(0);
+  const lastJumpNonceRef = useRef<number>(0);
+  const restoredAnchorNonceRef = useRef<number>(0);
+  const suppressChromeUntilRef = useRef<number>(0);
   const lastSectionRef = useRef<string>("");
   const locTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const annotationsRef = useRef<AnnotationThread[]>(annotations);
   annotationsRef.current = annotations;
+  const contentRef = useRef<string>(content);
+  contentRef.current = content;
   const selectAnnRef = useRef(onSelectAnnotation);
   selectAnnRef.current = onSelectAnnotation;
   const locCbRef = useRef(onLocationChange);
@@ -161,6 +182,169 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     }
   }, [html, annotations, pinNumbers, activeAnnotationId, presence]);
 
+  // Restore exact reading position BEFORE first paint (0 flash of top of page!) when switching from Edit/Raw -> Reading
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    const root = articleWrapRef.current;
+    if (!scroller || !root || !initialAnchor) return;
+    if (initialAnchor.nonce <= 0 || initialAnchor.nonce === restoredAnchorNonceRef.current) return;
+    restoredAnchorNonceRef.current = initialAnchor.nonce;
+    suppressChromeUntilRef.current = Date.now() + 450;
+
+    const blocks = Array.from(
+      root.querySelectorAll<HTMLElement>(
+        "article h1, article h2, article h3, article h4, article p, article li, article blockquote, article pre, article tr"
+      )
+    );
+    const matched = findBestDomBlock(blocks, contentRef.current, initialAnchor, scroller);
+    const topMargin = floatingHeader ? 56 : 16;
+    if (matched) {
+      const scrollerRect = scroller.getBoundingClientRect();
+      const targetTop =
+        matched.getBoundingClientRect().top - scrollerRect.top + scroller.scrollTop - topMargin;
+      scroller.scrollTop = Math.max(0, Math.round(targetTop));
+    } else {
+      const maxSt = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      scroller.scrollTop = Math.round(
+        Math.min(1, Math.max(0, initialAnchor.ratio)) * maxSt
+      );
+    }
+    const maxSt = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    onScrollTop?.(scroller.scrollTop, maxSt, true);
+  }, [initialAnchor, html, floatingHeader, onScrollTop]);
+
+  // Register synchronous reading-place capture so toggling Reading -> Edit/Raw preserves exact passage!
+  useEffect(() => {
+    if (!onRegisterAnchorCapture) return;
+    onRegisterAnchorCapture(() => {
+      const scroller = scrollRef.current;
+      const root = articleWrapRef.current;
+      if (!scroller || !root) return null;
+      const maxSt = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
+      const ratio = Math.min(1, Math.max(0, scroller.scrollTop / maxSt));
+      const scrollerRect = scroller.getBoundingClientRect();
+      const probeTop = scrollerRect.top + (floatingHeader ? 56 : 16);
+
+      const blocks = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          "article h1, article h2, article h3, article h4, article p, article li, article blockquote, article pre, article tr"
+        )
+      );
+      let topBlock: HTMLElement | null = null;
+      for (const b of blocks) {
+        const r = b.getBoundingClientRect();
+        if (r.height > 0 && r.bottom > probeTop + 8) {
+          topBlock = b;
+          break;
+        }
+      }
+      const snippet = (topBlock?.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 80);
+      const line = findBestSourceLine(contentRef.current, snippet, ratio);
+      return { line, snippet, ratio };
+    });
+    return () => onRegisterAnchorCapture(null);
+  }, [onRegisterAnchorCapture, floatingHeader]);
+
+  // Support clicking a collaborator avatar in the header (Jump / Follow) right inside Reading View!
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const root = articleWrapRef.current;
+    if (!scroller || !root || !jumpToLine || jumpToLine.nonce === lastJumpNonceRef.current) return;
+    lastJumpNonceRef.current = jumpToLine.nonce;
+
+    const totalLines = Math.max(1, contentRef.current.split("\n").length);
+    const ratio = Math.min(1, Math.max(0, (jumpToLine.line - 1) / Math.max(1, totalLines - 1)));
+    const blocks = Array.from(
+      root.querySelectorAll<HTMLElement>(
+        "article h1, article h2, article h3, article h4, article p, article li, article blockquote, article pre, article tr"
+      )
+    );
+    const matched = findBestDomBlock(
+      blocks,
+      contentRef.current,
+      { line: jumpToLine.line, snippet: "", ratio },
+      scroller
+    );
+    if (matched) {
+      matched.scrollIntoView({ behavior: "smooth", block: "center" });
+    } else {
+      const maxSt = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      scroller.scrollTo({ top: Math.round(ratio * maxSt), behavior: "smooth" });
+    }
+  }, [jumpToLine]);
+
+  // Attach live collaborator presence pills + colored accents directly inside Reading View (parity with Live Edit!)
+  useEffect(() => {
+    const root = articleWrapRef.current;
+    const scroller = scrollRef.current;
+    if (!root || !scroller) return;
+
+    root.querySelectorAll("[data-md-presence-pill='1']").forEach((el) => el.remove());
+    root.querySelectorAll<HTMLElement>("[data-md-presence-block='1']").forEach((el) => {
+      el.removeAttribute("data-md-presence-block");
+      el.style.removeProperty("--actor-color");
+      el.classList.remove("md-presence-block");
+    });
+
+    if (remotePresence.length === 0) return;
+
+    const blocks = Array.from(
+      root.querySelectorAll<HTMLElement>(
+        "article h1, article h2, article h3, article h4, article p, article li, article blockquote, article pre, article tr"
+      )
+    );
+    const headings = Array.from(
+      root.querySelectorAll<HTMLElement>("article h1, article h2, article h3, article h4")
+    );
+    const totalLines = Math.max(1, contentRef.current.split("\n").length);
+
+    for (const actor of remotePresence) {
+      if (actor.activeFile && activeFile && actor.activeFile !== activeFile) continue;
+
+      let matched: HTMLElement | null = null;
+      if (actor.activeLine && actor.activeLine >= 1) {
+        const ratio = Math.min(1, Math.max(0, (actor.activeLine - 1) / Math.max(1, totalLines - 1)));
+        const lineSnippet = snippetFromSourceLine(contentRef.current, actor.activeLine);
+        matched = findBestDomBlock(
+          blocks,
+          contentRef.current,
+          { line: actor.activeLine, snippet: lineSnippet, ratio },
+          scroller
+        );
+      }
+      if (!matched && actor.activeSection) {
+        const secLower = actor.activeSection.trim().toLowerCase();
+        matched =
+          headings.find((h) => (h.textContent ?? "").trim().toLowerCase().includes(secLower)) ?? null;
+      }
+      if (!matched) continue;
+
+      const color =
+        actor.color && /^#[0-9a-fA-F]{6}$/.test(actor.color)
+          ? actor.color
+          : actor.actorType === "agent"
+            ? "#16A34A"
+            : "#2563EB";
+
+      matched.setAttribute("data-md-presence-block", "1");
+      matched.classList.add("md-presence-block");
+      matched.style.setProperty("--actor-color", color);
+
+      const pill = document.createElement("span");
+      pill.dataset.mdPresencePill = "1";
+      pill.className = `obs-presence-pill${actor.actorType === "agent" ? " is-agent" : ""}`;
+      pill.style.setProperty("--actor-color", color);
+      pill.title = `${actor.label}${actor.status ? ` — ${actor.status}` : ""}`;
+
+      const dot = document.createElement("span");
+      dot.className = "obs-presence-dot";
+      const txt = document.createElement("span");
+      txt.textContent = shortActorLabel(actor.label);
+      pill.append(dot, txt);
+      matched.appendChild(pill);
+    }
+  }, [html, remotePresence, activeFile]);
+
   // Clean up debounced reading-section reporter
   useEffect(() => {
     return () => {
@@ -265,7 +449,8 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
       ref={scrollRef}
       onScroll={(e) => {
         const el = e.currentTarget;
-        onScrollTop?.(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight));
+        const isSilent = Date.now() < suppressChromeUntilRef.current;
+        onScrollTop?.(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight), isSilent);
         if (locCbRef.current) {
           if (locTimerRef.current) clearTimeout(locTimerRef.current);
           locTimerRef.current = setTimeout(() => {
@@ -284,7 +469,10 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
             }
             if (current && current !== lastSectionRef.current) {
               lastSectionRef.current = current;
-              locCbRef.current?.({ section: current });
+              const maxSt = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
+              const ratio = Math.min(1, Math.max(0, scroller.scrollTop / maxSt));
+              const line = findBestSourceLine(contentRef.current, current, ratio);
+              locCbRef.current?.({ line, section: current });
             }
           }, 350);
         }

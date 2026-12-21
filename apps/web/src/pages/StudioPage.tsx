@@ -31,6 +31,7 @@ import { actorInitials, shortActorLabel } from "../lib/actor.js";
 import { copyText } from "../lib/clipboard.js";
 import { useCollabRoom } from "../lib/useCollab.js";
 import { useScrollChrome } from "../lib/useScrollChrome.js";
+import type { ReadingAnchor } from "../lib/readingAnchor.js";
 import { MarkdownView } from "../components/MarkdownView.js";
 import { DeckView } from "../components/DeckView.js";
 import { DiagramView, type DiagramHandle } from "../components/DiagramView.js";
@@ -113,6 +114,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   const [followingActorId, setFollowingActorId] = useState<string | null>(null);
   const [jumpToLine, setJumpToLine] = useState<{ line: number; nonce: number } | null>(null);
+  const [readingAnchor, setReadingAnchor] = useState<ReadingAnchor | null>(null);
   const [showPointers, setShowPointers] = useState(true);
   const [presenceOpen, setPresenceOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
@@ -120,11 +122,44 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const sandboxRef = useRef<SandboxHandle>(null);
   const diagramRef = useRef<DiagramHandle>(null);
   const collabConnectedRef = useRef(false);
+  const anchorCaptureFnRef = useRef<(() => Omit<ReadingAnchor, "nonce"> | null) | null>(null);
+  const anchorNonceRef = useRef(0);
+
+  const registerAnchorCapture = useCallback(
+    (fn: (() => Omit<ReadingAnchor, "nonce"> | null) | null) => {
+      anchorCaptureFnRef.current = fn;
+    },
+    []
+  );
+
+  const captureReadingAnchor = useCallback(() => {
+    const snap = anchorCaptureFnRef.current?.();
+    if (!snap) return;
+    anchorNonceRef.current += 1;
+    setReadingAnchor({ ...snap, nonce: anchorNonceRef.current });
+  }, []);
+
+  const switchViewMode = useCallback(
+    (next: ViewMode | ((prev: ViewMode) => ViewMode)) => {
+      captureReadingAnchor();
+      setViewMode(next);
+    },
+    [captureReadingAnchor]
+  );
+
+  const toggleMarkdownEditMode = useCallback(
+    (next?: boolean) => {
+      captureReadingAnchor();
+      setMarkdownEditMode((prev) => (next !== undefined ? next : !prev));
+    },
+    [captureReadingAnchor]
+  );
 
   // Reset transient state cleanly when switching between artifacts
   useEffect(() => {
     setViewingVersion(undefined);
     setMarkdownEditMode(false);
+    setReadingAnchor(null);
     setSlideIndex(0);
     setAnnotateMode(false);
     setPendingAnchor(null);
@@ -301,15 +336,16 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       } else if (e.key.toLowerCase() === "r") {
         setRailOpen((v) => !v);
       } else if (e.key.toLowerCase() === "c") {
-        setViewMode((m) => (m === "source" ? "preview" : "source"));
+        switchViewMode((m) => (m === "source" ? "preview" : "source"));
       } else if (e.key.toLowerCase() === "e" && artifact?.kind === "markdown" && viewingVersion === undefined) {
+        captureReadingAnchor();
         setViewMode("preview");
         setMarkdownEditMode((v) => !v);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleSaveCheckpoint, viewMode, artifact?.kind, viewingVersion]);
+  }, [handleSaveCheckpoint, viewMode, artifact?.kind, viewingVersion, switchViewMode, captureReadingAnchor]);
 
   const filePaths = useMemo(() => {
     const keys = Object.keys(liveFiles);
@@ -520,6 +556,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               focusNonce={focusNonce}
               remotePresence={remotePresence}
               jumpToLine={jumpToLine}
+              initialAnchor={readingAnchor}
+              onRegisterAnchorCapture={registerAnchorCapture}
               onLocationChange={({ line, section }) =>
                 collab.sendPresence({
                   activeLine: line,
@@ -548,9 +586,14 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           annotateMode={annotateMode}
           annotations={annotations}
           presence={collab.presence}
+          remotePresence={remotePresence}
+          activeFile={artifact.entryFile}
           pinNumbers={pinNumbers}
           activeAnnotationId={activeAnnotationId}
           focusNonce={focusNonce}
+          jumpToLine={jumpToLine}
+          initialAnchor={readingAnchor}
+          onRegisterAnchorCapture={viewMode === "preview" ? registerAnchorCapture : undefined}
           floatingHeader={floatingChrome && viewMode === "preview"}
           onPickAnchor={handlePickAnchor}
           onSelectAnnotation={(id) => {
@@ -560,8 +603,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             setRailOpen(true);
           }}
           onScrollTop={reportScroll}
-          onLocationChange={({ section }) =>
+          onLocationChange={({ line, section }) =>
             collab.sendPresence({
+              activeLine: line,
               activeSection: section,
               status: section ? `Reading · ${section}` : "Reading",
             })
@@ -740,7 +784,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               <button
                 type="button"
                 data-active={viewMode === "preview"}
-                onClick={() => setViewMode("preview")}
+                onClick={() => switchViewMode("preview")}
               >
                 {isMarkdown ? "Rendered" : "Canvas"}
               </button>
@@ -748,7 +792,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 <button
                   type="button"
                   data-active={viewMode === "split"}
-                  onClick={() => setViewMode("split")}
+                  onClick={() => switchViewMode("split")}
                 >
                   Split
                 </button>
@@ -756,7 +800,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               <button
                 type="button"
                 data-active={viewMode === "source"}
-                onClick={() => setViewMode("source")}
+                onClick={() => switchViewMode("source")}
               >
                 {isMarkdown ? "Raw" : "Code"}
               </button>
@@ -839,7 +883,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           {isPhone && (
             <button
               type="button"
-              onClick={() => setViewMode((m) => (m === "source" ? "preview" : "source"))}
+              onClick={() => switchViewMode((m) => (m === "source" ? "preview" : "source"))}
               className="sp-btn sp-btn-ghost min-h-[36px] min-w-[36px] !px-2"
               title={isMarkdown ? "Toggle Rendered / Raw" : "Toggle Canvas / Code"}
             >
@@ -854,7 +898,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 <button
                   type="button"
                   data-active={markdownEditMode}
-                  onClick={() => setMarkdownEditMode((v) => !v)}
+                  onClick={() => toggleMarkdownEditMode()}
                   className="sp-btn sp-btn-ghost !py-1.5"
                   title={
                     markdownEditMode
@@ -1005,6 +1049,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                     })
                   }
                   jumpToLine={jumpToLine}
+                  initialAnchor={readingAnchor}
+                  onRegisterAnchorCapture={viewMode === "source" ? registerAnchorCapture : undefined}
                   saving={saving}
                   dirty={isDirty}
                 />
@@ -1201,9 +1247,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             onClick={() => {
               const alreadyPreviewing = viewMode === "preview" && !railOpen && !annotateMode;
               if (alreadyPreviewing && isMarkdown && !isHistorical) {
-                setMarkdownEditMode((v) => !v);
+                toggleMarkdownEditMode();
               } else {
-                setViewMode("preview");
+                switchViewMode("preview");
                 setRailOpen(false);
                 setAnnotateMode(false);
               }
@@ -1283,7 +1329,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           <button
             type="button"
             onClick={() => {
-              setViewMode("source");
+              switchViewMode("source");
               setRailOpen(false);
               setAnnotateMode(false);
             }}

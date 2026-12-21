@@ -46,7 +46,13 @@ export function useScrollChrome({ pinned, resetKey }: UseScrollChromeOptions) {
   }, []);
 
   const reportScroll = useCallback(
-    (scrollTop: number, maxScrollTop?: number) => {
+    (scrollTop: number, maxScrollTop?: number, silent = false) => {
+      if (silent) {
+        lastScrollTop.current = Math.max(0, scrollTop);
+        accumDelta.current = 0;
+        return;
+      }
+
       if (pinned) {
         setHidden(false);
         lastScrollTop.current = Math.max(0, scrollTop);

@@ -13,6 +13,7 @@ import { json } from "@codemirror/lang-json";
 import { markdown } from "@codemirror/lang-markdown";
 import { yCollab } from "y-codemirror.next";
 import { Plus, Save, Trash2 } from "lucide-react";
+import type { ReadingAnchor } from "../lib/readingAnchor.js";
 
 interface CollabEditorProps {
   filePaths: string[];
@@ -26,9 +27,11 @@ interface CollabEditorProps {
   onAddFile: (path: string) => void;
   onDeleteFile: (path: string) => void;
   onSaveCheckpoint: () => void;
-  onScrollTop?: (scrollTop: number) => void;
+  onScrollTop?: (scrollTop: number, maxScrollTop?: number, silent?: boolean) => void;
   onLocationChange?: (loc: { line: number }) => void;
   jumpToLine?: { line: number; nonce: number } | null;
+  initialAnchor?: ReadingAnchor | null;
+  onRegisterAnchorCapture?: (fn: (() => Omit<ReadingAnchor, "nonce"> | null) | null) => void;
   saving?: boolean;
   dirty?: boolean;
 }
@@ -85,6 +88,8 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
   onScrollTop,
   onLocationChange,
   jumpToLine = null,
+  initialAnchor = null,
+  onRegisterAnchorCapture,
   saving = false,
   dirty = false,
 }) => {
@@ -97,6 +102,9 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
   const locRef = useRef(onLocationChange);
   locRef.current = onLocationChange;
   const lastLineRef = useRef(0);
+  const initialAnchorRef = useRef<ReadingAnchor | null>(initialAnchor);
+  initialAnchorRef.current = initialAnchor;
+  const restoredAnchorNonceRef = useRef<number>(0);
 
   const [addingFile, setAddingFile] = useState(false);
   const [newFileName, setNewFileName] = useState("");
@@ -192,15 +200,65 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
     const view = new EditorView({ state, parent: hostRef.current });
     viewRef.current = view;
     const scroller = view.scrollDOM;
-    const onScroll = () => scrollRef.current?.(scroller.scrollTop);
+    let suppressChromeUntil = 0;
+    const onScroll = () =>
+      scrollRef.current?.(
+        scroller.scrollTop,
+        Math.max(0, scroller.scrollHeight - scroller.clientHeight),
+        Date.now() < suppressChromeUntil
+      );
     scroller.addEventListener("scroll", onScroll, { passive: true });
+
+    // Restore reading position cleanly when switching from Reading / Live Edit -> Raw
+    let restoreRaf = 0;
+    let restoreTimer: ReturnType<typeof setTimeout> | null = null;
+    const anchor = initialAnchorRef.current;
+    if (anchor && anchor.nonce > 0 && anchor.nonce !== restoredAnchorNonceRef.current) {
+      restoredAnchorNonceRef.current = anchor.nonce;
+      suppressChromeUntil = Date.now() + 500;
+      const scrollToAnchor = () => {
+        if (!viewRef.current) return;
+        suppressChromeUntil = Date.now() + 350;
+        const targetLn = Math.min(Math.max(1, anchor.line), view.state.doc.lines);
+        const lineObj = view.state.doc.line(targetLn);
+        view.dispatch({
+          effects: EditorView.scrollIntoView(lineObj.from, { y: "start", yMargin: 24 }),
+        });
+      };
+      restoreRaf = requestAnimationFrame(() => {
+        scrollToAnchor();
+        restoreTimer = setTimeout(scrollToAnchor, 120);
+      });
+    }
+
     return () => {
+      if (restoreRaf) cancelAnimationFrame(restoreRaf);
+      if (restoreTimer) clearTimeout(restoreTimer);
       scroller.removeEventListener("scroll", onScroll);
       view.destroy();
       viewRef.current = null;
       undoManager.destroy();
     };
   }, [activeFile, ytext, awareness, isReadOnly, readOnlyContent, themeExt]);
+
+  useEffect(() => {
+    if (!onRegisterAnchorCapture) return;
+    onRegisterAnchorCapture(() => {
+      const view = viewRef.current;
+      if (!view) return null;
+      const scroller = view.scrollDOM;
+      const maxSt = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
+      const ratio = Math.min(1, Math.max(0, scroller.scrollTop / maxSt));
+      const block = view.lineBlockAtHeight(scroller.scrollTop + 24);
+      const lineObj = view.state.doc.lineAt(block.from);
+      return {
+        line: lineObj.number,
+        snippet: lineObj.text.trim().slice(0, 80),
+        ratio,
+      };
+    });
+    return () => onRegisterAnchorCapture(null);
+  }, [onRegisterAnchorCapture]);
 
   useEffect(() => {
     const view = viewRef.current;

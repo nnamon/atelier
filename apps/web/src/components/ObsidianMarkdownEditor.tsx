@@ -12,6 +12,7 @@ import {
   obsidianCollabOverlayExtension,
   setCollabOverlayEffect,
 } from "../lib/obsidianCollabOverlay.js";
+import type { ReadingAnchor } from "../lib/readingAnchor.js";
 
 interface ObsidianMarkdownEditorProps {
   ytext: Y.Text | null;
@@ -27,11 +28,13 @@ interface ObsidianMarkdownEditorProps {
   focusNonce?: number;
   remotePresence?: PresenceActor[];
   jumpToLine?: { line: number; nonce: number } | null;
+  initialAnchor?: ReadingAnchor | null;
+  onRegisterAnchorCapture?: (fn: (() => Omit<ReadingAnchor, "nonce"> | null) | null) => void;
   onLocationChange?: (loc: { line: number; section?: string }) => void;
   onSaveCheckpoint: () => void;
   onPickAnchor?: (anchor: AnnotationAnchor) => void;
   onSelectAnnotation?: (id: string) => void;
-  onScrollTop?: (scrollTop: number, maxScrollTop?: number) => void;
+  onScrollTop?: (scrollTop: number, maxScrollTop?: number, silent?: boolean) => void;
   floatingHeader?: boolean;
 }
 
@@ -58,6 +61,8 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
   focusNonce = 0,
   remotePresence = [],
   jumpToLine = null,
+  initialAnchor = null,
+  onRegisterAnchorCapture,
   onLocationChange,
   onSaveCheckpoint,
   onPickAnchor,
@@ -83,6 +88,9 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
   const lastOverlayKeyRef = useRef<string>("");
   const annotationsRef = useRef<AnnotationThread[]>(annotations);
   annotationsRef.current = annotations;
+  const initialAnchorRef = useRef<ReadingAnchor | null>(initialAnchor);
+  initialAnchorRef.current = initialAnchor;
+  const restoredAnchorNonceRef = useRef<number>(0);
 
   const [selectionBtn, setSelectionBtn] = useState<{
     top: number;
@@ -209,9 +217,53 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
 
     const scroller = view.scrollDOM;
     let scrollLocTimer: ReturnType<typeof setTimeout> | null = null;
+    let restoreRaf = 0;
+    let restoreTimer1: ReturnType<typeof setTimeout> | null = null;
+    let restoreTimer2: ReturnType<typeof setTimeout> | null = null;
+    let userScrolled = false;
+    let suppressChromeUntil = 0;
+
+    const cancelRestore = () => {
+      userScrolled = true;
+      suppressChromeUntil = 0;
+      if (restoreTimer1) {
+        clearTimeout(restoreTimer1);
+        restoreTimer1 = null;
+      }
+      if (restoreTimer2) {
+        clearTimeout(restoreTimer2);
+        restoreTimer2 = null;
+      }
+    };
+    scroller.addEventListener("wheel", cancelRestore, { passive: true });
+    scroller.addEventListener("touchstart", cancelRestore, { passive: true });
+
+    // Restore exact reading position when entering Live Edit from Reading / Raw view.
+    // Two-pass scrollIntoView compensates for CM6 measuring wrapped blocks & tables around the target line!
+    const anchor = initialAnchorRef.current;
+    if (anchor && anchor.nonce > 0 && anchor.nonce !== restoredAnchorNonceRef.current) {
+      restoredAnchorNonceRef.current = anchor.nonce;
+      suppressChromeUntil = Date.now() + 650;
+      const targetLn = Math.min(Math.max(1, anchor.line), view.state.doc.lines);
+      const lineObj = view.state.doc.line(targetLn);
+      const jump = () => {
+        if (userScrolled || !viewRef.current) return;
+        suppressChromeUntil = Date.now() + 450;
+        view.dispatch({
+          effects: EditorView.scrollIntoView(lineObj.from, { y: "start", yMargin: 60 }),
+        });
+      };
+      restoreRaf = requestAnimationFrame(() => {
+        jump();
+        restoreTimer1 = setTimeout(jump, 120);
+        restoreTimer2 = setTimeout(jump, 280);
+      });
+    }
+
     const onScroll = () => {
       const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-      scrollCbRef.current?.(scroller.scrollTop, maxScrollTop);
+      const isSilent = Date.now() < suppressChromeUntil;
+      scrollCbRef.current?.(scroller.scrollTop, maxScrollTop, isSilent);
       if (scrollLocTimer) clearTimeout(scrollLocTimer);
       scrollLocTimer = setTimeout(() => {
         if (!viewRef.current) return;
@@ -232,13 +284,49 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
     scroller.addEventListener("scroll", onScroll, { passive: true });
 
     return () => {
+      if (restoreRaf) cancelAnimationFrame(restoreRaf);
+      if (restoreTimer1) clearTimeout(restoreTimer1);
+      if (restoreTimer2) clearTimeout(restoreTimer2);
       if (scrollLocTimer) clearTimeout(scrollLocTimer);
+      scroller.removeEventListener("wheel", cancelRestore);
+      scroller.removeEventListener("touchstart", cancelRestore);
       scroller.removeEventListener("scroll", onScroll);
       view.destroy();
       viewRef.current = null;
       undoManager?.destroy();
     };
   }, [ytext, synced, awareness, isHistorical, readOnlyContent]);
+
+  // Register synchronous reading-place capture so toggling back to Reading / Raw keeps exact line!
+  useEffect(() => {
+    if (!onRegisterAnchorCapture) return;
+    onRegisterAnchorCapture(() => {
+      const view = viewRef.current;
+      if (!view) return null;
+      const scroller = view.scrollDOM;
+      const maxSt = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
+      const ratio = Math.min(1, Math.max(0, scroller.scrollTop / maxSt));
+      const probeY = scroller.scrollTop + 60;
+      const block = view.lineBlockAtHeight(probeY);
+      let lineNum = view.state.doc.lineAt(block.from).number;
+      let snippet = view.state.doc.line(lineNum).text.trim();
+      // If top line is blank or a code fence, peek forward a couple lines for a strong text anchor
+      for (let ln = lineNum; ln <= Math.min(view.state.doc.lines, lineNum + 5); ln++) {
+        const t = view.state.doc.line(ln).text.trim();
+        if (t.length >= 4 && !t.startsWith("```") && !/^\|?[\s:-]+\|?$/.test(t)) {
+          lineNum = ln;
+          snippet = t;
+          break;
+        }
+      }
+      return {
+        line: lineNum,
+        snippet: snippet.slice(0, 80),
+        ratio,
+      };
+    });
+    return () => onRegisterAnchorCapture(null);
+  }, [onRegisterAnchorCapture]);
 
   // Push non-blocking comment highlights, author pills, and live remote presence into CodeMirror
   // Deduplicated by structural key so own-presence echoes after stopping scroll never trigger no-op CM6 transactions!
