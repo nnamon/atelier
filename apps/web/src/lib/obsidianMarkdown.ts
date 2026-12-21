@@ -357,14 +357,15 @@ class MermaidBlockWidget extends WidgetType {
           startOnLoad: false,
           theme: theme === "dark" ? "dark" : "neutral",
           securityLevel: "strict",
+          htmlLabels: false,
+          flowchart: { htmlLabels: false },
         });
         return mermaid.render(`obs-mmd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, code);
       })
       .then(({ svg }) => {
         canvas.innerHTML = DOMPurify.sanitize(svg, {
-          USE_PROFILES: { svg: true, svgFilters: true, html: true },
-          ADD_TAGS: ["foreignObject"],
-          FORBID_TAGS: ["script"],
+          USE_PROFILES: { svg: true, svgFilters: true },
+          FORBID_TAGS: ["script", "foreignObject"],
           FORBID_ATTR: ["onload", "onerror", "onclick"],
         });
       })
