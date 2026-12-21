@@ -400,7 +400,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   ? "Comment on this pin for the agent… (⌘↵ to post)"
                   : "Leave a comment outside editing… (⌘↵ to post)"
               }
-              className="sp-textarea resize-none text-[12px]"
+              className="sp-textarea resize-none text-[16px] md:text-[12px]"
             />
             <div className="flex justify-end">
               <button
@@ -569,7 +569,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             setReplyDrafts((p) => ({ ...p, [ann.id]: e.target.value }))
                           }
                           placeholder="Write a reply…"
-                          className="sp-input !py-1.5 !text-[11.5px]"
+                          className="sp-input !py-1.5 text-[16px] md:text-[11.5px]"
                         />
                         <button type="submit" className="sp-btn sp-btn-solid !px-2.5">
                           Send
@@ -599,7 +599,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               value={dispatchSummary}
               onChange={(e) => setDispatchSummary(e.target.value)}
               placeholder="Optional summary note for agent…"
-              className="sp-input !py-1.5 !text-[11.5px]"
+              className="sp-input !py-1.5 text-[16px] md:text-[11.5px]"
             />
             <button
               type="button"

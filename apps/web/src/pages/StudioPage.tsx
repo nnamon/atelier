@@ -1133,7 +1133,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                   }
                 }}
                 placeholder="Write a quick note on this pin… (⌘↵ to post)"
-                className="sp-textarea resize-none text-[12.5px] flex-1"
+                className="sp-textarea resize-none text-[16px] md:text-[12.5px] flex-1"
               />
               <button
                 type="submit"

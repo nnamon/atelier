@@ -112,6 +112,25 @@ html, body, #root {
   border-color: var(--fg);
 }
 
+/* Prevent iOS Safari / mobile WebKit auto-zoom when focusing inputs or editors (<16px triggers zoom) */
+html, body {
+  touch-action: manipulation;
+}
+@media (pointer: coarse), (max-width: 767px) {
+  input,
+  textarea,
+  select,
+  .sp-input,
+  .sp-textarea,
+  .sp-select {
+    font-size: 16px !important;
+    line-height: 1.4;
+  }
+  .obsidian-editor .cm-content {
+    font-size: 16px;
+  }
+}
+
 .sp-seg {
   display: inline-flex;
   align-items: center;
