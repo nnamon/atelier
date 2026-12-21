@@ -835,19 +835,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             )}
           </div>
 
-          {/* Quick Edit + Render/Raw toggles in phone top bar */}
-          {isPhone && isMarkdown && !isHistorical && viewMode === "preview" && (
-            <button
-              type="button"
-              data-active={markdownEditMode}
-              onClick={() => setMarkdownEditMode((v) => !v)}
-              className="sp-btn sp-btn-ghost min-h-[36px] min-w-[36px] !px-2"
-              title={markdownEditMode ? "Switch to Reading View" : "Edit in Live Preview"}
-              aria-label={markdownEditMode ? "Switch to Reading View" : "Edit in Live Preview"}
-            >
-              {markdownEditMode ? <BookOpen size={14} /> : <Pencil size={14} />}
-            </button>
-          )}
+          {/* Quick Render/Raw toggle in phone top bar */}
           {isPhone && (
             <button
               type="button"
@@ -1211,18 +1199,53 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           <button
             type="button"
             onClick={() => {
-              setViewMode("preview");
-              setRailOpen(false);
+              const alreadyPreviewing = viewMode === "preview" && !railOpen && !annotateMode;
+              if (alreadyPreviewing && isMarkdown && !isHistorical) {
+                setMarkdownEditMode((v) => !v);
+              } else {
+                setViewMode("preview");
+                setRailOpen(false);
+                setAnnotateMode(false);
+              }
             }}
-            aria-label={isMarkdown ? "Rendered" : "Canvas"}
+            aria-label={
+              isMarkdown && !isHistorical
+                ? markdownEditMode
+                  ? "Editing — tap for Reading View"
+                  : "Reading — tap to Edit"
+                : isMarkdown
+                  ? "Rendered"
+                  : "Canvas"
+            }
+            title={
+              isMarkdown && !isHistorical
+                ? markdownEditMode
+                  ? "Editing — tap for Reading View"
+                  : "Reading — tap to Edit"
+                : isMarkdown
+                  ? "Rendered"
+                  : "Canvas"
+            }
             className={`h-9 flex items-center justify-center gap-1 text-[10px] font-semibold border-r border-[var(--border-subtle)] ${
               viewMode === "preview" && !railOpen && !annotateMode
-                ? "bg-[var(--bg-subtle)] text-[var(--fg)]"
+                ? isMarkdown && markdownEditMode && !isHistorical
+                  ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                  : "bg-[var(--bg-subtle)] text-[var(--fg)]"
                 : "text-[var(--fg-muted)]"
             }`}
           >
-            <Eye size={14} />
-            <span className="sr-only sm:not-sr-only">{isMarkdown ? "Read" : "View"}</span>
+            {isMarkdown && markdownEditMode && !isHistorical ? (
+              <Pencil size={14} />
+            ) : (
+              <Eye size={14} />
+            )}
+            <span className="sr-only sm:not-sr-only">
+              {isMarkdown && markdownEditMode && !isHistorical
+                ? "Edit"
+                : isMarkdown
+                  ? "Read"
+                  : "View"}
+            </span>
           </button>
 
           <button
