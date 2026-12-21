@@ -82,7 +82,7 @@ const server = Bun.serve<WsData>({
 });
 
 console.log(
-  `[navuln-atelier] v0.0.5 listening on http://${server.hostname}:${server.port} (mode=${config.mode}, mcp=${config.publicUrl}/mcp)`
+  `[navuln-atelier] v0.0.6 listening on http://${server.hostname}:${server.port} (mode=${config.mode}, mcp=${config.publicUrl}/mcp)`
 );
 
 const shutdown = () => {

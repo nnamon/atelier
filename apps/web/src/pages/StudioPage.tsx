@@ -185,6 +185,16 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       },
       [fetchBundle, viewingVersion]
     ),
+    onServerSync: useCallback(
+      (latestVersion: number) => {
+        // Always refresh metadata (latestVersion badge, revisions, annotations, diff) on reconnect/resume!
+        // Keep Yjs as the live file authority while preserving latest server files when disconnected.
+        if (viewingVersion === undefined) {
+          fetchBundle(undefined, latestVersion > 0 && collabConnectedRef.current);
+        }
+      },
+      [fetchBundle, viewingVersion]
+    ),
   });
   collabConnectedRef.current = collab.connected;
 
