@@ -176,6 +176,10 @@ class TableBlockWidget extends WidgetType {
   eq(other: TableBlockWidget) {
     return this.markdown === other.markdown;
   }
+  get estimatedHeight() {
+    const rows = Math.max(2, this.markdown.split("\n").length - 1);
+    return Math.min(900, Math.max(100, rows * 52 + 48));
+  }
   toDOM(view: EditorView) {
     const wrap = document.createElement("div");
     wrap.className = "obs-widget-table-host";
@@ -312,6 +316,9 @@ class MermaidBlockWidget extends WidgetType {
       this.theme === other.theme &&
       this.readOnly === other.readOnly
     );
+  }
+  get estimatedHeight() {
+    return 240;
   }
   toDOM(view: EditorView) {
     const wrap = document.createElement("div");

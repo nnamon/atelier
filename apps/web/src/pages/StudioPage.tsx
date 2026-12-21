@@ -10,6 +10,7 @@ import type {
 } from "@atelier/shared";
 import {
   ArrowLeft,
+  BookOpen,
   Check,
   Code2,
   Copy,
@@ -19,6 +20,7 @@ import {
   MessageSquare,
   Moon,
   MousePointer2,
+  Pencil,
   Pin,
   Share2,
   Sun,
@@ -88,6 +90,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const [viewMode, setViewMode] = useState<ViewMode>("preview");
+  const [markdownEditMode, setMarkdownEditMode] = useState(false);
   const [activeFile, setActiveFile] = useState<string>("");
   const [viewingVersion, setViewingVersion] = useState<number | undefined>(undefined);
   const [slideIndex, setSlideIndex] = useState(0);
@@ -121,6 +124,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   // Reset transient state cleanly when switching between artifacts
   useEffect(() => {
     setViewingVersion(undefined);
+    setMarkdownEditMode(false);
     setSlideIndex(0);
     setAnnotateMode(false);
     setPendingAnchor(null);
@@ -298,11 +302,14 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         setRailOpen((v) => !v);
       } else if (e.key.toLowerCase() === "c") {
         setViewMode((m) => (m === "source" ? "preview" : "source"));
+      } else if (e.key.toLowerCase() === "e" && artifact?.kind === "markdown" && viewingVersion === undefined) {
+        setViewMode("preview");
+        setMarkdownEditMode((v) => !v);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleSaveCheckpoint, viewMode]);
+  }, [handleSaveCheckpoint, viewMode, artifact?.kind, viewingVersion]);
 
   const filePaths = useMemo(() => {
     const keys = Object.keys(liveFiles);
@@ -488,14 +495,14 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   const renderPrimaryStage = () => {
     if (isMarkdown) {
-      // Rendered mode uses Obsidian-style Live Preview (edit directly in rendered view!)
-      // Split mode uses sanitized MarkdownView beside the Raw editor
-      if (viewMode === "preview") {
+      // Rendered mode defaults to Obsidian Reading View (native DOM -> 0px scroll jumps on long docs!),
+      // with one-tap Live Preview Edit mode (ObsidianMarkdownEditor) when markdownEditMode is active.
+      if (viewMode === "preview" && markdownEditMode && !isHistorical) {
         return (
           <React.Suspense
             fallback={
               <div className="w-full h-full flex items-center justify-center mono text-xs text-[var(--fg-muted)]">
-                Loading live preview…
+                Loading live editor…
               </div>
             }
           >
@@ -544,6 +551,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           pinNumbers={pinNumbers}
           activeAnnotationId={activeAnnotationId}
           focusNonce={focusNonce}
+          floatingHeader={floatingChrome && viewMode === "preview"}
           onPickAnchor={handlePickAnchor}
           onSelectAnnotation={(id) => {
             setActiveAnnotationId(id);
@@ -552,6 +560,12 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             setRailOpen(true);
           }}
           onScrollTop={reportScroll}
+          onLocationChange={({ section }) =>
+            collab.sendPresence({
+              activeSection: section,
+              status: section ? `Reading · ${section}` : "Reading",
+            })
+          }
         />
       );
     }
@@ -821,7 +835,19 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             )}
           </div>
 
-          {/* Quick Render/Raw toggle in phone top bar */}
+          {/* Quick Edit + Render/Raw toggles in phone top bar */}
+          {isPhone && isMarkdown && !isHistorical && viewMode === "preview" && (
+            <button
+              type="button"
+              data-active={markdownEditMode}
+              onClick={() => setMarkdownEditMode((v) => !v)}
+              className="sp-btn sp-btn-ghost min-h-[36px] min-w-[36px] !px-2"
+              title={markdownEditMode ? "Switch to Reading View" : "Edit in Live Preview"}
+              aria-label={markdownEditMode ? "Switch to Reading View" : "Edit in Live Preview"}
+            >
+              {markdownEditMode ? <BookOpen size={14} /> : <Pencil size={14} />}
+            </button>
+          )}
           {isPhone && (
             <button
               type="button"
@@ -836,6 +862,23 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           {/* Desktop & T3 Side-Browser actions */}
           {!isPhone && (
             <>
+              {isMarkdown && !isHistorical && viewMode === "preview" && (
+                <button
+                  type="button"
+                  data-active={markdownEditMode}
+                  onClick={() => setMarkdownEditMode((v) => !v)}
+                  className="sp-btn sp-btn-ghost !py-1.5"
+                  title={
+                    markdownEditMode
+                      ? "Switch back to Reading View (E)"
+                      : "Edit directly in Obsidian Live Preview (E)"
+                  }
+                >
+                  {markdownEditMode ? <BookOpen size={12} /> : <Pencil size={12} />}
+                  {isDesktop && <span>{markdownEditMode ? "Reading" : "Edit"}</span>}
+                </button>
+              )}
+
               <button
                 type="button"
                 data-active={annotateMode}
