@@ -145,9 +145,11 @@ describe("Navuln Atelier Production Integration Suite", () => {
         import React from "react";
         import { label } from "./meta";
         import * as THREE from "three";
+        import { Canvas } from "@react-three/fiber";
+        import { OrbitControls } from "@react-three/drei";
         export default function Scene() {
           const v = new THREE.Vector3(1, 2, 3);
-          return <div>{label}:{v.x}</div>;
+          return <div>{label}:{v.x}{Canvas ? "ok" : ""}{OrbitControls ? "ok" : ""}</div>;
         }
       `,
       "meta.ts": `export const label = "ThermalCore";`,
@@ -157,7 +159,8 @@ describe("Navuln Atelier Production Integration Suite", () => {
     const first = await bundleReactFiles(files, "Scene.tsx");
     expect(first.cached).toBe(false);
     expect(first.code).toContain("ThermalCore");
-    expect(first.code).toContain("https://esm.sh/three@");
+    expect(first.code).toContain("https://esm.sh/three@0.176.0");
+    expect(first.code).toContain("three@0.176.0,@react-three/fiber@9.1.2");
     expect((await bundleReactFiles(files, "Scene.tsx")).cached).toBe(true);
 
     const created = ctx.repo.createArtifact({

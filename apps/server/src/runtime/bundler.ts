@@ -11,7 +11,11 @@ export interface BundleResult {
 }
 
 const REACT_VERSION = "19.1.0";
+const THREE_VERSION = "0.176.0";
+const R3F_VERSION = "9.1.2";
 const REACT_DEPS_QUERY = `deps=react@${REACT_VERSION},react-dom@${REACT_VERSION}`;
+const R3F_FIBER_DEPS_QUERY = `deps=react@${REACT_VERSION},react-dom@${REACT_VERSION},three@${THREE_VERSION}`;
+const R3F_ECOSYSTEM_DEPS_QUERY = `deps=react@${REACT_VERSION},react-dom@${REACT_VERSION},three@${THREE_VERSION},@react-three/fiber@${R3F_VERSION}`;
 
 const PINNED_ESM_MAP: Record<string, string> = {
   react: `https://esm.sh/react@${REACT_VERSION}`,
@@ -20,9 +24,9 @@ const PINNED_ESM_MAP: Record<string, string> = {
   "react/jsx-runtime": `https://esm.sh/react@${REACT_VERSION}/jsx-runtime`,
   "react/jsx-dev-runtime": `https://esm.sh/react@${REACT_VERSION}/jsx-dev-runtime`,
   "lucide-react": `https://esm.sh/lucide-react@0.511.0?${REACT_DEPS_QUERY}`,
-  three: "https://esm.sh/three@0.176.0",
-  "@react-three/fiber": `https://esm.sh/@react-three/fiber@9.1.2?${REACT_DEPS_QUERY}`,
-  "@react-three/drei": `https://esm.sh/@react-three/drei@10.0.8?${REACT_DEPS_QUERY}`,
+  three: `https://esm.sh/three@${THREE_VERSION}`,
+  "@react-three/fiber": `https://esm.sh/@react-three/fiber@${R3F_VERSION}?${R3F_FIBER_DEPS_QUERY}`,
+  "@react-three/drei": `https://esm.sh/@react-three/drei@10.0.8?${R3F_ECOSYSTEM_DEPS_QUERY}`,
   recharts: `https://esm.sh/recharts@2.15.3?${REACT_DEPS_QUERY}`,
   "framer-motion": `https://esm.sh/framer-motion@12.12.1?${REACT_DEPS_QUERY}`,
   d3: "https://esm.sh/d3@7.9.0",
@@ -52,7 +56,11 @@ export function resolveBareImportUrl(specifier: string): string {
   }
   // Subpath matches for three/examples/jsm/...
   if (specifier.startsWith("three/")) {
-    return `https://esm.sh/three@0.176.0/${specifier.slice("three/".length)}`;
+    return `https://esm.sh/three@${THREE_VERSION}/${specifier.slice("three/".length)}`;
+  }
+  // Any @react-three/* addon must share the exact pinned react, three, and @react-three/fiber singletons
+  if (specifier.startsWith("@react-three/")) {
+    return `https://esm.sh/${specifier}?${R3F_ECOSYSTEM_DEPS_QUERY}`;
   }
   const needsReactDeps = REACT_ECOSYSTEM_PREFIXES.some((p) => specifier.startsWith(p));
   return needsReactDeps
