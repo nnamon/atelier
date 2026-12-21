@@ -42,6 +42,17 @@ export type ServerWsMessage =
     }
   | { type: "pong" };
 
+export interface SandboxPinItem {
+  id: string;
+  number: number;
+  authorLabel: string;
+  shortLabel: string;
+  body: string;
+  color: string;
+  active: boolean;
+  anchor: AnnotationAnchor;
+}
+
 /**
  * Typed postMessage protocol between the Studio/Viewer parent frame
  * and the opaque-origin (`sandbox="allow-scripts ..."`) artifact iframe.
@@ -73,6 +84,12 @@ export type SandboxToHostMessage =
       nonce: string;
       type: "annotate_pick";
       anchor: AnnotationAnchor;
+    }
+  | {
+      channel: "atelier-sandbox";
+      nonce: string;
+      type: "select_annotation";
+      annotationId: string;
     }
   | {
       channel: "atelier-sandbox";
@@ -130,6 +147,12 @@ export type HostToSandboxMessage =
       nonce: string;
       type: "highlight_anchor";
       anchor: AnnotationAnchor | null;
+    }
+  | {
+      channel: "atelier-host";
+      nonce: string;
+      type: "sync_pins";
+      pins: SandboxPinItem[];
     }
   | {
       channel: "atelier-host";

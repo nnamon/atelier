@@ -88,6 +88,12 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
   let hoverBox = null;
   let highlightBox = null;
   let canvasShield = null;
+  let docPinLayer = null;
+  let fixedPinLayer = null;
+  let pinStyleTag = null;
+  let activePins = [];
+  let pinRafId = 0;
+  let pinObserversAttached = false;
   let reqCounter = 0;
 
   function applyThemeClass(t) {
@@ -205,7 +211,11 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
     if (el.id) return "#" + CSS.escape(el.id);
     const parts = [];
     let cur = el;
-    for (let depth = 0; cur && cur !== document.body && depth < 4; depth++) {
+    for (let depth = 0; cur && cur !== document.body && cur !== document.documentElement && depth < 6; depth++) {
+      if (cur.id) {
+        parts.unshift("#" + CSS.escape(cur.id));
+        break;
+      }
       let part = cur.tagName.toLowerCase();
       if (cur.classList && cur.classList.length > 0) {
         const cls = Array.from(cur.classList).filter((c) => !c.startsWith("atelier-")).slice(0, 2);
@@ -219,9 +229,190 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
         }
       }
       parts.unshift(part);
+      const candidate = parts.join(" > ");
+      try {
+        if (document.querySelectorAll(candidate).length === 1) return candidate;
+      } catch {}
       cur = parent;
     }
     return parts.join(" > ");
+  }
+
+  function ensurePinLayers() {
+    if (!pinStyleTag) {
+      pinStyleTag = document.createElement("style");
+      pinStyleTag.setAttribute("data-atelier-ui", "1");
+      pinStyleTag.textContent = [
+        ".atelier-pin-btn{position:absolute;transform:translate(-50%,-50%);display:inline-flex;align-items:center;gap:0;padding:2px;border:0;border-radius:999px;background:var(--pin-color,#2563eb);color:#ffffff;box-shadow:0 0 0 2px var(--atelier-pin-ring,#ffffff),0 2px 6px rgba(0,0,0,0.18);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9.5px;font-weight:700;line-height:1;cursor:pointer;opacity:0.88;pointer-events:auto;transition:opacity 120ms ease,transform 120ms ease,padding 120ms ease;z-index:1;}",
+        "html[data-theme='dark'] .atelier-pin-btn{--atelier-pin-ring:#000000;}",
+        ".atelier-pin-btn:hover,.atelier-pin-btn.is-active{opacity:1;z-index:20;padding:2px 7px 2px 3px;gap:4px;transform:translate(-50%,-50%) scale(1.06);}",
+        ".atelier-pin-dot{width:16px;height:16px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center;}",
+        ".atelier-pin-who{display:none;font-weight:600;white-space:nowrap;}",
+        ".atelier-pin-btn:hover .atelier-pin-who,.atelier-pin-btn.is-active .atelier-pin-who{display:inline;}"
+      ].join("");
+      (document.head || document.documentElement).appendChild(pinStyleTag);
+    }
+    if (!docPinLayer) {
+      docPinLayer = document.createElement("div");
+      docPinLayer.setAttribute("data-atelier-ui", "1");
+      docPinLayer.style.cssText = "position:absolute;top:0;left:0;width:0;height:0;pointer-events:none;z-index:2147483644;";
+      document.documentElement.appendChild(docPinLayer);
+    }
+    if (!fixedPinLayer) {
+      fixedPinLayer = document.createElement("div");
+      fixedPinLayer.setAttribute("data-atelier-ui", "1");
+      fixedPinLayer.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483644;";
+      document.documentElement.appendChild(fixedPinLayer);
+    }
+    if (!pinObserversAttached) {
+      pinObserversAttached = true;
+      window.addEventListener("resize", scheduleRepositionPins, { passive: true });
+      window.addEventListener("load", scheduleRepositionPins, { passive: true });
+      // Reposition element-anchored pins if an inner container (not the window) scrolls
+      document.addEventListener("scroll", (ev) => {
+        if (activePins.length === 0) return;
+        const t = ev.target;
+        if (t && t !== document && t !== document.documentElement && t !== document.body) {
+          scheduleRepositionPins();
+        }
+      }, true);
+      if (typeof ResizeObserver !== "undefined" && document.body) {
+        try {
+          new ResizeObserver(() => scheduleRepositionPins()).observe(document.body);
+        } catch {}
+      }
+      if (typeof MutationObserver !== "undefined" && document.body) {
+        try {
+          new MutationObserver((records) => {
+            for (let i = 0; i < records.length; i++) {
+              const target = records[i].target;
+              if (target && target.nodeType === 1 && target.closest && target.closest("[data-atelier-ui]")) {
+                continue;
+              }
+              scheduleRepositionPins();
+              return;
+            }
+          }).observe(document.body, { childList: true, subtree: true });
+        } catch {}
+      }
+    }
+  }
+
+  function scheduleRepositionPins() {
+    if (activePins.length === 0 || pinRafId) return;
+    pinRafId = requestAnimationFrame(() => {
+      pinRafId = 0;
+      repositionPins();
+    });
+  }
+
+  function resolvePinCoords(pin) {
+    const a = pin.anchor || {};
+    if (a.type === "point") {
+      return {
+        fixed: true,
+        left: (typeof a.xPct === "number" ? a.xPct : 50) + "%",
+        top: (typeof a.yPct === "number" ? a.yPct : 50) + "%",
+      };
+    }
+
+    const sx = window.scrollX || document.documentElement.scrollLeft || 0;
+    const sy = window.scrollY || document.documentElement.scrollTop || 0;
+    const curDocW = Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0, window.innerWidth, 1);
+
+    if (a.selector) {
+      try {
+        const el = document.querySelector(a.selector);
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          if (rect.width > 0 || rect.height > 0) {
+            const ex = typeof a.elXPct === "number" ? a.elXPct / 100 : 0.5;
+            const ey = typeof a.elYPct === "number" ? a.elYPct / 100 : 0.5;
+            const px = Math.min(Math.max(14, curDocW - 14), Math.max(14, rect.left + sx + rect.width * ex));
+            const py = Math.max(14, rect.top + sy + rect.height * ey);
+            return { fixed: false, left: Math.round(px) + "px", top: Math.round(py) + "px" };
+          }
+        }
+      } catch {}
+    }
+
+    if (typeof a.docX === "number" && typeof a.docY === "number") {
+      const scaledX = a.docWidth ? (a.docX / a.docWidth) * curDocW : a.docX;
+      const px = Math.min(Math.max(14, curDocW - 14), Math.max(14, scaledX));
+      return { fixed: false, left: Math.round(px) + "px", top: Math.round(Math.max(14, a.docY)) + "px" };
+    }
+
+    const fallbackX = Math.min(Math.max(14, curDocW - 14), Math.max(14, ((typeof a.xPct === "number" ? a.xPct : 50) / 100) * window.innerWidth));
+    const fallbackY = Math.max(14, ((typeof a.yPct === "number" ? a.yPct : 50) / 100) * window.innerHeight);
+    return { fixed: false, left: Math.round(fallbackX) + "px", top: Math.round(fallbackY) + "px" };
+  }
+
+  function repositionPins() {
+    if (!docPinLayer || !fixedPinLayer) return;
+    for (let i = 0; i < activePins.length; i++) {
+      const pin = activePins[i];
+      const btn = document.querySelector('button[data-atelier-pin-id="' + CSS.escape(pin.id) + '"]');
+      if (!btn) continue;
+      const pos = resolvePinCoords(pin);
+      const desiredParent = pos.fixed ? fixedPinLayer : docPinLayer;
+      if (btn.parentElement !== desiredParent) {
+        desiredParent.appendChild(btn);
+      }
+      btn.style.left = pos.left;
+      btn.style.top = pos.top;
+    }
+  }
+
+  function renderPins(pins) {
+    activePins = Array.isArray(pins) ? pins : [];
+    if (activePins.length === 0) {
+      if (docPinLayer) docPinLayer.replaceChildren();
+      if (fixedPinLayer) fixedPinLayer.replaceChildren();
+      return;
+    }
+    ensurePinLayers();
+    docPinLayer.replaceChildren();
+    fixedPinLayer.replaceChildren();
+
+    for (let i = 0; i < activePins.length; i++) {
+      const pin = activePins[i];
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.setAttribute("data-atelier-ui", "1");
+      btn.setAttribute("data-atelier-pin-id", pin.id);
+      btn.className = "atelier-pin-btn" + (pin.active ? " is-active" : "");
+      btn.style.setProperty("--pin-color", pin.color || "#2563eb");
+      btn.title = (pin.authorLabel || "Pin") + ": " + (pin.body || "");
+
+      const dot = document.createElement("span");
+      dot.className = "atelier-pin-dot";
+      dot.textContent = String(pin.number);
+
+      const who = document.createElement("span");
+      who.className = "atelier-pin-who";
+      who.textContent = pin.shortLabel || pin.authorLabel || "";
+
+      btn.appendChild(dot);
+      btn.appendChild(who);
+
+      const selectPin = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        postToHost({ type: "select_annotation", annotationId: pin.id });
+      };
+      btn.addEventListener("pointerdown", (ev) => {
+        ev.stopPropagation();
+      });
+      btn.addEventListener("click", selectPin);
+
+      const pos = resolvePinCoords(pin);
+      btn.style.left = pos.left;
+      btn.style.top = pos.top;
+      (pos.fixed ? fixedPinLayer : docPinLayer).appendChild(btn);
+    }
+
+    // Re-check once after async React/WebGL layout settles
+    setTimeout(scheduleRepositionPins, 180);
   }
 
   function ensureOverlayBoxes() {
@@ -249,7 +440,7 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
 
   function pickAtPoint(clientX, clientY) {
     const target = document.elementFromPoint(clientX, clientY);
-    if (!target || target.getAttribute("data-atelier-ui")) return;
+    if (!target || (target.closest && target.closest("[data-atelier-ui]"))) return;
 
     const sel = window.getSelection && window.getSelection();
     const selectedText = sel ? String(sel).trim() : "";
@@ -257,6 +448,18 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
     const xPct = window.innerWidth > 0 ? Math.round((clientX / window.innerWidth) * 1000) / 10 : 50;
     const yPct = window.innerHeight > 0 ? Math.round((clientY / window.innerHeight) * 1000) / 10 : 50;
     const isCanvas = target.tagName === "CANVAS";
+
+    const sx = window.scrollX || document.documentElement.scrollLeft || 0;
+    const sy = window.scrollY || document.documentElement.scrollTop || 0;
+    const docWidth = Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0, window.innerWidth, 1);
+    const docHeight = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0, window.innerHeight, 1);
+    const rect = target.getBoundingClientRect();
+    const elXPct = !isCanvas && rect.width > 0
+      ? Math.min(100, Math.max(0, Math.round(((clientX - rect.left) / rect.width) * 1000) / 10))
+      : undefined;
+    const elYPct = !isCanvas && rect.height > 0
+      ? Math.min(100, Math.max(0, Math.round(((clientY - rect.top) / rect.height) * 1000) / 10))
+      : undefined;
 
     postToHost({
       type: "annotate_pick",
@@ -266,7 +469,13 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
         tagName: target.tagName.toLowerCase(),
         quote: textQuote || undefined,
         xPct,
-        yPct
+        yPct,
+        elXPct,
+        elYPct,
+        docX: Math.max(0, Math.round(clientX + sx)),
+        docY: Math.max(0, Math.round(clientY + sy)),
+        docWidth,
+        docHeight
       }
     });
   }
@@ -298,13 +507,17 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
       if (!annotateEnabled) return;
       ensureOverlayBoxes();
       const target = document.elementFromPoint(e.clientX, e.clientY);
-      if (!target || target.getAttribute("data-atelier-ui")) return;
+      if (!target || (target.closest && target.closest("[data-atelier-ui]"))) {
+        if (hoverBox) hoverBox.style.display = "none";
+        return;
+      }
       positionBox(hoverBox, target.getBoundingClientRect());
     }, true);
 
     // Block pointerdown/touchstart during annotateMode so 3D OrbitControls / interactive buttons pause cleanly while pinning
     document.addEventListener("pointerdown", (e) => {
       if (!annotateEnabled) return;
+      if (e.target && e.target.closest && e.target.closest("[data-atelier-ui]")) return;
       e.preventDefault();
       e.stopPropagation();
       pickAtPoint(e.clientX, e.clientY);
@@ -312,6 +525,7 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
 
     document.addEventListener("click", (e) => {
       if (!annotateEnabled) return;
+      if (e.target && e.target.closest && e.target.closest("[data-atelier-ui]")) return;
       e.preventDefault();
       e.stopPropagation();
     }, true);
@@ -341,6 +555,11 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
       document.documentElement.style.cursor = annotateEnabled ? "crosshair" : "";
       if (!annotateEnabled && hoverBox) hoverBox.style.display = "none";
       if (canvasShield) canvasShield.style.display = annotateEnabled ? "block" : "none";
+      return;
+    }
+
+    if (msg.type === "sync_pins") {
+      renderPins(msg.pins);
       return;
     }
 

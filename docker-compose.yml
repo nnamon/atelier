@@ -1,7 +1,7 @@
 services:
   atelier:
     build: .
-    image: navuln/atelier:0.0.7
+    image: navuln/atelier:0.0.8
     container_name: navuln-atelier
     restart: unless-stopped
     ports:

@@ -31,6 +31,7 @@ export const DeckView: React.FC<DeckViewProps> = ({
 }) => {
   const outerRef = useRef<HTMLDivElement>(null);
   const slideStageRef = useRef<HTMLDivElement>(null);
+  const slideContentRef = useRef<HTMLDivElement>(null);
   const touchStartX = useRef<number | null>(null);
   const [gridOpen, setGridOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -122,8 +123,8 @@ export const DeckView: React.FC<DeckViewProps> = ({
   };
 
   const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!annotateMode || !onPickAnchor || !slideStageRef.current) return;
-    const rect = slideStageRef.current.getBoundingClientRect();
+    if (!annotateMode || !onPickAnchor || !slideContentRef.current) return;
+    const rect = slideContentRef.current.getBoundingClientRect();
     const xPct = Math.round(((e.clientX - rect.left) / Math.max(1, rect.width)) * 1000) / 10;
     const yPct = Math.round(((e.clientY - rect.top) / Math.max(1, rect.height)) * 1000) / 10;
     const target = e.target as HTMLElement;
@@ -133,7 +134,7 @@ export const DeckView: React.FC<DeckViewProps> = ({
       slideIndex: safeIdx,
       quote: quote || `Slide ${safeIdx + 1}`,
       xPct: Math.min(98, Math.max(2, xPct)),
-      yPct: Math.min(96, Math.max(4, yPct)),
+      yPct: Math.min(98, Math.max(2, yPct)),
     });
   };
 
@@ -201,8 +202,8 @@ export const DeckView: React.FC<DeckViewProps> = ({
             annotateMode ? "cursor-crosshair" : ""
           }`}
         >
-          {/* my-auto prevents flexbox top clipping on tall slides */}
-          <div className="w-full max-w-3xl mx-auto my-auto">
+          {/* my-auto prevents flexbox top clipping on tall slides; pins anchor inside slide content so they scroll with tall slides */}
+          <div ref={slideContentRef} className="relative w-full max-w-3xl mx-auto my-auto">
             <div className="mono text-[10.5px] uppercase tracking-widest text-[var(--fg-muted)] mb-4">
               SLIDE {String(safeIdx + 1).padStart(2, "0")} / {String(slides.length).padStart(2, "0")}
             </div>
@@ -210,34 +211,34 @@ export const DeckView: React.FC<DeckViewProps> = ({
               className="swiss-prose !p-0 !max-w-none [&_h1]:!text-3xl sm:[&_h1]:!text-5xl [&_h1]:!border-0 [&_h1]:!pb-0 [&_h2]:!text-2xl sm:[&_h2]:!text-3xl [&_p]:!text-base sm:[&_p]:!text-lg [&_li]:!text-base sm:[&_li]:!text-lg"
               dangerouslySetInnerHTML={{ __html: slideHtml }}
             />
-          </div>
 
-          {slidePins.map((pin, idx) => {
-            const color = colorForAuthor(pin.authorLabel, pin.authorType);
-            const active = pin.id === activeAnnotationId;
-            return (
-              <button
-                key={pin.id}
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectAnnotation?.(pin.id);
-                }}
-                title={`${pin.authorLabel}: ${pin.body}`}
-                style={{
-                  left: `${pin.anchor.xPct}%`,
-                  top: `${pin.anchor.yPct}%`,
-                  ["--pin-color" as string]: color,
-                }}
-                className={`group absolute -translate-x-1/2 -translate-y-1/2 obs-spatial-pin ${
-                  active ? "is-active" : ""
-                }`}
-              >
-                <span className="obs-spatial-pin-dot">{pinNumbers?.get(pin.id) ?? idx + 1}</span>
-                <span className="obs-spatial-pin-who">{shortActorLabel(pin.authorLabel)}</span>
-              </button>
-            );
-          })}
+            {slidePins.map((pin, idx) => {
+              const color = colorForAuthor(pin.authorLabel, pin.authorType);
+              const active = pin.id === activeAnnotationId;
+              return (
+                <button
+                  key={pin.id}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectAnnotation?.(pin.id);
+                  }}
+                  title={`${pin.authorLabel}: ${pin.body}`}
+                  style={{
+                    left: `${pin.anchor.xPct}%`,
+                    top: `${pin.anchor.yPct}%`,
+                    ["--pin-color" as string]: color,
+                  }}
+                  className={`group absolute -translate-x-1/2 -translate-y-1/2 obs-spatial-pin ${
+                    active ? "is-active" : ""
+                  }`}
+                >
+                  <span className="obs-spatial-pin-dot">{pinNumbers?.get(pin.id) ?? idx + 1}</span>
+                  <span className="obs-spatial-pin-who">{shortActorLabel(pin.authorLabel)}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
