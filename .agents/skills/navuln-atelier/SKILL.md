@@ -42,12 +42,21 @@ When sharing a link back to the user in T3 Code:
 - Use **`update_artifact`** to add/replace/delete multiple files or update metadata (`title`, `project`, `threadId`, `tags`).
 - Use **`get_diff`** (default args) to inspect direct edits the human made since your last agent revision.
 
-### 3. Close the Comment & Review Loop
-Whenever the user asks you to review feedback or says they left comments:
-1. Call **`read_feedback`** (`{ idOrSlug }`) — returns open pinned annotations (selectors, quoted text, slide index, full reply history), unified human edit diffs, and queued dispatches.
-2. Apply requested changes via **`patch_artifact`** / **`update_artifact`**.
-3. Reply directly inside each comment thread via **`reply_annotation`** (great for answering questions or explaining tradeoffs without editing content).
-4. Mark addressed threads resolved via **`resolve_annotation`** (`{ annotationId, resolved: true, note: "Fixed in v4..." }`).
+### 3. Live Event Watcher & Feedback Loop (Auto-Wake on Comments!)
+Do **not** ask the user to manually copy/paste comments back to you or poll in a loop. Atelier exposes real-time subscription endpoints so you wake up automatically the instant the user posts a comment, replies, or clicks **Inform Agent**:
+
+1. **Arm a zero-token background watcher** right after sharing an artifact for review (using your background shell/command tool, e.g. `WaitMsBeforeAsync: 500` or background bash):
+   ```bash
+   curl -fsS "http://127.0.0.1:4173/api/artifacts/<slug>/wait?agent=Agent&timeout=600"
+   ```
+   - While this request waits, the Studio UI automatically displays **`● Agent listening`** to the user.
+   - By default it wakes immediately on any human **`annotation_created`**, **`annotation_replied`**, or **`feedback_dispatched`** (**Inform Agent** click)—and ignores your own agent-authored replies so it never self-triggers.
+   - To wait only until the user finishes batching multiple comments and clicks **Inform Agent**, pass `&events=feedback_dispatched`.
+   - For continuous streaming consumers, subscribe to the Server-Sent Events stream: `GET http://127.0.0.1:4173/api/artifacts/<slug>/events`.
+2. **When the watcher exits with JSON**, it already includes `events`, `openAnnotations`, `diff`, `prompt`, and the next `cursor`. (You can also call **`read_feedback`** `{ idOrSlug }` anytime.)
+3. Apply requested changes via **`patch_artifact`** / **`update_artifact`**.
+4. Reply directly inside each comment thread via **`reply_annotation`** and resolve addressed threads via **`resolve_annotation`** (`{ annotationId, resolved: true, note: "Fixed in v4..." }`).
+5. **Re-arm with `&after=<cursor>`** (passing the `cursor` returned by the previous `/wait` call) if collaboration is ongoing—any comments posted while you were editing are returned immediately so nothing is ever missed!
 
 ### 4. Assets, Persistent KV & Runtime SDK (`window.atelier`)
 Inside `html`, `react`, `3d`, and TSX `deck` artifacts, `window.atelier` is injected automatically:

@@ -1,4 +1,4 @@
-# Navuln Atelier — API & Protocol Reference (v0.0.4)
+# Navuln Atelier — API & Protocol Reference (v0.0.5)
 
 This document defines the complete HTTP REST API, Streamable HTTP MCP interface, WebSocket multiplayer protocol, and `window.atelier` sandbox SDK.
 
@@ -52,6 +52,10 @@ This document defines the complete HTTP REST API, Streamable HTTP MCP interface,
 - `GET /api/artifacts/:idOrSlug/feedback/prompt?summary=...` → `{ prompt: string }`
 - `POST /api/artifacts/:idOrSlug/feedback` — Body: `{ summary?, threadId?, includeDiff?, annotationIds? }` → `201 { dispatch, bridge }`. Queues feedback for MCP `read_feedback` and optionally pushes to `ATELIER_T3_DISPATCH_URL`.
 - `GET /api/artifacts/:idOrSlug/feedback` → `{ dispatches: FeedbackDispatch[] }`
+
+### Event Subscriptions & Agent Watchers
+- `GET /api/artifacts/:idOrSlug/wait?after=<seq>&events=annotation_created,annotation_replied,feedback_dispatched&timeout=300&agent=Agent` — One-shot blocking watcher (zero polling, zero idle tokens). Wakes immediately with `{ timedOut, artifactId, slug, cursor, events, openAnnotations, diff, prompt }` on human comments, replies, or **Inform Agent** clicks. Ignores agent-authored events by default (`includeAgent=1` to include). Surfaces `● Agent listening` live in the UI while connected.
+- `GET /api/artifacts/:idOrSlug/events?after=<seq>&events=...&agent=Agent` — Standard Server-Sent Events (`text/event-stream`) subscription stream emitting `connected`, `annotation_created`, `annotation_replied`, `annotation_resolved`, `feedback_dispatched`, and `revision_created` with `Last-Event-ID` support and 20s keepalives.
 
 ### Binary Assets & Artifact-Scoped KV
 - `POST /api/artifacts/:idOrSlug/assets` — Accepts `multipart/form-data` (`file`) or JSON `{ filename, mimeType?, base64 }` → `201 { asset }`.

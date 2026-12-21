@@ -44,6 +44,13 @@ const server = Bun.serve<WsData>({
       if (upgraded) return undefined;
       return new Response("WebSocket upgrade failed", { status: 400 });
     }
+    // Disable Bun's 10s idle timeout for long-lived SSE & /wait agent watcher subscriptions
+    if (
+      url.pathname.startsWith("/api/artifacts/") &&
+      (url.pathname.endsWith("/wait") || url.pathname.endsWith("/events"))
+    ) {
+      bunServer.timeout(req, 0);
+    }
     return ctx.app.fetch(req);
   },
   websocket: {
@@ -75,7 +82,7 @@ const server = Bun.serve<WsData>({
 });
 
 console.log(
-  `[navuln-atelier] v0.0.4 listening on http://${server.hostname}:${server.port} (mode=${config.mode}, mcp=${config.publicUrl}/mcp)`
+  `[navuln-atelier] v0.0.5 listening on http://${server.hostname}:${server.port} (mode=${config.mode}, mcp=${config.publicUrl}/mcp)`
 );
 
 const shutdown = () => {

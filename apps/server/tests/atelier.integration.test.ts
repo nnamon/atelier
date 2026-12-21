@@ -521,4 +521,123 @@ describe("Navuln Atelier Production Integration Suite", () => {
     );
     expect(blockedLocal.result?.isError).toBe(true);
   });
+
+  it("supports agent event subscriptions (/wait long-poll + /events SSE + cursor catch-up + Inform Agent)", async () => {
+    const ctx = createTestContext();
+    const created = ctx.repo.createArtifact({
+      title: "Watcher Spec",
+      kind: "markdown",
+      content: "# Spec\n\nInitial draft.",
+      visibility: "private",
+      authorType: "agent",
+      authorLabel: "T3 Agent",
+    });
+
+    // 1. Arm /wait in background; verify agent-authored comment does NOT trigger it, human comment DOES
+    const waitPromise = ctx.app.request(
+      `/api/artifacts/${created.slug}/wait?agent=T3+Agent&timeout=5`
+    );
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ctx.events.getWatchers(created.id).count).toBe(1);
+    expect(ctx.collab.getPresence(created.id).some((p) => p.actorId.startsWith("watcher:"))).toBe(true);
+
+    // Agent-authored annotation must NOT wake the human-only watcher
+    const agentAnnRes = await ctx.app.request(`/api/artifacts/${created.id}/annotations`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        authorType: "agent",
+        authorLabel: "T3 Agent",
+        anchor: { type: "general" },
+        body: "Self note",
+      }),
+    });
+    expect(agentAnnRes.status).toBe(201);
+    expect(((await agentAnnRes.json()) as { notifiedWatchers: number }).notifiedWatchers).toBe(0);
+
+    // Human-authored annotation wakes /wait immediately
+    const humanAnnRes = await ctx.app.request(`/api/artifacts/${created.id}/annotations`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        authorType: "human",
+        authorLabel: "Anonymous Narwhal",
+        anchor: { type: "text", quote: "Initial draft." },
+        body: "Please expand this section.",
+      }),
+    });
+    expect(humanAnnRes.status).toBe(201);
+    expect(((await humanAnnRes.json()) as { notifiedWatchers: number }).notifiedWatchers).toBe(1);
+
+    const waitRes = await waitPromise;
+    expect(waitRes.status).toBe(200);
+    const waitJson = (await waitRes.json()) as {
+      timedOut: boolean;
+      cursor: number;
+      events: Array<{ type: string; authorLabel: string }>;
+      openAnnotations: Array<{ body: string }>;
+      prompt: string;
+    };
+    expect(waitJson.timedOut).toBe(false);
+    expect(waitJson.events).toHaveLength(1);
+    expect(waitJson.events[0]!.type).toBe("annotation_created");
+    expect(waitJson.events[0]!.authorLabel).toBe("Anonymous Narwhal");
+    expect(waitJson.openAnnotations.some((a) => a.body === "Please expand this section.")).toBe(true);
+    expect(waitJson.prompt).toContain("Please expand this section.");
+
+    // Watcher presence cleaned up cleanly after wake
+    expect(ctx.events.getWatchers(created.id).count).toBe(0);
+
+    // 2. Inform Agent (POST /feedback) wakes active watcher and marks dispatch delivered
+    const wait2 = ctx.app.request(
+      `/api/artifacts/${created.slug}/wait?after=${waitJson.cursor}&events=feedback_dispatched&timeout=5`
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const fbRes = await ctx.app.request(`/api/artifacts/${created.id}/feedback`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ summary: "Ready for pass 2" }),
+    });
+    expect(fbRes.status).toBe(201);
+    const fbJson = (await fbRes.json()) as {
+      dispatch: { status: string };
+      notifiedWatchers: number;
+    };
+    expect(fbJson.notifiedWatchers).toBe(1);
+    expect(fbJson.dispatch.status).toBe("delivered");
+
+    const wait2Json = (await (await wait2).json()) as {
+      timedOut: boolean;
+      cursor: number;
+      events: Array<{ type: string }>;
+    };
+    expect(wait2Json.timedOut).toBe(false);
+    expect(wait2Json.events[0]!.type).toBe("feedback_dispatched");
+
+    // 3. Re-arming with old cursor returns missed event immediately (zero missed events!)
+    const catchupRes = await ctx.app.request(
+      `/api/artifacts/${created.slug}/wait?after=${waitJson.cursor}&events=feedback_dispatched&timeout=5`
+    );
+    const catchupJson = (await catchupRes.json()) as { timedOut: boolean; events: Array<{ type: string }> };
+    expect(catchupJson.timedOut).toBe(false);
+    expect(catchupJson.events[0]!.type).toBe("feedback_dispatched");
+
+    // 4. SSE /events stream emits connected + replayed event
+    const ac = new AbortController();
+    const sseRes = await ctx.app.request(
+      `/api/artifacts/${created.slug}/events?after=${waitJson.cursor}`,
+      { signal: ac.signal }
+    );
+    expect(sseRes.status).toBe(200);
+    expect(sseRes.headers.get("content-type")).toContain("text/event-stream");
+    const reader = sseRes.body!.getReader();
+    const chunk1 = new TextDecoder().decode((await reader.read()).value);
+    const chunk2 = new TextDecoder().decode((await reader.read()).value);
+    ac.abort();
+    await reader.cancel().catch(() => {});
+    const combined = chunk1 + chunk2;
+    expect(combined).toContain("event: connected");
+    expect(combined).toContain("event: feedback_dispatched");
+  });
 });

@@ -119,6 +119,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   }, [activeAnnotationId, activeTab]);
 
   const openCount = annotations.filter((a) => a.status === "open").length;
+  const listeningAgents = presence.filter(
+    (p) => p.actorType === "agent" && p.actorId.startsWith("watcher:")
+  );
   const visibleAnnotations = annotations.filter((a) =>
     filter === "all" ? true : a.status === filter
   );
@@ -127,7 +130,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     if (!newComment.trim() || busy) return;
     setBusy(true);
     try {
-      await api.createAnnotation(artifact.id, {
+      const res = await api.createAnnotation(artifact.id, {
         anchor: pendingAnchor ?? { type: "general" },
         body: newComment.trim(),
         authorLabel: localActorLabel,
@@ -135,6 +138,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       setNewComment("");
       onClearPendingAnchor();
       if (filter === "resolved") setFilter("open");
+      if ((res.notifiedWatchers ?? 0) > 0) {
+        flash(`Notified ${res.notifiedWatchers} listening agent${res.notifiedWatchers === 1 ? "" : "s"}`);
+      }
       onRefresh();
     } catch (err) {
       flash(err instanceof Error ? err.message : "Failed to post comment", "error");
@@ -149,9 +155,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     if (!text || busy) return;
     setBusy(true);
     try {
-      await api.replyAnnotation(annotationId, text, localActorLabel);
+      const res = await api.replyAnnotation(annotationId, text, localActorLabel);
       setReplyDrafts((prev) => ({ ...prev, [annotationId]: "" }));
       setOpenReplyId(null);
+      if ((res.notifiedWatchers ?? 0) > 0) {
+        flash(`Notified ${res.notifiedWatchers} listening agent${res.notifiedWatchers === 1 ? "" : "s"}`);
+      }
       onRefresh();
     } catch (err) {
       flash(err instanceof Error ? err.message : "Failed to post reply", "error");
@@ -179,7 +188,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     }
   };
 
-  const handleSendToT3 = async () => {
+  const handleInformAgent = async () => {
     setBusy(true);
     try {
       const res = await api.dispatchFeedback(artifact.id, {
@@ -187,14 +196,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         includeDiff: true,
       });
       setDispatchSummary("");
-      flash(
-        res.bridge.delivered
-          ? "Sent directly to T3 Code thread"
-          : "Queued for agent (MCP read_feedback)"
-      );
+      const watchers = res.notifiedWatchers ?? 0;
+      if (watchers > 0) {
+        flash(`Informed ${watchers} listening agent${watchers === 1 ? "" : "s"}`);
+      } else if (res.bridge.delivered) {
+        flash("Informed agent via bridge");
+      } else {
+        flash("Saved for agent (no active watcher — Copy Prompt or ask agent to watch)");
+      }
       onRefresh();
     } catch (err) {
-      flash(err instanceof Error ? err.message : "Dispatch failed", "error");
+      flash(err instanceof Error ? err.message : "Failed to inform agent", "error");
     } finally {
       setBusy(false);
     }
@@ -563,6 +575,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
 
           <div className="p-3 border-t border-[var(--border)] bg-[var(--bg)] flex flex-col gap-2 shrink-0">
+            <div className="flex items-center justify-between text-[10px] mono text-[var(--fg-muted)]">
+              <span className="inline-flex items-center gap-1.5 truncate">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    listeningAgents.length > 0 ? "bg-[var(--live)]" : "bg-[var(--border)]"
+                  }`}
+                />
+                {listeningAgents.length > 0
+                  ? `Agent listening (${listeningAgents.map((a) => a.label).join(", ")})`
+                  : "No agent watching · comments still queue"}
+              </span>
+            </div>
             <input
               value={dispatchSummary}
               onChange={(e) => setDispatchSummary(e.target.value)}
@@ -572,11 +596,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <button
               type="button"
               disabled={busy}
-              onClick={handleSendToT3}
+              onClick={handleInformAgent}
               className="sp-btn sp-btn-solid w-full !py-2"
             >
               <Send size={12} />
-              Send to T3 Thread
+              Inform Agent
             </button>
             <button
               type="button"
