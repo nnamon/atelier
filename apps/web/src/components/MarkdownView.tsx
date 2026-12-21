@@ -289,7 +289,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
           }, 350);
         }
       }}
-      className={`relative w-full h-full overflow-y-auto bg-[var(--bg)] ${
+      className={`relative w-full h-full overflow-y-auto overflow-x-hidden bg-[var(--bg)] ${
         annotateMode ? "cursor-crosshair select-text" : ""
       }`}
     >
