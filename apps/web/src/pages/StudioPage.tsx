@@ -77,6 +77,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const viewportWidth = useViewportWidth();
   // Spec breakpoints: Phone < 520px (never in ?embed=1), Side-Browser / Compact < 1024px or ?embed=1
   const isPhone = !embedMode && viewportWidth < 520;
+  const isCompactEmbed = embedMode && viewportWidth < 560;
   const isDesktop = !embedMode && viewportWidth >= 1024;
   const canSplit = viewportWidth >= 680;
 
@@ -695,11 +696,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               }`
             : "relative shrink-0"
         } ${
-          isPhone ? "h-10 px-2" : embedMode ? "h-[38px] px-2.5" : "h-10 px-3"
-        } border-b border-[var(--border)] bg-[var(--bg)]/95 backdrop-blur-sm flex items-center justify-between gap-2`}
+          isPhone ? "h-10 px-2" : isCompactEmbed ? "h-[38px] px-1.5 gap-1" : embedMode ? "h-[38px] px-2.5 gap-2" : "h-10 px-3 gap-2"
+        } border-b border-[var(--border)] bg-[var(--bg)]/95 backdrop-blur-sm flex items-center justify-between`}
       >
         {/* Left: Back + Brand Mark + Title + Version */}
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-center gap-1 min-w-0 flex-1">
           <button
             type="button"
             onClick={onBack}
@@ -712,7 +713,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             <ArrowLeft size={14} />
           </button>
 
-          {!isPhone && (
+          {!isPhone && !isCompactEmbed && (
             <div className="w-5 h-5 rounded-[2px] bg-[var(--accent)] text-[var(--accent-fg)] grid place-items-center shrink-0">
               <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
                 <path
@@ -734,17 +735,19 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               </>
             )}
             <span className="text-[12.5px] font-medium truncate">{artifact.title}</span>
-            <button
-              type="button"
-              onClick={() => {
-                setInspectorTab("history");
-                setRailOpen(true);
-              }}
-              className="mono text-[10px] px-1.5 py-0.5 border border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)] shrink-0 cursor-pointer"
-              title="Revision history"
-            >
-              v{viewingVersion ?? artifact.latestVersion}
-            </button>
+            {!isCompactEmbed && (
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectorTab("history");
+                  setRailOpen(true);
+                }}
+                className="mono text-[10px] px-1.5 py-0.5 border border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)] shrink-0 cursor-pointer"
+                title="Revision history"
+              >
+                v{viewingVersion ?? artifact.latestVersion}
+              </button>
+            )}
             {/* Compact Live Connection Indicator (always visible on all 3 form factors) */}
             <span
               title={
@@ -785,8 +788,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 type="button"
                 data-active={viewMode === "preview"}
                 onClick={() => switchViewMode("preview")}
+                className={isCompactEmbed ? "!px-1.5 !text-[10px]" : undefined}
               >
-                {isMarkdown ? "Rendered" : "Canvas"}
+                {isCompactEmbed ? (isMarkdown ? "Read" : "View") : isMarkdown ? "Rendered" : "Canvas"}
               </button>
               {canSplit && (
                 <button
@@ -801,6 +805,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 type="button"
                 data-active={viewMode === "source"}
                 onClick={() => switchViewMode("source")}
+                className={isCompactEmbed ? "!px-1.5 !text-[10px]" : undefined}
               >
                 {isMarkdown ? "Raw" : "Code"}
               </button>
@@ -809,7 +814,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         )}
 
         {/* Right: Presence + Annotate + Comments + Theme + Share */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className={`flex items-center ${isCompactEmbed ? "gap-1" : "gap-1.5"} shrink-0`}>
           {saveToast && (
             <span className="hidden md:inline mono text-[10px] text-[var(--live)]">
               {saveToast}
@@ -899,7 +904,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                   type="button"
                   data-active={markdownEditMode}
                   onClick={() => toggleMarkdownEditMode()}
-                  className="sp-btn sp-btn-ghost !py-1.5"
+                  className={`sp-btn sp-btn-ghost ${isCompactEmbed ? "!px-1.5 !py-1.5" : "!py-1.5"}`}
                   title={
                     markdownEditMode
                       ? "Switch back to Reading View (E)"
@@ -915,10 +920,10 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 type="button"
                 data-active={annotateMode}
                 onClick={() => {
-                  if (viewMode === "source") setViewMode("preview");
+                  if (viewMode === "source") switchViewMode("preview");
                   setAnnotateMode((v) => !v);
                 }}
-                className="sp-btn sp-btn-ghost !py-1.5"
+                className={`sp-btn sp-btn-ghost ${isCompactEmbed ? "!px-1.5 !py-1.5" : "!py-1.5"}`}
                 title="Annotate any element or text (A)"
               >
                 <Pin size={12} />
@@ -929,7 +934,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 type="button"
                 data-active={railOpen}
                 onClick={() => setRailOpen((v) => !v)}
-                className="sp-btn sp-btn-ghost !py-1.5"
+                className={`sp-btn sp-btn-ghost ${isCompactEmbed ? "!px-1.5 !py-1.5" : "!py-1.5"}`}
                 title="Toggle Comments & Inspector (R)"
               >
                 <MessageSquare size={12} />
@@ -944,7 +949,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           <button
             type="button"
             onClick={onToggleTheme}
-            className={`sp-btn sp-btn-ghost ${isPhone ? "min-h-[36px] min-w-[36px] !px-2" : "!px-2 !py-1.5"}`}
+            className={`sp-btn sp-btn-ghost ${
+              isPhone ? "min-h-[36px] min-w-[36px] !px-2" : isCompactEmbed ? "!px-1.5 !py-1.5" : "!px-2 !py-1.5"
+            }`}
             title="Toggle Light / Dark"
           >
             {theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
@@ -954,9 +961,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             <button
               type="button"
               onClick={() => setShareOpen(true)}
-              className="sp-btn sp-btn-solid !py-1.5"
+              className={`sp-btn sp-btn-solid ${isCompactEmbed ? "!px-1.5 !py-1.5" : "!py-1.5"}`}
+              title="Share artifact"
+              aria-label="Share"
             >
-              Share
+              {isCompactEmbed ? <Share2 size={12} /> : "Share"}
             </button>
           )}
         </div>
@@ -1471,7 +1480,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                   value={nameDraft}
                   onChange={(e) => setNameDraft(e.target.value)}
                   placeholder="Anonymous Narwhal"
-                  className="sp-input !py-1 !px-2 !text-[11px]"
+                  className="sp-input !py-1 !px-2 text-[16px] md:text-[11px]"
                 />
                 <button type="submit" className="sp-btn sp-btn-solid !py-1 !px-2.5 !text-[10.5px]">
                   Save
@@ -1543,7 +1552,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 <input
                   value={shareSlugDraft}
                   onChange={(e) => setShareSlugDraft(e.target.value)}
-                  className="sp-input mono !text-[11.5px]"
+                  className="sp-input mono text-[16px] md:text-[11.5px]"
                 />
                 <button
                   type="submit"
@@ -1562,7 +1571,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                   Read-only public link (opaque-origin sandboxed):
                 </div>
                 <div className="flex gap-1.5">
-                  <input readOnly value={shareUrl} className="sp-input mono !text-[11px]" />
+                  <input readOnly value={shareUrl} className="sp-input mono text-[16px] md:text-[11px]" />
                   <button
                     type="button"
                     onClick={async () => {

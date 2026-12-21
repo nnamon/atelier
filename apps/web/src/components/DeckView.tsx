@@ -54,6 +54,8 @@ export const DeckView: React.FC<DeckViewProps> = ({
         startOnLoad: false,
         theme: theme === "dark" ? "dark" : "neutral",
         securityLevel: "strict",
+        htmlLabels: false,
+        flowchart: { htmlLabels: false },
       });
       nodes.forEach(async (el, idx) => {
         const code = decodeURIComponent(el.dataset.mermaid ?? "");

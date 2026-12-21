@@ -214,9 +214,12 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
               transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
               transformOrigin: "center center",
             }}
-            className="relative p-6 inline-flex items-center justify-center max-w-full"
+            className="relative p-4 sm:p-6 inline-flex items-center justify-center max-w-full max-h-full"
           >
-            <div dangerouslySetInnerHTML={{ __html: svgMarkup }} />
+            <div
+              className="max-w-full [&_svg]:max-w-full [&_svg]:h-auto [&_svg]:max-h-[calc(100vh-150px)] [&_svg]:block"
+              dangerouslySetInnerHTML={{ __html: svgMarkup }}
+            />
             {openPins.map((pin, idx) => {
               const color = colorForAuthor(pin.authorLabel, pin.authorType);
               const active = pin.id === activeAnnotationId;

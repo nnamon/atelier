@@ -259,9 +259,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   return (
     <div className="w-full h-full flex flex-col bg-[var(--bg)] text-[var(--fg)] overflow-hidden">
-      {/* Compact 5-tab bar (fits cleanly down to 360px without clipping) */}
-      <div className="h-10 px-2 border-b border-[var(--border)] flex items-center justify-between gap-1 shrink-0">
-        <div className="grid grid-cols-5 gap-0.5 flex-1 min-w-0">
+      {/* Compact 5-tab bar (content-sized so History/Export never truncate to Hist.../Exp...) */}
+      <div className="h-10 px-1.5 border-b border-[var(--border)] flex items-center justify-between gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 flex-1 min-w-0 overflow-x-auto">
           {(
             [
               ["comments", openCount ? `Notes (${openCount})` : "Notes", MessageSquare],
@@ -275,14 +275,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               key={id}
               type="button"
               onClick={() => onTabChange(id)}
-              className={`px-1 py-1.5 text-[10.5px] font-semibold inline-flex items-center justify-center gap-1 rounded-[2px] cursor-pointer whitespace-nowrap truncate ${
+              className={`px-1.5 py-1.5 text-[10.5px] font-semibold inline-flex items-center justify-center gap-1 rounded-[2px] cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === id
                   ? "bg-[var(--bg-subtle)] text-[var(--fg)]"
                   : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
               }`}
             >
               <Icon size={11} className="shrink-0" />
-              <span className="truncate">{label}</span>
+              <span>{label}</span>
             </button>
           ))}
         </div>
