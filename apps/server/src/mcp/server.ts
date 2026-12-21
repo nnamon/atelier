@@ -74,7 +74,7 @@ export function createAtelierMcpServer(
 ): McpServer {
   const server = new McpServer({
     name: "navuln-atelier",
-    version: "0.0.10",
+    version: "0.0.11",
   });
 
   const studioUrlFor = (slug: string) => `${config.publicUrl}/a/${slug}`;

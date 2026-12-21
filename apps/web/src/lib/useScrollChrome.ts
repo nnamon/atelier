@@ -9,9 +9,10 @@ interface UseScrollChromeOptions {
 
 /**
  * Safari / Reader-style scroll-direction hook:
- * - Hides anchored header/footer bars after scrolling down > 36px past top
- * - Reveals immediately on scrolling up > 14px, reaching top (<= 24px), or hovering top edge
- * - Zero layout shift when paired with absolute/fixed transform transitions
+ * - Hides overlay header/footer bars after scrolling down > 48px past top
+ * - Reveals on deliberate upward scroll (> 44px), reaching top (<= 24px), or hovering top edge
+ * - Ignores top/bottom iOS rubber-band overscroll bounce so stopping at any reading position never jitters
+ * - Paired exclusively with GPU-composited transform overlays (0px layout shift)
  */
 export function useScrollChrome({ pinned, resetKey }: UseScrollChromeOptions) {
   const [hidden, setHidden] = useState(false);
@@ -45,10 +46,10 @@ export function useScrollChrome({ pinned, resetKey }: UseScrollChromeOptions) {
   }, []);
 
   const reportScroll = useCallback(
-    (scrollTop: number) => {
+    (scrollTop: number, maxScrollTop?: number) => {
       if (pinned) {
         setHidden(false);
-        lastScrollTop.current = scrollTop;
+        lastScrollTop.current = Math.max(0, scrollTop);
         accumDelta.current = 0;
         return;
       }
@@ -62,10 +63,17 @@ export function useScrollChrome({ pinned, resetKey }: UseScrollChromeOptions) {
         return;
       }
 
+      // Ignore iOS/macOS elastic bottom overscroll bounce so stopping at bottom never flashes chrome
+      if (maxScrollTop !== undefined && maxScrollTop > 0 && scrollTop >= maxScrollTop - 10) {
+        lastScrollTop.current = Math.min(scrollTop, maxScrollTop);
+        accumDelta.current = 0;
+        return;
+      }
+
       const delta = scrollTop - lastScrollTop.current;
       lastScrollTop.current = scrollTop;
 
-      // Ignore scroll-clamp feedback during header transition cooldown & tiny rubber-band jitter
+      // Ignore momentum settling during transition cooldown
       if (now < cooldownUntil.current) return;
 
       if (scrollTop <= 24) {
@@ -74,7 +82,7 @@ export function useScrollChrome({ pinned, resetKey }: UseScrollChromeOptions) {
         return;
       }
 
-      if (Math.abs(delta) < 1) return;
+      if (Math.abs(delta) < 1.5) return;
 
       // Direction changed -> reset accumulator
       if ((delta > 0 && accumDelta.current < 0) || (delta < 0 && accumDelta.current > 0)) {
@@ -83,14 +91,14 @@ export function useScrollChrome({ pinned, resetKey }: UseScrollChromeOptions) {
         accumDelta.current += delta;
       }
 
-      if (accumDelta.current > 36 && scrollTop > 56) {
+      if (accumDelta.current > 48 && scrollTop > 72) {
         setHidden(true);
         accumDelta.current = 0;
-        cooldownUntil.current = now + 280;
-      } else if (accumDelta.current < -14) {
+        cooldownUntil.current = now + 320;
+      } else if (accumDelta.current < -44) {
         setHidden(false);
         accumDelta.current = 0;
-        cooldownUntil.current = now + 280;
+        cooldownUntil.current = now + 320;
       }
     },
     [pinned]

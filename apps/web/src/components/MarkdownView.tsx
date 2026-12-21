@@ -14,7 +14,7 @@ interface MarkdownViewProps {
   focusNonce?: number;
   onPickAnchor?: (anchor: AnnotationAnchor) => void;
   onSelectAnnotation?: (id: string) => void;
-  onScrollTop?: (scrollTop: number) => void;
+  onScrollTop?: (scrollTop: number, maxScrollTop?: number) => void;
 }
 
 export const MarkdownView: React.FC<MarkdownViewProps> = ({
@@ -32,6 +32,9 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const articleWrapRef = useRef<HTMLDivElement>(null);
+  const lastFocusNonceRef = useRef<number>(0);
+  const annotationsRef = useRef<AnnotationThread[]>(annotations);
+  annotationsRef.current = annotations;
   const [selectionBtn, setSelectionBtn] = useState<{
     top: number;
     left: number;
@@ -77,11 +80,14 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     };
   }, [html, theme]);
 
-  // Highlight & scroll to anchored passage whenever activeAnnotationId or focusNonce changes
+  // Highlight & scroll to anchored passage ONLY on explicit thread clicks (focusNonce increments)
   useEffect(() => {
     const root = articleWrapRef.current;
-    if (!root || !activeAnnotationId) return;
-    const ann = annotations.find((a) => a.id === activeAnnotationId);
+    if (!root || !activeAnnotationId || focusNonce <= 0 || focusNonce === lastFocusNonceRef.current) {
+      return;
+    }
+    lastFocusNonceRef.current = focusNonce;
+    const ann = annotationsRef.current.find((a) => a.id === activeAnnotationId);
     if (!ann?.anchor.quote) return;
     const needle = ann.anchor.quote.toLowerCase().slice(0, 60);
     const blocks = root.querySelectorAll<HTMLElement>(
@@ -99,7 +105,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
         return () => clearTimeout(t);
       }
     }
-  }, [activeAnnotationId, focusNonce, annotations]);
+  }, [activeAnnotationId, focusNonce]);
 
   // Support both desktop mouse selection AND mobile touch text selection via selectionchange
   useEffect(() => {
@@ -169,7 +175,10 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
   return (
     <div
       ref={scrollRef}
-      onScroll={(e) => onScrollTop?.(e.currentTarget.scrollTop)}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        onScrollTop?.(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight));
+      }}
       className={`relative w-full h-full overflow-y-auto bg-[var(--bg)] ${
         annotateMode ? "cursor-crosshair select-text" : ""
       }`}

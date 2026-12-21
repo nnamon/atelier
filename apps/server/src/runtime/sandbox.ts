@@ -485,9 +485,10 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
     window.addEventListener("scroll", () => {
       const now = Date.now();
       const st = window.scrollY || document.documentElement.scrollTop || 0;
-      if (st <= 24 || now - lastScrollSent > 60) {
+      const maxSt = Math.max(0, (document.documentElement.scrollHeight || 0) - window.innerHeight);
+      if (st <= 24 || st >= maxSt - 10 || now - lastScrollSent > 60) {
         lastScrollSent = now;
-        postToHost({ type: "scroll_top", scrollTop: st });
+        postToHost({ type: "scroll_top", scrollTop: st, maxScrollTop: maxSt });
       }
     }, { passive: true });
   }
@@ -560,6 +561,16 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
 
     if (msg.type === "sync_pins") {
       renderPins(msg.pins);
+      return;
+    }
+
+    if (msg.type === "set_chrome_inset") {
+      const px = typeof msg.topPx === "number" && msg.topPx > 0 ? Math.round(msg.topPx) : 0;
+      document.documentElement.style.scrollPaddingTop = px > 0 ? px + "px" : "";
+      if (document.body) {
+        document.body.style.paddingTop = px > 0 ? px + "px" : "";
+      }
+      scheduleRepositionPins();
       return;
     }
 
