@@ -32,6 +32,7 @@ Call `create_artifact` with:
 - `visibility`: `"private"` (default), `"unlisted"`, or `"public"`
 
 When sharing a link back to the user in T3 Code:
+- **ALWAYS format every URL as a clickable Markdown link** (e.g., `[Open in Atelier](http://...)` or `[Side-browser view](http://...)`), **NEVER** wrap URLs in inline code backticks (`` `http://...` ``) or bare plain text—this ensures links are one-tap clickable on phone and desktop.
 - For side-browser viewing alongside chat, share **`embedUrl`** (`/a/<slug>?embed=1`).
 - For full desktop/phone studio viewing, share **`studioUrl`** (`/a/<slug>`).
 - For external read-only sharing (when `visibility` is `unlisted`/`public`), share **`shareUrl`** (`/s/<slug>`).
