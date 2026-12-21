@@ -17,6 +17,8 @@ import { ARTIFACT_TEMPLATES } from "../lib/templates.js";
 interface LibraryPageProps {
   theme: "light" | "dark";
   embedMode?: boolean;
+  appVersion: string;
+  serverMode?: "local" | "production";
   onToggleTheme: () => void;
   onOpenArtifact: (slug: string) => void;
   showLogout?: boolean;
@@ -37,6 +39,8 @@ const KIND_FILTERS: Array<{ id: "all" | ArtifactKind; label: string }> = [
 export const LibraryPage: React.FC<LibraryPageProps> = ({
   theme,
   embedMode = false,
+  appVersion,
+  serverMode,
   onToggleTheme,
   onOpenArtifact,
   showLogout,
@@ -119,8 +123,8 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
 
   return (
     <div className="w-full h-full flex flex-col bg-[var(--bg)] text-[var(--fg)] pt-safe pb-safe">
-      <header className="h-11 px-3 sm:px-5 border-b border-[var(--border)] flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2.5">
+      <header className="h-11 px-3 sm:px-5 border-b border-[var(--border)] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
           <div className="w-5 h-5 rounded-[2px] bg-[var(--accent)] text-[var(--accent-fg)] grid place-items-center shrink-0">
             <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
               <path
@@ -132,13 +136,20 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
               />
             </svg>
           </div>
-          <span className="text-[13px] font-semibold tracking-tight">Navuln Atelier</span>
-          <span className="hidden sm:inline mono text-[10px] text-[var(--fg-muted)] border-l border-[var(--border)] pl-2.5">
+          <span className="text-[13px] font-semibold tracking-tight truncate">Navuln Atelier</span>
+          <span
+            data-testid="atelier-version"
+            className="mono text-[10px] px-1.5 py-0.5 border border-[var(--border)] text-[var(--fg-muted)] shrink-0"
+            title={`Navuln Atelier v${appVersion}`}
+          >
+            v{appVersion}
+          </span>
+          <span className="hidden sm:inline mono text-[10px] text-[var(--fg-muted)] border-l border-[var(--border)] pl-2.5 shrink-0">
             MCP /mcp
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={onToggleTheme}
@@ -158,7 +169,9 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
             className="sp-btn sp-btn-solid !py-1.5"
           >
             <Plus size={13} />
-            New Artifact
+            <span>
+              New<span className="hidden sm:inline"> Artifact</span>
+            </span>
           </button>
         </div>
       </header>
@@ -335,6 +348,11 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({
             })}
           </div>
         )}
+
+        <footer className="px-3 sm:px-5 py-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 mono text-[10px] text-[var(--fg-muted)]">
+          <span>Navuln Atelier v{appVersion}</span>
+          <span>{serverMode ? `${serverMode} · ` : ""}MCP /mcp</span>
+        </footer>
       </main>
 
       {/* New Artifact Modal */}

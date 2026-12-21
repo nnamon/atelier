@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { z, type ZodError } from "zod";
 import {
+  ATELIER_VERSION,
   ArtifactKindSchema,
   CreateAnnotationInputSchema,
   CreateArtifactInputSchema,
@@ -94,7 +95,7 @@ export function createApiRouter(
       ok: true,
       name: "navuln-atelier",
       mode: config.mode,
-      version: "0.0.14",
+      version: ATELIER_VERSION,
     })
   );
 
@@ -104,6 +105,7 @@ export function createApiRouter(
       authenticated: isRequestAuthenticated(c, config),
       publicUrl: config.publicUrl,
       t3DispatchConfigured: Boolean(config.t3DispatchUrl),
+      version: ATELIER_VERSION,
     })
   );
 
@@ -445,8 +447,14 @@ export function createApiRouter(
   authed.get("/artifacts/:id/diff", (c) => {
     const fromParam = c.req.query("from");
     const toParam = c.req.query("to");
-    const fromVersion = fromParam ? Number(fromParam) : undefined;
-    const toVersion = toParam ? Number(toParam) : undefined;
+    const fromVersion =
+      fromParam !== undefined && fromParam !== "" && Number.isFinite(Number(fromParam))
+        ? Number(fromParam)
+        : undefined;
+    const toVersion =
+      toParam !== undefined && toParam !== "" && Number.isFinite(Number(toParam))
+        ? Number(toParam)
+        : undefined;
     const idParam = c.req.param("id");
     if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
     const row = repo.findArtifactRow(idParam);

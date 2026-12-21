@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { ATELIER_VERSION } from "@atelier/shared";
 import { api, type SessionInfo } from "./lib/api.js";
 import { LibraryPage } from "./pages/LibraryPage.js";
 import { StudioPage } from "./pages/StudioPage.js";
@@ -147,8 +148,10 @@ const AppInner: React.FC = () => {
     );
   }
 
+  const appVersion = session.version || ATELIER_VERSION;
+
   if (session.mode === "production" && !session.authenticated) {
-    return <LoginPage onSuccess={refreshSession} />;
+    return <LoginPage appVersion={appVersion} onSuccess={refreshSession} />;
   }
 
   if (loc.route === "studio") {
@@ -157,6 +160,7 @@ const AppInner: React.FC = () => {
         idOrSlug={loc.idOrSlug}
         embedMode={loc.embedMode}
         theme={theme}
+        appVersion={appVersion}
         onToggleTheme={toggleTheme}
         onBack={() => navigate("/")}
       />
@@ -167,6 +171,8 @@ const AppInner: React.FC = () => {
     <LibraryPage
       theme={theme}
       embedMode={loc.embedMode}
+      appVersion={appVersion}
+      serverMode={session.mode}
       onToggleTheme={toggleTheme}
       onOpenArtifact={(slug) => navigate(`/a/${encodeURIComponent(slug)}`)}
       showLogout={session.mode === "production"}

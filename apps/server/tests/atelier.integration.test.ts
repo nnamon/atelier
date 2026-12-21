@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { unzipSync, strFromU8 } from "fflate";
 import * as Y from "yjs";
+import { ATELIER_VERSION } from "@atelier/shared";
 import { createAtelierApp, type AtelierAppContext } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { bundleReactFiles } from "../src/runtime/bundler.js";
@@ -103,8 +104,32 @@ describe("Navuln Atelier Production Integration Suite", () => {
     expect(diff?.diff.deletions).toBe(1);
     expect(diff?.diff.unified).toContain("+Line B updated by human");
 
+    // Agent pushing a newer revision (v3) must default-diff v2 -> v3 instead of empty v3 -> v3
+    ctx.repo.updateArtifact(created.id, {
+      content: "# RFC\n\nLine A\nLine B finalized by agent\nLine C\n",
+      authorType: "agent",
+      authorLabel: "T3 Agent",
+      message: "Agent polish",
+      replaceAll: false,
+    });
+    const agentDiff = ctx.repo.getDiff(created.id);
+    expect(agentDiff?.fromVersion).toBe(2);
+    expect(agentDiff?.toVersion).toBe(3);
+
+    // Explicit revision-to-revision & initial creation (from=0) diffs work cleanly
+    const stepDiff = ctx.repo.getDiff(created.id, 2, 3);
+    expect(stepDiff?.fromVersion).toBe(2);
+    expect(stepDiff?.toVersion).toBe(3);
+    expect(stepDiff?.diff.unified).toContain("+Line B finalized by agent");
+
+    const v1Diff = ctx.repo.getDiff(created.id, 0, 1);
+    expect(v1Diff?.fromVersion).toBe(0);
+    expect(v1Diff?.toVersion).toBe(1);
+    expect(v1Diff?.diff.additions).toBe(4);
+    expect(v1Diff?.diff.deletions).toBe(0);
+
     const restored = ctx.repo.restoreRevision(created.id, 1);
-    expect(restored?.latestVersion).toBe(3);
+    expect(restored?.latestVersion).toBe(4);
     expect(restored?.files["index.md"]).toBe("# RFC\n\nLine A\nLine B\n");
   });
 
@@ -135,6 +160,11 @@ describe("Navuln Atelier Production Integration Suite", () => {
 
     const missingAsset = await ctx.app.request("/assets/does-not-exist.js");
     expect(missingAsset.status).toBe(404);
+
+    const health = (await (await ctx.app.request("/api/health")).json()) as { version: string };
+    expect(health.version).toBe(ATELIER_VERSION);
+    const session = (await (await ctx.app.request("/api/auth/session")).json()) as { version: string };
+    expect(session.version).toBe(ATELIER_VERSION);
   });
 
   it("bundles multi-file React + 3D, escapes script/style breakouts, inlines multi-file HTML, and packs binary assets in ZIP", async () => {

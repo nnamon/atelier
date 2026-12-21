@@ -2,8 +2,11 @@ import { describe, expect, it } from "bun:test";
 import {
   SlugSchema,
   computeTreeDiff,
+  diffInlineTokens,
+  diffLines,
   formatFeedbackPrompt,
   normalizeFilePath,
+  pairDiffLines,
 } from "../src/index.js";
 
 describe("@atelier/shared", () => {
@@ -75,5 +78,36 @@ describe("@atelier/shared", () => {
     expect(md).toContain("> Old line");
     expect(md).toContain("Will update now");
     expect(md).toContain("+New line");
+  });
+
+  it("computes word-level inline diffs and pairs modified lines for Quip-style redlines", () => {
+    const segs = diffInlineTokens(
+      "Scored 700,125 EXP on seed 2.",
+      "Scored 700,250 EXP on seed 2 (verified)."
+    );
+    expect(segs.some((s) => s.type === "del" && s.text.includes("125"))).toBe(true);
+    expect(segs.some((s) => s.type === "add" && s.text.includes("250"))).toBe(true);
+    expect(segs.some((s) => s.type === "add" && s.text.includes("verified"))).toBe(true);
+    expect(segs.some((s) => s.type === "equal" && s.text.includes("Scored 700,"))).toBe(true);
+
+    const paired = pairDiffLines(
+      diffLines(
+        "# Heading\nThe quick brown fox jumps.\nRemoved paragraph entirely.\n",
+        "# Heading\nThe quick red fox leaps.\nBrand new summary section.\n"
+      )
+    );
+    expect(paired[0]?.kind).toBe("context");
+    expect(paired[1]?.kind).toBe("modified");
+    if (paired[1]?.kind === "modified") {
+      expect(paired[1].segments.some((s) => s.type === "del" && s.text === "brown")).toBe(true);
+      expect(paired[1].segments.some((s) => s.type === "add" && s.text === "red")).toBe(true);
+    }
+    // Unrelated lines stay clean standalone del + add rather than noisy inline pairing
+    expect(paired.some((r) => r.kind === "del" && r.content.includes("Removed paragraph"))).toBe(
+      true
+    );
+    expect(paired.some((r) => r.kind === "add" && r.content.includes("Brand new summary"))).toBe(
+      true
+    );
   });
 });
