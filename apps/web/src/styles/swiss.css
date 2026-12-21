@@ -219,28 +219,54 @@ html, body, #root {
   font-size: 12px;
   line-height: 1.6;
 }
-.swiss-prose table {
-  display: block;
-  width: 100%;
-  overflow-x: auto;
+.swiss-prose .overflow-x-auto {
+  border: 1px solid var(--border);
+  border-radius: 2px;
   -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
+}
+.swiss-prose table {
+  width: max-content;
+  min-width: 100%;
   border-collapse: collapse;
-  margin: 18px 0;
-  font-size: 13px;
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
 }
 .swiss-prose th, .swiss-prose td {
   text-align: left;
-  padding: 8px 10px;
+  vertical-align: top;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border);
-  min-width: 110px;
+  border-right: 1px solid var(--border-subtle);
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+.swiss-prose tr:last-child td {
+  border-bottom: 0;
+}
+.swiss-prose th:last-child, .swiss-prose td:last-child {
+  border-right: 0;
+}
+.swiss-prose td {
+  min-width: 190px;
+  max-width: 340px;
+}
+.swiss-prose td:first-child {
+  min-width: 145px;
+  max-width: 210px;
+  font-weight: 550;
 }
 .swiss-prose th {
   font-family: var(--font-mono);
   font-size: 10.5px;
+  font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--fg-muted);
   background: var(--bg-subtle);
+  white-space: nowrap;
 }
 .swiss-prose hr {
   border: 0;
@@ -385,38 +411,100 @@ html, body, #root {
   color: var(--fg-muted);
   font-size: 11px;
 }
+.obsidian-editor .obs-widget-table-host {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: 14px 0;
+}
 .obsidian-editor .obs-widget-table {
-  margin: 10px 0;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  overflow: hidden;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
+  hyphens: none;
   cursor: pointer;
 }
-.obsidian-editor .obs-widget-table table {
+.obsidian-editor .obs-widget-table > div {
+  margin: 0 !important;
   width: 100%;
-  min-width: 460px;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
+  overscroll-behavior-x: contain;
+}
+.obsidian-editor .obs-widget-table table {
+  width: max-content;
+  min-width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  table-layout: auto;
 }
 .obsidian-editor .obs-widget-table th,
 .obsidian-editor .obs-widget-table td {
   text-align: left;
-  padding: 8px 10px;
+  vertical-align: top;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border-subtle);
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+.obsidian-editor .obs-widget-table tr:last-child td {
+  border-bottom: 0;
+}
+.obsidian-editor .obs-widget-table th:last-child,
+.obsidian-editor .obs-widget-table td:last-child {
+  border-right: 0;
+}
+.obsidian-editor .obs-widget-table td {
+  min-width: 200px;
+  max-width: 340px;
+}
+.obsidian-editor .obs-widget-table td:first-child {
+  min-width: 145px;
+  max-width: 210px;
+  font-weight: 550;
+}
+.obsidian-editor .obs-widget-table td code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--bg-subtle);
+  padding: 1px 4px;
+  border-radius: 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .obsidian-editor .obs-widget-table th {
   font-family: var(--font-mono);
   font-size: 10.5px;
+  font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--fg-muted);
   background: var(--bg-subtle);
+  white-space: nowrap;
 }
 .obsidian-editor .obs-widget-math {
+  max-width: 100%;
   margin: 12px 0;
   padding: 10px 14px;
   border-left: 2px solid var(--fg);
   background: var(--bg-subtle);
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
   cursor: pointer;
 }
 .obsidian-editor .obs-inline-math {

@@ -24,12 +24,12 @@ COPY apps/server/package.json apps/server/package.json
 COPY apps/web/package.json apps/web/package.json
 RUN bun install --frozen-lockfile --production
 
-COPY tsconfig.base.json ./
-COPY packages/shared packages/shared
-COPY apps/server apps/server
-COPY --from=builder /app/apps/web/dist /app/apps/web/dist
+COPY --chown=bun:bun tsconfig.base.json ./
+COPY --chown=bun:bun packages/shared packages/shared
+COPY --chown=bun:bun apps/server apps/server
+COPY --chown=bun:bun --from=builder /app/apps/web/dist /app/apps/web/dist
 
-RUN mkdir -p /data && chown -R bun:bun /app /data
+RUN mkdir -p /data && chown bun:bun /data
 
 USER bun
 

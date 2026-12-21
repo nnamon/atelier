@@ -108,7 +108,10 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
             WebkitOverflowScrolling: "touch",
           },
           ".cm-content": {
-            maxWidth: "780px",
+            width: "100%",
+            maxWidth: "min(780px, 100%)",
+            minWidth: "0",
+            boxSizing: "border-box",
             margin: "0 auto",
             padding: floatingHeader ? "56px 24px 120px" : "24px 24px 120px",
             caretColor: "var(--fg)",
