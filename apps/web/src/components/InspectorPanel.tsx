@@ -50,6 +50,7 @@ interface InspectorPanelProps {
   onSelectVersion: (version: number | undefined) => void;
   viewingVersion?: number;
   onCapturePng?: () => Promise<void>;
+  onPinnedCommentPosted?: (notifiedWatchers: number) => void;
   onClose?: () => void;
 }
 
@@ -82,6 +83,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onSelectVersion,
   viewingVersion,
   onCapturePng,
+  onPinnedCommentPosted,
   onClose,
 }) => {
   const [filter, setFilter] = useState<"open" | "resolved" | "all">("open");
@@ -128,6 +130,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   const submitComment = async () => {
     if (!newComment.trim() || busy) return;
+    const wasPinned = pendingAnchor !== null;
     setBusy(true);
     try {
       const res = await api.createAnnotation(artifact.id, {
@@ -138,6 +141,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       setNewComment("");
       onClearPendingAnchor();
       if (filter === "resolved") setFilter("open");
+      if (wasPinned && onPinnedCommentPosted) {
+        onRefresh();
+        onPinnedCommentPosted(res.notifiedWatchers ?? 0);
+        return;
+      }
       if ((res.notifiedWatchers ?? 0) > 0) {
         flash(`Notified ${res.notifiedWatchers} listening agent${res.notifiedWatchers === 1 ? "" : "s"}`);
       }
