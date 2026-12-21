@@ -560,6 +560,16 @@ export class CollabHub {
     }
   }
 
+  removeAgentPresence(artifactId: string, actorId: string): void {
+    const map = this.agentPresence.get(artifactId);
+    if (!map || !map.delete(actorId)) return;
+    if (map.size === 0) this.agentPresence.delete(artifactId);
+    const room = this.rooms.get(artifactId);
+    if (room) {
+      this.broadcastPresence(room);
+    }
+  }
+
   getPresence(artifactId: string): PresenceActor[] {
     const room = this.rooms.get(artifactId);
     const agents = this.agentPresence.get(artifactId);

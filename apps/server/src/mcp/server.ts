@@ -74,7 +74,7 @@ export function createAtelierMcpServer(
 ): McpServer {
   const server = new McpServer({
     name: "navuln-atelier",
-    version: "0.0.4",
+    version: "0.0.5",
   });
 
   const studioUrlFor = (slug: string) => `${config.publicUrl}/a/${slug}`;
@@ -134,6 +134,8 @@ export function createAtelierMcpServer(
           studioUrl: studioUrlFor(artifact.slug),
           embedUrl: `${studioUrlFor(artifact.slug)}?embed=1`,
           shareUrl: artifact.visibility === "private" ? null : shareUrlFor(artifact.slug),
+          watchUrl: `${config.publicUrl}/api/artifacts/${encodeURIComponent(artifact.slug)}/wait`,
+          eventsUrl: `${config.publicUrl}/api/artifacts/${encodeURIComponent(artifact.slug)}/events`,
         });
       } catch (err) {
         return errText(err instanceof Error ? err.message : String(err));

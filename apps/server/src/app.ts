@@ -6,6 +6,7 @@ import type { AtelierConfig } from "./config.js";
 import { openDatabase } from "./db/database.js";
 import { AtelierRepository } from "./db/repository.js";
 import { CollabHub } from "./collab/rooms.js";
+import { ArtifactEventBus } from "./collab/events.js";
 import { isOriginAllowed } from "./auth/auth.js";
 import { createApiRouter } from "./routes/api.js";
 
@@ -34,6 +35,7 @@ export interface AtelierAppContext {
   app: Hono;
   repo: AtelierRepository;
   collab: CollabHub;
+  events: ArtifactEventBus;
   config: AtelierConfig;
   close(): void;
 }
@@ -42,6 +44,7 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
   const db = openDatabase(config.dbPath);
   const repo = new AtelierRepository(db, config.blobsDir, config.maxAssetBytes);
   const collab = new CollabHub(repo);
+  const events = new ArtifactEventBus();
 
   const app = new Hono();
 
@@ -67,7 +70,7 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
   );
 
   // Mount REST, Public Share, Binary Blob Asset, and MCP routes
-  app.route("/", createApiRouter(repo, collab, config));
+  app.route("/", createApiRouter(repo, collab, config, events));
 
   // Serve built React SPA and Vite `/assets/*` bundles cleanly
   const distRoot = resolve(config.webDistDir);
@@ -129,6 +132,7 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
     app,
     repo,
     collab,
+    events,
     config,
     close() {
       collab.dispose();

@@ -178,7 +178,7 @@ export const api = {
       authorLabel?: string;
     }
   ) =>
-    reqJson<{ annotation: AnnotationThread }>(
+    reqJson<{ annotation: AnnotationThread; notifiedWatchers?: number }>(
       `/api/artifacts/${encodeURIComponent(idOrSlug)}/annotations`,
       {
         method: "POST",
@@ -192,7 +192,7 @@ export const api = {
     ),
 
   replyAnnotation: (annotationId: string, body: string, authorLabel = "You") =>
-    reqJson<{ annotation: AnnotationThread }>(
+    reqJson<{ annotation: AnnotationThread; notifiedWatchers?: number }>(
       `/api/annotations/${encodeURIComponent(annotationId)}/replies`,
       {
         method: "POST",
@@ -230,10 +230,14 @@ export const api = {
     idOrSlug: string,
     body: { summary?: string; threadId?: string; includeDiff?: boolean }
   ) =>
-    reqJson<{ dispatch: FeedbackDispatch; bridge: { delivered: boolean; reason?: string } }>(
-      `/api/artifacts/${encodeURIComponent(idOrSlug)}/feedback`,
-      { method: "POST", body: JSON.stringify(body) }
-    ),
+    reqJson<{
+      dispatch: FeedbackDispatch;
+      bridge: { delivered: boolean; reason?: string };
+      notifiedWatchers?: number;
+    }>(`/api/artifacts/${encodeURIComponent(idOrSlug)}/feedback`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 
   uploadAsset: (idOrSlug: string, file: File) => {
     const form = new FormData();

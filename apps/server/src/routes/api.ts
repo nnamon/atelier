@@ -31,6 +31,11 @@ import {
   type AtelierRepository,
 } from "../db/repository.js";
 import type { CollabHub } from "../collab/rooms.js";
+import {
+  ArtifactEventBus,
+  parseEventFilter,
+  type ArtifactEventRecord,
+} from "../collab/events.js";
 import { exportArtifactZip, renderSandboxHtml } from "../runtime/sandbox.js";
 import { handleMcpHttpRequest } from "../mcp/server.js";
 import { dispatchToT3Bridge } from "../t3/dispatch.js";
@@ -77,7 +82,8 @@ const SandboxPostSchema = z.object({
 export function createApiRouter(
   repo: AtelierRepository,
   collab: CollabHub,
-  config: AtelierConfig
+  config: AtelierConfig,
+  events: ArtifactEventBus = new ArtifactEventBus()
 ): Hono {
   const api = new Hono();
 
@@ -88,7 +94,7 @@ export function createApiRouter(
       ok: true,
       name: "navuln-atelier",
       mode: config.mode,
-      version: "0.0.4",
+      version: "0.0.5",
     })
   );
 
@@ -312,6 +318,7 @@ export function createApiRouter(
       diff,
       kv,
       presence,
+      watchers: events.getWatchers(artifact.id),
     });
   });
 
@@ -333,6 +340,12 @@ export function createApiRouter(
       if (createdRevision) {
         collab.syncExternalFilesToRoom(updated.id, updated.files, `rest:${parsed.data.authorLabel}`);
         collab.broadcastEvent(updated.id, "revision_created", updated.latestVersion, parsed.data.authorLabel);
+        events.publish(updated.id, {
+          type: "revision_created",
+          authorType: parsed.data.authorType,
+          authorLabel: parsed.data.authorLabel,
+          payload: { version: updated.latestVersion, message: parsed.data.message },
+        });
       } else {
         collab.broadcastEvent(updated.id, "meta_updated", updated.latestVersion, parsed.data.authorLabel);
       }
@@ -390,6 +403,7 @@ export function createApiRouter(
     const deleted = repo.deleteArtifact(c.req.param("id"));
     if (!deleted) return c.json({ error: "Artifact not found" }, 404);
     collab.evictRoom(deleted.id);
+    events.clearArtifact(deleted.id);
     return c.json({ ok: true });
   });
 
@@ -417,6 +431,14 @@ export function createApiRouter(
     if (!row) return c.json({ error: "Artifact not found" }, 404);
     const saved = collab.flushHumanCheckpoint(row.id, message);
     const artifact = repo.getArtifact(row.id);
+    if (saved && artifact) {
+      events.publish(row.id, {
+        type: "revision_created",
+        authorType: "human",
+        authorLabel: "Human",
+        payload: { version: artifact.latestVersion, message },
+      });
+    }
     return c.json({ saved, artifact });
   });
 
@@ -547,7 +569,17 @@ export function createApiRouter(
     const thread = repo.createAnnotation(c.req.param("id"), parsed.data);
     if (!thread) return c.json({ error: "Artifact not found" }, 404);
     collab.broadcastEvent(thread.artifactId, "annotation_updated", undefined, parsed.data.authorLabel);
-    return c.json({ annotation: thread }, 201);
+    const { notifiedWatchers } = events.publish(thread.artifactId, {
+      type: "annotation_created",
+      authorType: parsed.data.authorType,
+      authorLabel: parsed.data.authorLabel,
+      payload: {
+        annotationId: thread.id,
+        body: thread.body,
+        anchor: thread.anchor,
+      },
+    });
+    return c.json({ annotation: thread, notifiedWatchers }, 201);
   });
 
   authed.post("/annotations/:annotationId/replies", async (c) => {
@@ -558,7 +590,16 @@ export function createApiRouter(
     const thread = repo.replyAnnotation(c.req.param("annotationId"), parsed.data);
     if (!thread) return c.json({ error: "Annotation not found" }, 404);
     collab.broadcastEvent(thread.artifactId, "annotation_updated", undefined, parsed.data.authorLabel);
-    return c.json({ annotation: thread });
+    const { notifiedWatchers } = events.publish(thread.artifactId, {
+      type: "annotation_replied",
+      authorType: parsed.data.authorType,
+      authorLabel: parsed.data.authorLabel,
+      payload: {
+        annotationId: thread.id,
+        body: parsed.data.body,
+      },
+    });
+    return c.json({ annotation: thread, notifiedWatchers });
   });
 
   authed.post("/annotations/:annotationId/resolve", async (c) => {
@@ -569,6 +610,16 @@ export function createApiRouter(
     const thread = repo.resolveAnnotation(c.req.param("annotationId"), parsed.data);
     if (!thread) return c.json({ error: "Annotation not found" }, 404);
     collab.broadcastEvent(thread.artifactId, "annotation_updated", undefined, parsed.data.authorLabel);
+    events.publish(thread.artifactId, {
+      type: "annotation_resolved",
+      authorType: parsed.data.authorType,
+      authorLabel: parsed.data.authorLabel,
+      payload: {
+        annotationId: thread.id,
+        resolved: parsed.data.resolved,
+        note: parsed.data.note,
+      },
+    });
     return c.json({ annotation: thread });
   });
 
@@ -622,16 +673,264 @@ export function createApiRouter(
     if (!dispatch) return c.json({ error: "Artifact not found" }, 404);
 
     const bridge = await dispatchToT3Bridge(dispatch, config);
-    if (bridge.delivered) {
+    const { notifiedWatchers } = events.publish(row.id, {
+      type: "feedback_dispatched",
+      authorType: "human",
+      authorLabel: "Human",
+      payload: {
+        dispatchId: dispatch.id,
+        summary: dispatch.summary,
+        annotationCount: dispatch.annotationIds.length,
+      },
+    });
+    if (bridge.delivered || notifiedWatchers > 0) {
       repo.markDispatchStatus(dispatch.id, "delivered");
       dispatch.status = "delivered";
     }
     collab.broadcastEvent(row.id, "feedback_dispatched");
-    return c.json({ dispatch, bridge }, 201);
+    return c.json({ dispatch, bridge, notifiedWatchers }, 201);
   });
 
   authed.get("/artifacts/:id/feedback", (c) => {
     return c.json({ dispatches: repo.listFeedbackDispatches(c.req.param("id")) });
+  });
+
+  // -------------------- Agent Event Subscriptions (SSE + Blocking /wait) --------------------
+
+  const buildWatchSnapshot = (
+    artifactId: string,
+    slug: string,
+    title: string,
+    req: Request,
+    matchedEvents: ArtifactEventRecord[],
+    timedOut: boolean
+  ) => {
+    const liveFiles = collab.getLiveFiles(artifactId) ?? undefined;
+    const openAnnotations = repo.listAnnotations(artifactId, "open");
+    const diff = repo.getDiff(artifactId, undefined, undefined, liveFiles);
+    const artifact = repo.getArtifact(artifactId);
+    const prompt = formatFeedbackPrompt({
+      artifactId,
+      slug,
+      title,
+      version: artifact?.latestVersion ?? 1,
+      studioUrl: `${effectivePublicOrigin(req, config)}/a/${slug}`,
+      summary:
+        matchedEvents.find((e) => e.type === "feedback_dispatched")?.payload?.summary as
+          | string
+          | undefined,
+      annotations: openAnnotations,
+      diff: diff?.diff ?? null,
+    });
+    return {
+      timedOut,
+      artifactId,
+      slug,
+      cursor: events.getCursor(artifactId),
+      events: matchedEvents,
+      openAnnotations,
+      diff: diff
+        ? {
+            fromVersion: diff.fromVersion,
+            toVersion: diff.toVersion,
+            additions: diff.diff.additions,
+            deletions: diff.diff.deletions,
+            unified: diff.diff.unified,
+          }
+        : null,
+      prompt,
+    };
+  };
+
+  /**
+   * One-shot blocking watch endpoint for coding agents (zero polling, zero idle tokens).
+   * Wakes immediately on human comments, replies, or "Inform Agent" dispatches.
+   */
+  authed.get("/artifacts/:id/wait", async (c) => {
+    const idParam = c.req.param("id");
+    if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
+    const row = repo.findArtifactRow(idParam);
+    if (!row) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
+
+    const types = parseEventFilter(c.req.query("events"));
+    const includeAgent = c.req.query("includeAgent") === "1" || c.req.query("includeAgent") === "true";
+    const afterParam = c.req.query("after") ?? c.req.header("last-event-id");
+    const afterSeq =
+      afterParam !== undefined && /^\d+$/.test(afterParam)
+        ? Number(afterParam)
+        : events.getCursor(row.id);
+    const timeoutSec = Math.min(
+      600,
+      Math.max(1, Number(c.req.query("timeout") ?? 300) || 300)
+    );
+    const agentLabel = (c.req.query("agent") ?? "Agent").trim().slice(0, 60) || "Agent";
+
+    // Immediate catch-up if matching events occurred since `after`
+    const missed = events.getSince(row.id, afterSeq, types, includeAgent);
+    if (missed.length > 0) {
+      return c.json(buildWatchSnapshot(row.id, row.slug, row.title, c.req.raw, missed, false));
+    }
+
+    const result = await new Promise<{ events: ArtifactEventRecord[]; timedOut: boolean }>(
+      (resolve) => {
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        let heartbeat: ReturnType<typeof setInterval> | null = null;
+
+        const { watcherId, unsubscribe } = events.subscribe(row.id, {
+          agentLabel,
+          types,
+          includeAgent,
+          onEvent: (ev) => {
+            finish([ev], false);
+          },
+        });
+        const actorId = `watcher:${watcherId}`;
+
+        const touchPresence = () =>
+          collab.touchAgentPresence(row.id, {
+            actorId,
+            label: agentLabel,
+            status: "Listening for feedback",
+            activeView: "review",
+          });
+        touchPresence();
+        heartbeat = setInterval(touchPresence, 20_000);
+        if (typeof heartbeat.unref === "function") heartbeat.unref();
+
+        const cleanup = () => {
+          if (timer) clearTimeout(timer);
+          if (heartbeat) clearInterval(heartbeat);
+          unsubscribe();
+          collab.removeAgentPresence(row.id, actorId);
+          c.req.raw.signal.removeEventListener("abort", onAbort);
+        };
+
+        const finish = (matched: ArtifactEventRecord[], timedOut: boolean) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve({ events: matched, timedOut });
+        };
+
+        const onAbort = () => finish([], true);
+        c.req.raw.signal.addEventListener("abort", onAbort, { once: true });
+        if (c.req.raw.signal.aborted) {
+          finish([], true);
+          return;
+        }
+
+        timer = setTimeout(() => finish([], true), timeoutSec * 1000);
+        if (typeof timer.unref === "function") timer.unref();
+      }
+    );
+
+    return c.json(
+      buildWatchSnapshot(row.id, row.slug, row.title, c.req.raw, result.events, result.timedOut)
+    );
+  });
+
+  /**
+   * Standard Server-Sent Events (SSE) subscription stream for continuous watchers.
+   */
+  authed.get("/artifacts/:id/events", (c) => {
+    const idParam = c.req.param("id");
+    if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
+    const row = repo.findArtifactRow(idParam);
+    if (!row) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
+
+    const types = parseEventFilter(c.req.query("events"));
+    const includeAgent = c.req.query("includeAgent") === "1" || c.req.query("includeAgent") === "true";
+    const afterParam = c.req.query("after") ?? c.req.header("last-event-id");
+    const afterSeq =
+      afterParam !== undefined && /^\d+$/.test(afterParam)
+        ? Number(afterParam)
+        : events.getCursor(row.id);
+    const agentLabel = (c.req.query("agent") ?? "Agent").trim().slice(0, 60) || "Agent";
+
+    const encoder = new TextEncoder();
+    let cleanupFn: (() => void) | null = null;
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        let closed = false;
+        const push = (chunk: string) => {
+          if (closed) return;
+          try {
+            controller.enqueue(encoder.encode(chunk));
+          } catch {
+            close();
+          }
+        };
+
+        const { watcherId, unsubscribe } = events.subscribe(row.id, {
+          agentLabel,
+          types,
+          includeAgent,
+          onEvent: (ev) => {
+            push(`id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
+          },
+        });
+        const actorId = `watcher:${watcherId}`;
+
+        const touchPresence = () =>
+          collab.touchAgentPresence(row.id, {
+            actorId,
+            label: agentLabel,
+            status: "Subscribed to events",
+            activeView: "review",
+          });
+        touchPresence();
+
+        const keepalive = setInterval(() => {
+          touchPresence();
+          push(`: keepalive ${Date.now()}\n\n`);
+        }, 20_000);
+        if (typeof keepalive.unref === "function") keepalive.unref();
+
+        const close = () => {
+          if (closed) return;
+          closed = true;
+          clearInterval(keepalive);
+          unsubscribe();
+          collab.removeAgentPresence(row.id, actorId);
+          c.req.raw.signal.removeEventListener("abort", close);
+          try {
+            controller.close();
+          } catch {
+            // already closed
+          }
+        };
+        cleanupFn = close;
+
+        c.req.raw.signal.addEventListener("abort", close, { once: true });
+
+        push(
+          `event: connected\ndata: ${JSON.stringify({
+            artifactId: row.id,
+            slug: row.slug,
+            cursor: events.getCursor(row.id),
+            watchers: events.getWatchers(row.id),
+          })}\n\n`
+        );
+
+        const missed = events.getSince(row.id, afterSeq, types, includeAgent);
+        for (const ev of missed) {
+          push(`id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
+        }
+      },
+      cancel() {
+        cleanupFn?.();
+      },
+    });
+
+    return new Response(stream, {
+      headers: {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+        connection: "keep-alive",
+      },
+    });
   });
 
   // -------------------- Assets --------------------
