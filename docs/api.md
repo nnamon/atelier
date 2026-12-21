@@ -27,7 +27,7 @@ This document defines the complete HTTP REST API, Streamable HTTP MCP interface,
 ### Artifacts & Revisions (Owner Auth)
 - `GET /api/artifacts` — Query: `q`, `kind`, `project`, `threadId`, `visibility` → `{ artifacts: ArtifactSummary[] }`
 - `POST /api/artifacts` — Body: `CreateArtifactInput` (`title`, `kind`, `content` or `files`, optional `slug`, `project`, `threadId`, `tags`, `visibility`) → `201 { artifact }` (returns `409 CONFLICT` on duplicate slug)
-- `GET /api/artifacts/:idOrSlug` — Query: `?v=<version>` → `{ artifact, annotations, diff, kv, presence }`. Note `artifact.latestVersion` always reports the head version while `artifact.viewingVersion` reports the inspected revision.
+- `GET /api/artifacts/:idOrSlug` — Query: `?v=<version>` → `{ artifact, annotations, diff, kv, presence, watchers }`. Note `artifact.latestVersion` always reports the head version while `artifact.viewingVersion` reports the inspected revision.
 - `PATCH /api/artifacts/:idOrSlug` (or `PUT`) — Partial metadata or file updates (`content`, `files`, `deleteFiles`, `replaceAll`, `title`, `project`, `threadId`, `tags`, `message`). Flushes live human Yjs edits first and syncs deltas live.
 - `POST /api/artifacts/:idOrSlug/patch` — Targeted search/replace edits `{ filePath?, edits: [{ oldStr, newStr, replaceAll? }], message? }`. Returns `409` with latest file content on conflict.
 - `DELETE /api/artifacts/:idOrSlug` → `{ ok: true }` (evicts live Yjs room).
@@ -43,14 +43,14 @@ This document defines the complete HTTP REST API, Streamable HTTP MCP interface,
 
 ### Threaded Comments & Pinned Annotations
 - `GET /api/artifacts/:idOrSlug/annotations?status=open|resolved` → `{ annotations: AnnotationThread[] }`
-- `POST /api/artifacts/:idOrSlug/annotations` — Body: `{ anchor, body, authorType?, authorLabel? }` → `201 { annotation }`
-- `POST /api/annotations/:annotationId/replies` — Body: `{ body, authorType?, authorLabel? }` → `{ annotation }`
+- `POST /api/artifacts/:idOrSlug/annotations` — Body: `{ anchor, body, authorType?, authorLabel? }` → `201 { annotation, notifiedWatchers }`
+- `POST /api/annotations/:annotationId/replies` — Body: `{ body, authorType?, authorLabel? }` → `{ annotation, notifiedWatchers }`
 - `POST /api/annotations/:annotationId/resolve` — Body: `{ resolved: boolean, note?, authorType?, authorLabel? }` → `{ annotation }`
 - `DELETE /api/annotations/:annotationId` → `{ ok: true }`
 
 ### Feedback Queue & Prompt Generation
 - `GET /api/artifacts/:idOrSlug/feedback/prompt?summary=...` → `{ prompt: string }`
-- `POST /api/artifacts/:idOrSlug/feedback` — Body: `{ summary?, threadId?, includeDiff?, annotationIds? }` → `201 { dispatch, bridge }`. Queues feedback for MCP `read_feedback` and optionally pushes to `ATELIER_T3_DISPATCH_URL`.
+- `POST /api/artifacts/:idOrSlug/feedback` — Body: `{ summary?, threadId?, includeDiff?, annotationIds? }` → `201 { dispatch, bridge, notifiedWatchers }`. Wakes active `/wait` & `/events` agent watchers, queues feedback for MCP `read_feedback`, and optionally pushes to `ATELIER_T3_DISPATCH_URL`.
 - `GET /api/artifacts/:idOrSlug/feedback` → `{ dispatches: FeedbackDispatch[] }`
 
 ### Event Subscriptions & Agent Watchers
@@ -79,7 +79,7 @@ Endpoint: `POST /mcp` (Streamable HTTP JSON-RPC 2.0). For stdio-only harnesses, 
 
 | Tool | Description |
 | :--- | :--- |
-| `create_artifact` | Create single-file (`content`) or multi-file (`files`) artifact. Returns `id`, `slug`, `studioUrl`, `embedUrl` (`?embed=1`), `shareUrl`. |
+| `create_artifact` | Create single-file (`content`) or multi-file (`files`) artifact. Returns `id`, `slug`, `studioUrl`, `embedUrl` (`?embed=1`), `shareUrl`, `watchUrl`, `eventsUrl`. |
 | `update_artifact` | Update metadata or files (`content` shorthand or `files` map). Streams CRDT deltas live without clobbering human cursors. |
 | `patch_artifact` | Targeted `{ oldStr, newStr, replaceAll? }` edits on `filePath` (defaults to `entryFile`). Returns surrounding conflict snippet if stale. |
 | `get_artifact` | Read metadata, live files (or pinned `version`), revisions, assets, and URLs. |
@@ -102,16 +102,17 @@ Every read/write/comment tool call automatically updates live agent presence (`�
 ## 4. WebSocket Multiplayer Protocol (`/ws?artifactId=<idOrSlug>`)
 
 - **Server → Client:**
-  - `init`: `{ artifactId, yjsStateBase64, presence, latestVersion }`
+  - `init`: `{ artifactId, roomEpoch, selfActorId?, yjsStateBase64, presence, latestVersion }`
   - `yjs_update`: `{ updateBase64, origin? }`
-  - `awareness_update`: `{ updateBase64 }` (CodeMirror remote cursors & selections via `y-protocols/awareness`)
-  - `presence_state`: `{ presence: PresenceActor[] }`
+  - `awareness_update`: `{ updateBase64 }` (CodeMirror remote cursors & selections via `y-protocols/awareness`; replayed on join)
+  - `peer_left`: `{ awarenessClientId }` (cleans up departing collaborator's cursor immediately)
+  - `presence_state`: `{ presence: PresenceActor[] }` (`activeLine`, `activeSection`, `activeView`, `status`, `color`)
   - `artifact_event`: `{ event, artifactId, version?, actorLabel? }`
 - **Client → Server:**
-  - `yjs_sync_step1`: `{ stateVectorBase64 }`
-  - `yjs_update`: `{ updateBase64 }`
+  - `yjs_sync_step1`: `{ stateVectorBase64, roomEpoch }`
+  - `yjs_update`: `{ updateBase64, roomEpoch }` (server rejects updates whose `roomEpoch` does not match the active room and sends a fresh `init`)
   - `awareness_update`: `{ updateBase64 }`
-  - `presence_update`: `{ actor }` (server enforces per-socket `actorId` and `actorType: "human"`)
+  - `presence_update`: `{ actor }` (server enforces per-socket `actorId`, `actorType: "human"`, and strict hex `color`)
   - `ping` → `pong`
 
 ---
