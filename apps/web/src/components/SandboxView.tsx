@@ -1,9 +1,10 @@
-import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
+import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type {
   AnnotationAnchor,
   AnnotationThread,
   HostToSandboxMessage,
   PresenceActor,
+  SandboxPinItem,
   SandboxToHostMessage,
 } from "@atelier/shared";
 import { api } from "../lib/api.js";
@@ -146,6 +147,31 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
       };
     }, [artifactIdOrSlug, filesKey, version, publicMode]);
 
+    const sandboxPins = useMemo<SandboxPinItem[]>(() => {
+      if (publicMode) return [];
+      return annotations
+        .filter(
+          (a) =>
+            a.status === "open" &&
+            (a.anchor.selector !== undefined ||
+              (a.anchor.xPct !== undefined && a.anchor.yPct !== undefined) ||
+              (a.anchor.docX !== undefined && a.anchor.docY !== undefined))
+        )
+        .map((pin, idx) => ({
+          id: pin.id,
+          number: pinNumbers?.get(pin.id) ?? idx + 1,
+          authorLabel: pin.authorLabel,
+          shortLabel: shortActorLabel(pin.authorLabel),
+          body: pin.body,
+          color: colorForAuthor(pin.authorLabel, pin.authorType, remotePresence),
+          active: pin.id === activeAnnotationId,
+          anchor: pin.anchor,
+        }));
+    }, [annotations, pinNumbers, remotePresence, activeAnnotationId, publicMode]);
+
+    const sandboxPinsRef = useRef<SandboxPinItem[]>(sandboxPins);
+    sandboxPinsRef.current = sandboxPins;
+
     useEffect(() => {
       postToIframe({ type: "set_theme", theme });
     }, [theme]);
@@ -153,6 +179,10 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
     useEffect(() => {
       postToIframe({ type: "set_annotate_mode", enabled: annotateMode });
     }, [annotateMode]);
+
+    useEffect(() => {
+      postToIframe({ type: "sync_pins", pins: sandboxPins });
+    }, [sandboxPins]);
 
     useEffect(() => {
       const handleMessage = async (ev: MessageEvent) => {
@@ -166,6 +196,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
         if (msg.type === "ready") {
           postToIframe({ type: "set_theme", theme });
           postToIframe({ type: "set_annotate_mode", enabled: annotateMode });
+          postToIframe({ type: "sync_pins", pins: sandboxPinsRef.current });
           return;
         }
 
@@ -177,6 +208,11 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
 
         if (msg.type === "annotate_pick") {
           onPickAnchor?.(msg.anchor);
+          return;
+        }
+
+        if (msg.type === "select_annotation") {
+          onSelectAnnotation?.(msg.annotationId);
           return;
         }
 
@@ -265,15 +301,13 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
       theme,
       annotateMode,
       onPickAnchor,
+      onSelectAnnotation,
       onPointerMove,
       onScrollTop,
       onRuntimeError,
       onKvMutated,
     ]);
 
-    const openPins = annotations.filter(
-      (a) => a.status === "open" && a.anchor.xPct !== undefined && a.anchor.yPct !== undefined
-    );
     const pointers = showPointers ? remotePresence.filter((p) => p.pointerPct) : [];
 
     return (
@@ -348,38 +382,6 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
                   Dismiss
                 </button>
               </div>
-            </div>
-          )}
-
-          {!publicMode && openPins.length > 0 && (
-            <div className="pointer-events-none absolute inset-0 z-10">
-              {openPins.map((pin, idx) => {
-                const color = colorForAuthor(pin.authorLabel, pin.authorType, remotePresence);
-                const active = pin.id === activeAnnotationId;
-                return (
-                  <button
-                    key={pin.id}
-                    type="button"
-                    onClick={() => onSelectAnnotation?.(pin.id)}
-                    style={{
-                      left: `${pin.anchor.xPct}%`,
-                      top: `${pin.anchor.yPct}%`,
-                      ["--pin-color" as string]: color,
-                    }}
-                    title={`${pin.authorLabel}: ${pin.body}`}
-                    className={`pointer-events-auto group absolute -translate-x-1/2 -translate-y-1/2 obs-spatial-pin ${
-                      active ? "is-active" : ""
-                    }`}
-                  >
-                    <span className="obs-spatial-pin-dot">
-                      {pinNumbers?.get(pin.id) ?? idx + 1}
-                    </span>
-                    <span className="obs-spatial-pin-who">
-                      {shortActorLabel(pin.authorLabel)}
-                    </span>
-                  </button>
-                );
-              })}
             </div>
           )}
 
