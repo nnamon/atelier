@@ -30,7 +30,8 @@ interface SandboxViewProps {
   onPickAnchor?: (anchor: AnnotationAnchor) => void;
   onSelectAnnotation?: (id: string) => void;
   onPointerMove?: (pos: { x: number; y: number }) => void;
-  onScrollTop?: (scrollTop: number) => void;
+  onScrollTop?: (scrollTop: number, maxScrollTop?: number) => void;
+  topInsetPx?: number;
   onRuntimeError?: (err: { message: string; stack?: string }) => void;
   onKvMutated?: () => void;
 }
@@ -66,6 +67,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
       onSelectAnnotation,
       onPointerMove,
       onScrollTop,
+      topInsetPx = 0,
       onRuntimeError,
       onKvMutated,
     },
@@ -171,6 +173,8 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
 
     const sandboxPinsRef = useRef<SandboxPinItem[]>(sandboxPins);
     sandboxPinsRef.current = sandboxPins;
+    const topInsetRef = useRef<number>(topInsetPx);
+    topInsetRef.current = topInsetPx;
 
     useEffect(() => {
       postToIframe({ type: "set_theme", theme });
@@ -185,6 +189,10 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
     }, [sandboxPins]);
 
     useEffect(() => {
+      postToIframe({ type: "set_chrome_inset", topPx: topInsetPx });
+    }, [topInsetPx]);
+
+    useEffect(() => {
       const handleMessage = async (ev: MessageEvent) => {
         // Strict source + opaque null origin check
         if (ev.source !== iframeRef.current?.contentWindow || ev.origin !== "null") return;
@@ -197,6 +205,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
           postToIframe({ type: "set_theme", theme });
           postToIframe({ type: "set_annotate_mode", enabled: annotateMode });
           postToIframe({ type: "sync_pins", pins: sandboxPinsRef.current });
+          postToIframe({ type: "set_chrome_inset", topPx: topInsetRef.current });
           return;
         }
 
@@ -223,7 +232,12 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
 
         if (msg.type === "scroll_top") {
           if (typeof msg.scrollTop === "number" && Number.isFinite(msg.scrollTop)) {
-            onScrollTop?.(msg.scrollTop);
+            onScrollTop?.(
+              msg.scrollTop,
+              typeof msg.maxScrollTop === "number" && Number.isFinite(msg.maxScrollTop)
+                ? msg.maxScrollTop
+                : undefined
+            );
           }
           return;
         }
@@ -304,6 +318,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
       onSelectAnnotation,
       onPointerMove,
       onScrollTop,
+      topInsetPx = 0,
       onRuntimeError,
       onKvMutated,
     ]);

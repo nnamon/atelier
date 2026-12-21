@@ -333,6 +333,23 @@ html, body {
   font-family: var(--font-sans);
   font-size: 16px;
 }
+.obsidian-editor .cm-scroller {
+  overflow-anchor: none;
+}
+.obsidian-editor .cm-content {
+  padding: 24px 24px 120px;
+}
+.obsidian-editor.obsidian-floating .cm-content {
+  padding-top: 56px;
+}
+@media (max-width: 600px) {
+  .obsidian-editor .cm-content {
+    padding: 20px 16px 120px;
+  }
+  .obsidian-editor.obsidian-floating .cm-content {
+    padding-top: 54px;
+  }
+}
 .obsidian-editor .obs-h1 {
   font-size: 30px;
   font-weight: 700;

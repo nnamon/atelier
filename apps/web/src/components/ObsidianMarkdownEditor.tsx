@@ -31,7 +31,7 @@ interface ObsidianMarkdownEditorProps {
   onSaveCheckpoint: () => void;
   onPickAnchor?: (anchor: AnnotationAnchor) => void;
   onSelectAnnotation?: (id: string) => void;
-  onScrollTop?: (scrollTop: number) => void;
+  onScrollTop?: (scrollTop: number, maxScrollTop?: number) => void;
   floatingHeader?: boolean;
 }
 
@@ -79,6 +79,10 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
   const selectAnnRef = useRef(onSelectAnnotation);
   selectAnnRef.current = onSelectAnnotation;
   const lastReportedLineRef = useRef<number>(0);
+  const lastFocusNonceRef = useRef<number>(0);
+  const lastOverlayKeyRef = useRef<string>("");
+  const annotationsRef = useRef<AnnotationThread[]>(annotations);
+  annotationsRef.current = annotations;
 
   const [selectionBtn, setSelectionBtn] = useState<{
     top: number;
@@ -103,6 +107,7 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
           ".cm-scroller": {
             overflowY: "auto",
             overflowX: "hidden",
+            overflowAnchor: "none",
             fontFamily: "var(--font-sans)",
             lineHeight: "1.75",
             WebkitOverflowScrolling: "touch",
@@ -113,7 +118,6 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
             minWidth: "0",
             boxSizing: "border-box",
             margin: "0 auto",
-            padding: floatingHeader ? "56px 24px 120px" : "24px 24px 120px",
             caretColor: "var(--fg)",
             minHeight: "100%",
           },
@@ -138,7 +142,7 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
         },
         { dark: theme === "dark" }
       ),
-    [theme, floatingHeader]
+    [theme]
   );
 
   // Mount CodeMirror Live Preview bound directly to Y.Text (or read-only historical content)
@@ -201,11 +205,13 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
 
     const view = new EditorView({ state, parent: hostRef.current });
     viewRef.current = view;
+    lastOverlayKeyRef.current = "";
 
     const scroller = view.scrollDOM;
     let scrollLocTimer: ReturnType<typeof setTimeout> | null = null;
     const onScroll = () => {
-      scrollCbRef.current?.(scroller.scrollTop);
+      const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      scrollCbRef.current?.(scroller.scrollTop, maxScrollTop);
       if (scrollLocTimer) clearTimeout(scrollLocTimer);
       scrollLocTimer = setTimeout(() => {
         if (!viewRef.current) return;
@@ -235,9 +241,23 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
   }, [ytext, synced, awareness, isHistorical, readOnlyContent]);
 
   // Push non-blocking comment highlights, author pills, and live remote presence into CodeMirror
+  // Deduplicated by structural key so own-presence echoes after stopping scroll never trigger no-op CM6 transactions!
+  const overlayKey = useMemo(() => {
+    const annSig = annotations
+      .filter((a) => a.status === "open")
+      .map((a) => `${a.id}:${a.replies.length}:${a.anchor.line ?? ""}:${a.anchor.quote ?? ""}`)
+      .join("|");
+    const presSig = remotePresence
+      .map((p) => `${p.actorId}:${p.activeLine ?? ""}:${p.activeFile ?? ""}:${p.color}:${p.label}`)
+      .join("|");
+    return `${activeFile}::${activeAnnotationId ?? ""}::${annSig}::${presSig}`;
+  }, [annotations, activeAnnotationId, remotePresence, activeFile]);
+
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
+    if (lastOverlayKeyRef.current === overlayKey) return;
+    lastOverlayKeyRef.current = overlayKey;
     view.dispatch({
       effects: setCollabOverlayEffect.of({
         annotations,
@@ -247,7 +267,7 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
         activeFile,
       }),
     });
-  }, [annotations, pinNumbers, activeAnnotationId, remotePresence, activeFile, synced, isHistorical]);
+  }, [overlayKey, annotations, pinNumbers, activeAnnotationId, remotePresence, activeFile, synced, isHistorical]);
 
   // Jump straight to a collaborator's line when tapping their avatar in the header
   useEffect(() => {
@@ -276,11 +296,15 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
     });
   }, [editorTheme, theme]);
 
-  // Scroll & highlight anchored quote when clicking a thread in Comments panel
+  // Scroll & highlight anchored quote ONLY when the user explicitly clicks a thread (focusNonce increments),
+  // NEVER when annotations refetch in the background while reading!
   useEffect(() => {
     const view = viewRef.current;
-    if (!view || !activeAnnotationId) return;
-    const ann = annotations.find((a) => a.id === activeAnnotationId);
+    if (!view || !activeAnnotationId || focusNonce <= 0 || focusNonce === lastFocusNonceRef.current) {
+      return;
+    }
+    lastFocusNonceRef.current = focusNonce;
+    const ann = annotationsRef.current.find((a) => a.id === activeAnnotationId);
     if (!ann?.anchor.quote) return;
     const needle = ann.anchor.quote.trim().slice(0, 60).toLowerCase();
     const docLower = view.state.doc.toString().toLowerCase();
@@ -290,7 +314,7 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
         effects: EditorView.scrollIntoView(idx, { y: "center" }),
       });
     }
-  }, [activeAnnotationId, focusNonce, annotations]);
+  }, [activeAnnotationId, focusNonce]);
 
   // Selection-based "+ Comment selection" button (works in both reading & editing!)
   useEffect(() => {

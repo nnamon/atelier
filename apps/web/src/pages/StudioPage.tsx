@@ -432,11 +432,26 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const isHistorical = viewingVersion !== undefined;
 
   const showQuickPinSheet = Boolean(pendingAnchor && !isDesktop && !railOpen);
+  const isObsidianReader = Boolean(isMarkdown && viewMode === "preview");
+  const isScrollableSandbox = Boolean(
+    (artifact?.kind === "html" || artifact?.kind === "react") && viewMode === "preview"
+  );
 
-  // Auto-hide anchored top & bottom bars when scrolling down to read distraction-free
+  // Use zero-reflow GPU transform overlays for ALL auto-hiding chrome (Obsidian Markdown + scrollable HTML/React).
+  // Views where chrome stays docked (Raw Code, Split, Deck, Diagram, 3D, Desktop rail open, Annotate) pin chrome
+  // statically in-flow so showing/hiding UI elements NEVER resizes the viewport or shifts reading position!
+  const floatingChrome =
+    (isObsidianReader || isScrollableSandbox) &&
+    !followedActor &&
+    !isHistorical &&
+    !annotateMode &&
+    !(railOpen && isDesktop);
+
+  // Auto-hide overlay top & bottom bars when scrolling down to read distraction-free
   // MUST be called unconditionally before any early returns (Rules of Hooks!)
   const { chromeVisible, reportScroll } = useScrollChrome({
     pinned:
+      !floatingChrome ||
       annotateMode ||
       railOpen ||
       showQuickPinSheet ||
@@ -470,13 +485,6 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const shareUrl = `${location.origin}/s/${artifact.slug}`;
   const showEditor = viewMode === "source" || viewMode === "split";
   const showStage = viewMode === "preview" || viewMode === "split";
-  const isObsidianReader = isMarkdown && viewMode === "preview";
-
-  // Use zero-reflow overlay header & phone bottom bar ONLY on Obsidian Markdown reader
-  // when no flow banner, desktop docked rail, or annotate mode is active;
-  // all other views collapse smoothly in flow so Inspector tabs, CollabEditor tabs, Deck & Diagram HUDs are never obscured!
-  const floatingChrome =
-    isObsidianReader && !followedActor && !isHistorical && !annotateMode && !(railOpen && isDesktop);
 
   const renderPrimaryStage = () => {
     if (isMarkdown) {
@@ -609,6 +617,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         }}
         onPointerMove={(pointerPct) => collab.sendPresence({ pointerPct })}
         onScrollTop={reportScroll}
+        topInsetPx={floatingChrome && isScrollableSandbox ? 40 : 0}
         onKvMutated={() => fetchBundle(viewingVersion, true)}
       />
     );
@@ -616,21 +625,17 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   return (
     <div className="relative w-full h-full flex flex-col bg-[var(--bg)] text-[var(--fg)] overflow-hidden pt-safe">
-      {/* Top Swiss Pure Hairline Bar — smoothly slides/collapses away on scroll-down */}
+      {/* Top Swiss Pure Hairline Bar — pure GPU overlay slide when auto-hiding (0px layout shift), static in-flow when pinned */}
       <header
         style={floatingChrome ? { top: "env(safe-area-inset-top, 0px)" } : undefined}
         className={`${
           floatingChrome
-            ? `absolute left-0 right-0 z-20 transition-all duration-200 ease-out ${
+            ? `absolute left-0 right-0 z-20 transition-[transform,opacity] duration-200 ease-out will-change-transform ${
                 chromeVisible
                   ? "translate-y-0 opacity-100"
                   : "-translate-y-full opacity-0 pointer-events-none"
               }`
-            : `relative shrink-0 overflow-hidden transition-[max-height,opacity,border-color] duration-200 ease-out ${
-                chromeVisible
-                  ? "max-h-12 opacity-100"
-                  : "max-h-0 opacity-0 !border-b-0 pointer-events-none"
-              }`
+            : "relative shrink-0"
         } ${
           isPhone ? "h-10 px-2" : embedMode ? "h-[38px] px-2.5" : "h-10 px-3"
         } border-b border-[var(--border)] bg-[var(--bg)]/95 backdrop-blur-sm flex items-center justify-between gap-2`}
@@ -1147,21 +1152,17 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         </div>
       )}
 
-      {/* Ultra-Slim Auto-Hiding Phone Bottom Bar (< 520px, never in ?embed=1) */}
+      {/* Ultra-Slim Auto-Hiding Phone Bottom Bar (< 520px, never in ?embed=1) — pure GPU overlay slide (0px layout shift) */}
       {isPhone && (
         <nav
           className={`${
             floatingChrome
-              ? `fixed bottom-0 left-0 right-0 z-20 transition-all duration-200 ease-out ${
+              ? `fixed bottom-0 left-0 right-0 z-20 transition-[transform,opacity] duration-200 ease-out will-change-transform ${
                   chromeVisible
                     ? "translate-y-0 opacity-100"
                     : "translate-y-full opacity-0 pointer-events-none"
                 }`
-              : `relative shrink-0 overflow-hidden transition-[max-height,opacity,border-color] duration-200 ease-out ${
-                  chromeVisible
-                    ? "max-h-16 opacity-100"
-                    : "max-h-0 opacity-0 !border-t-0 pointer-events-none"
-                }`
+              : "relative shrink-0"
           } border-t border-[var(--border)] bg-[var(--bg)]/95 backdrop-blur-sm grid grid-cols-5 pb-safe`}
         >
           <button

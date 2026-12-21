@@ -103,6 +103,7 @@ export type SandboxToHostMessage =
       nonce: string;
       type: "scroll_top";
       scrollTop: number;
+      maxScrollTop?: number;
     }
   | {
       channel: "atelier-sandbox";
@@ -153,6 +154,12 @@ export type HostToSandboxMessage =
       nonce: string;
       type: "sync_pins";
       pins: SandboxPinItem[];
+    }
+  | {
+      channel: "atelier-host";
+      nonce: string;
+      type: "set_chrome_inset";
+      topPx: number;
     }
   | {
       channel: "atelier-host";
