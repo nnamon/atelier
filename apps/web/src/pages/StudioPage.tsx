@@ -94,6 +94,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   const [annotateMode, setAnnotateMode] = useState(false);
   const [pendingAnchor, setPendingAnchor] = useState<AnnotationAnchor | null>(null);
+  const [quickPinBody, setQuickPinBody] = useState("");
+  const [quickPinBusy, setQuickPinBusy] = useState(false);
   const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
   const [focusNonce, setFocusNonce] = useState(0);
 
@@ -285,6 +287,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
       if (e.key === "Escape") {
         setAnnotateMode(false);
+        setPendingAnchor(null);
+        setQuickPinBody("");
         setShareOpen(false);
         setPresenceOpen(false);
       } else if (e.key.toLowerCase() === "a") {
@@ -342,12 +346,47 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     artifact?.kind === "deck" && !/\.(tsx|ts|jsx|js)$/i.test(artifact.entryFile);
   const isDiagram = artifact?.kind === "mermaid" || artifact?.kind === "svg";
 
-  const handlePickAnchor = useCallback((anchor: AnnotationAnchor) => {
-    setPendingAnchor(anchor);
-    setAnnotateMode(false);
-    setInspectorTab("comments");
-    setRailOpen(true);
-  }, []);
+  const handlePickAnchor = useCallback(
+    (anchor: AnnotationAnchor) => {
+      setPendingAnchor(anchor);
+      setQuickPinBody("");
+      setAnnotateMode(false);
+      // On Desktop, open the side-by-side docked Inspector rail (doesn't cover content);
+      // on Phone / Side-Browser / Tablet, use the compact non-blocking Quick Pin sheet instead of full-screen drawer!
+      if (isDesktop) {
+        setInspectorTab("comments");
+        setRailOpen(true);
+      }
+    },
+    [isDesktop]
+  );
+
+  const handleSubmitQuickPin = useCallback(async () => {
+    if (!artifact || !pendingAnchor || !quickPinBody.trim() || quickPinBusy) return;
+    setQuickPinBusy(true);
+    try {
+      const res = await api.createAnnotation(artifact.id, {
+        anchor: pendingAnchor,
+        body: quickPinBody.trim(),
+        authorLabel: collab.localActorLabel,
+      });
+      setQuickPinBody("");
+      setPendingAnchor(null);
+      await fetchBundle(viewingVersion, true);
+      const watchers = res.notifiedWatchers ?? 0;
+      setSaveToast(
+        watchers > 0
+          ? `Pinned · notified ${watchers} agent${watchers === 1 ? "" : "s"}`
+          : "Pinned comment"
+      );
+      setTimeout(() => setSaveToast(null), 2200);
+    } catch (err) {
+      setSaveToast(err instanceof Error ? err.message : "Failed to post pin");
+      setTimeout(() => setSaveToast(null), 2800);
+    } finally {
+      setQuickPinBusy(false);
+    }
+  }, [artifact, pendingAnchor, quickPinBody, quickPinBusy, collab.localActorLabel, fetchBundle, viewingVersion]);
 
   const handleFocusAnnotation = useCallback((ann: AnnotationThread) => {
     setActiveAnnotationId(ann.id);
@@ -392,12 +431,15 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   const isHistorical = viewingVersion !== undefined;
 
+  const showQuickPinSheet = Boolean(pendingAnchor && !isDesktop && !railOpen);
+
   // Auto-hide anchored top & bottom bars when scrolling down to read distraction-free
   // MUST be called unconditionally before any early returns (Rules of Hooks!)
   const { chromeVisible, reportScroll } = useScrollChrome({
     pinned:
       annotateMode ||
       railOpen ||
+      showQuickPinSheet ||
       shareOpen ||
       presenceOpen ||
       isHistorical ||
@@ -1008,12 +1050,102 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 onSelectVersion={setViewingVersion}
                 viewingVersion={viewingVersion}
                 onCapturePng={!isMarkdown && !isMarkdownDeck ? handleCapturePng : undefined}
+                onPinnedCommentPosted={(watchers) => {
+                  setRailOpen(false);
+                  setSaveToast(
+                    watchers > 0
+                      ? `Pinned · notified ${watchers} agent${watchers === 1 ? "" : "s"}`
+                      : "Pinned comment"
+                  );
+                  setTimeout(() => setSaveToast(null), 2200);
+                }}
                 onClose={() => setRailOpen(false)}
               />
             </div>
           </div>
         )}
       </div>
+
+      {/* Non-blocking status toast (visible on phone & side-browser too!) */}
+      {saveToast && (
+        <div
+          style={{ bottom: isPhone ? "calc(env(safe-area-inset-bottom, 0px) + 46px)" : "16px" }}
+          className="fixed left-1/2 -translate-x-1/2 z-40 px-3 py-1.5 bg-[var(--fg)] text-[var(--bg)] mono text-[10.5px] rounded-[2px] shadow-md pointer-events-none"
+        >
+          {saveToast}
+        </div>
+      )}
+
+      {/* Zero-Friction Compact Quick Pin Composer (Phone / Side-Browser / Tablet) */}
+      {showQuickPinSheet && pendingAnchor && (
+        <div
+          className="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--fg)] bg-[var(--bg)] shadow-2xl pb-safe"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSubmitQuickPin();
+            }}
+            className="p-3 flex flex-col gap-2 max-w-xl mx-auto"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="mono text-[9.5px] uppercase text-[var(--live)] font-semibold">
+                  Pin Comment · {pendingAnchor.type}
+                  {pendingAnchor.line ? ` · L${pendingAnchor.line}` : ""}
+                  {pendingAnchor.slideIndex !== undefined
+                    ? ` · Slide ${pendingAnchor.slideIndex + 1}`
+                    : ""}
+                </div>
+                {pendingAnchor.quote && (
+                  <div className="text-[11px] text-[var(--fg-muted)] truncate mt-0.5">
+                    “{pendingAnchor.quote}”
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingAnchor(null);
+                  setQuickPinBody("");
+                }}
+                className="p-1 text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer shrink-0"
+                aria-label="Cancel pin"
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <div className="flex items-end gap-2">
+              <textarea
+                autoFocus
+                rows={2}
+                value={quickPinBody}
+                onChange={(e) => setQuickPinBody(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    handleSubmitQuickPin();
+                  } else if (e.key === "Escape") {
+                    setPendingAnchor(null);
+                    setQuickPinBody("");
+                  }
+                }}
+                placeholder="Write a quick note on this pin… (⌘↵ to post)"
+                className="sp-textarea resize-none text-[12.5px] flex-1"
+              />
+              <button
+                type="submit"
+                disabled={quickPinBusy || !quickPinBody.trim()}
+                className="sp-btn sp-btn-solid !py-2.5 !px-3.5 shrink-0"
+              >
+                {quickPinBusy ? "…" : "Post"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Ultra-Slim Auto-Hiding Phone Bottom Bar (< 520px, never in ?embed=1) */}
       {isPhone && (
