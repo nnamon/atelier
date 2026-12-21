@@ -88,7 +88,7 @@ export function createApiRouter(
       ok: true,
       name: "navuln-atelier",
       mode: config.mode,
-      version: "0.0.3",
+      version: "0.0.4",
     })
   );
 

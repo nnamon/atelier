@@ -178,24 +178,61 @@ class TableBlockWidget extends WidgetType {
   }
   toDOM(view: EditorView) {
     const wrap = document.createElement("div");
-    wrap.className = "obs-widget-table";
-    wrap.title = "Click to edit table Markdown";
-    wrap.innerHTML = renderSafeMarkdown(this.markdown);
-    wrap.addEventListener("click", (e) => {
-      if (view.state.readOnly && (e.target as HTMLElement).closest("a")) {
-        e.preventDefault();
+    wrap.className = "obs-widget-table-host";
+
+    const scroller = document.createElement("div");
+    scroller.className = "obs-widget-table";
+    scroller.title = "Swipe horizontally to scroll · Tap to edit Markdown";
+    scroller.innerHTML = renderSafeMarkdown(this.markdown);
+    wrap.appendChild(scroller);
+
+    let startX = 0;
+    let startY = 0;
+    let dragged = false;
+
+    scroller.addEventListener(
+      "pointerdown",
+      (e) => {
+        startX = e.clientX;
+        startY = e.clientY;
+        dragged = false;
+      },
+      { passive: true }
+    );
+    scroller.addEventListener(
+      "pointermove",
+      (e) => {
+        if (Math.abs(e.clientX - startX) > 6 || Math.abs(e.clientY - startY) > 6) {
+          dragged = true;
+        }
+      },
+      { passive: true }
+    );
+
+    scroller.addEventListener("click", (e) => {
+      if (dragged) return;
+      const target = e.target as HTMLElement;
+      if (target.closest("a")) {
+        if (view.state.readOnly) e.preventDefault();
+        return;
       }
-    });
-    wrap.addEventListener("mousedown", (e) => {
       if (view.state.readOnly) return;
+      if (window.getSelection()?.toString().trim()) return;
       e.preventDefault();
       view.dispatch({ selection: { anchor: resolveLivePos(view, wrap, this.pos) } });
       view.focus();
     });
     return wrap;
   }
-  ignoreEvent() {
-    return false;
+  ignoreEvent(event: Event) {
+    // Let native browser touch/wheel/pointer gestures scroll the table smoothly without CM6 hijacking
+    return (
+      event.type === "scroll" ||
+      event.type === "wheel" ||
+      event.type.startsWith("touch") ||
+      event.type.startsWith("pointer") ||
+      event.type === "mousedown"
+    );
   }
 }
 
