@@ -481,13 +481,6 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
         annotateMode ? "cursor-crosshair select-text" : ""
       }`}
     >
-      {annotateMode && (
-        <div className="sticky top-0 z-20 flex items-center justify-between px-4 py-1.5 text-[11px] mono border-b border-[var(--border)] bg-[var(--bg-subtle)]">
-          <span>ANNOTATE MODE — Click a block or highlight text to pin · Esc to cancel</span>
-          <span className="text-[var(--live)]">● Active</span>
-        </div>
-      )}
-
       {/* Non-blocking author-attributed comment pill strip (never overlaps words!) */}
       {openPins.length > 0 && onSelectAnnotation && (
         <div

@@ -165,13 +165,6 @@ export const DeckView: React.FC<DeckViewProps> = ({
         if (dx > 45) onSlideChange(Math.max(0, safeIdx - 1));
       }}
     >
-      {annotateMode && !gridOpen && (
-        <div className="px-4 py-1.5 text-[11px] mono border-b border-[var(--border)] bg-[var(--bg-subtle)] flex items-center justify-between shrink-0">
-          <span>ANNOTATE SLIDE {safeIdx + 1} — Click anywhere on slide to pin</span>
-          <span className="text-[var(--live)]">● Active</span>
-        </div>
-      )}
-
       {gridOpen ? (
         <div className="flex-1 overflow-y-auto p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 bg-[var(--bg-subtle)]">
           {slides.map((s, idx) => (

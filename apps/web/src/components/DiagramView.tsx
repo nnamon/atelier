@@ -193,13 +193,6 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
           annotateMode ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"
         }`}
       >
-        {annotateMode && (
-          <div className="absolute top-0 left-0 right-0 z-20 px-4 py-1.5 text-[11px] mono border-b border-[var(--border)] bg-[var(--bg-subtle)] flex items-center justify-between">
-            <span>ANNOTATE MODE — Click anywhere on the diagram to pin</span>
-            <span className="text-[var(--live)]">● Active</span>
-          </div>
-        )}
-
         {error ? (
           <div className="p-6 max-w-lg mono text-xs text-[var(--danger)] border border-[var(--border)] bg-[var(--bg-subtle)]">
             <div className="font-semibold mb-1">Diagram syntax error</div>

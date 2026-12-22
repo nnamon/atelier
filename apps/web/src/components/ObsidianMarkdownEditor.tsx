@@ -489,13 +489,6 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
         annotateMode ? "cursor-crosshair" : ""
       }`}
     >
-      {annotateMode && (
-        <div className="shrink-0 z-20 flex items-center justify-between px-4 py-1.5 text-[11px] mono border-b border-[var(--border)] bg-[var(--bg-subtle)]">
-          <span>ANNOTATE MODE — Click any line or select text to pin · Esc to cancel</span>
-          <span className="text-[var(--live)]">● Active</span>
-        </div>
-      )}
-
       {selectionBtn && onPickAnchor && (
         <button
           type="button"
