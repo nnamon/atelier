@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { extname, join } from "node:path";
+import { join } from "node:path";
 import type { Database } from "bun:sqlite";
 import {
   DEFAULT_ENTRY_FILE,
@@ -16,6 +16,9 @@ import {
   type ArtifactSummary,
   type AssetItem,
   type AuthorType,
+  type Backlink,
+  type ActivityItem,
+  type InboxThread,
   type CreateAnnotationInput,
   type CreateArtifactInput,
   type CreateFeedbackDispatchInput,
@@ -31,6 +34,28 @@ import {
   type Visibility,
 } from "@atelier/shared";
 
+import { ConflictError, PatchConflictError } from "./errors.js";
+import { inferMimeFromFilename } from "./mime.js";
+import { ProjectStore } from "./projects.js";
+import { extractArtifactLinks, referencedProjectPaths, searchableText } from "./references.js";
+
+export { ConflictError, PatchConflictError, inferMimeFromFilename };
+
+const TRASH_RETENTION_DAYS = 30;
+
+/** An artifact row plus the derived columns every summary needs (avoids per-row follow-up queries). */
+const SUMMARY_COLUMNS = `a.*,
+  (SELECT COUNT(*) FROM annotations n WHERE n.artifact_id = a.id AND n.status = 'open') AS open_count,
+  r.author_type AS last_author_type, r.author_label AS last_author_label`;
+const SUMMARY_FROM = `artifacts a LEFT JOIN revisions r ON r.id = a.latest_revision_id`;
+
+interface SummaryRow extends ArtifactRow {
+  open_count: number;
+  last_author_type: AuthorType | null;
+  last_author_label: string | null;
+  snippet?: string;
+}
+
 interface ArtifactRow {
   id: string;
   slug: string;
@@ -44,6 +69,9 @@ interface ArtifactRow {
   share_token: string;
   latest_revision_id: string | null;
   latest_version: number;
+  starred: number;
+  deleted_at: string | null;
+  share_history: number;
   created_at: string;
   updated_at: string;
 }
@@ -113,44 +141,12 @@ const ALLOWED_ASSET_MIME_PREFIXES = [
   "audio/",
   "video/",
   "font/",
-  "text/csv",
-  "text/plain",
+  "text/",
   "application/json",
   "application/octet-stream",
   "application/pdf",
   "application/wasm",
 ];
-
-const MIME_BY_EXT: Record<string, string> = {
-  ".glb": "model/gltf-binary",
-  ".gltf": "model/gltf+json",
-  ".obj": "text/plain",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".svg": "image/svg+xml",
-  ".json": "application/json",
-  ".csv": "text/csv",
-  ".txt": "text/plain",
-  ".mp3": "audio/mpeg",
-  ".wav": "audio/wav",
-  ".mp4": "video/mp4",
-  ".webm": "video/webm",
-  ".pdf": "application/pdf",
-  ".wasm": "application/wasm",
-  ".woff2": "font/woff2",
-  ".woff": "font/woff",
-  ".ttf": "font/ttf",
-};
-
-export function inferMimeFromFilename(filename: string, provided?: string): string {
-  const clean = provided?.toLowerCase().split(";")[0]?.trim();
-  if (clean && clean !== "application/octet-stream") return clean;
-  const ext = extname(filename).toLowerCase();
-  return MIME_BY_EXT[ext] ?? clean ?? "application/octet-stream";
-}
 
 function uid(prefix: string): string {
   return `${prefix}_${randomBytes(8).toString("hex")}`;
@@ -178,32 +174,69 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-export class ConflictError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ConflictError";
-  }
-}
-
-export class PatchConflictError extends Error {
-  constructor(
-    message: string,
-    public readonly filePath: string,
-    public readonly currentContent: string,
-    public readonly targetText?: string
-  ) {
-    super(message);
-    this.name = "PatchConflictError";
-  }
-}
-
 export class AtelierRepository {
+  readonly projects: ProjectStore;
+
   constructor(
     private readonly db: Database,
     private readonly blobsDir: string,
     private readonly maxAssetBytes: number
   ) {
     mkdirSync(this.blobsDir, { recursive: true });
+    this.projects = new ProjectStore(db, blobsDir, maxAssetBytes);
+    this.purgeExpiredTrash();
+    this.backfillIndexes();
+  }
+
+  /** Indexes artifacts created before full-text search and backlinks existed. */
+  private backfillIndexes(): void {
+    const missing = this.db
+      .query<{ id: string }, []>(
+        `SELECT id FROM artifacts WHERE id NOT IN (SELECT artifact_id FROM artifact_fts)`
+      )
+      .all();
+    for (const { id } of missing) this.reindex(id);
+  }
+
+  private reindex(artifactId: string): void {
+    const row = this.db
+      .query<ArtifactRow & { manifest_json: string | null }, [string]>(
+        `SELECT a.*, r.manifest_json FROM ${SUMMARY_FROM} WHERE a.id = ?`
+      )
+      .get(artifactId);
+    if (!row) return;
+    const files = this.getFilesFromManifest(JSON.parse(row.manifest_json ?? "{}"));
+    this.db.transaction(() => {
+      this.db.query(`DELETE FROM artifact_fts WHERE artifact_id = ?`).run(artifactId);
+      this.db
+        .query(`INSERT INTO artifact_fts (artifact_id, title, slug, tags, body) VALUES (?, ?, ?, ?, ?)`)
+        .run(
+          artifactId,
+          row.title,
+          row.slug,
+          (JSON.parse(row.tags_json) as string[]).join(" "),
+          searchableText(files)
+        );
+      this.db.query(`DELETE FROM artifact_links WHERE from_id = ?`).run(artifactId);
+      for (const slug of extractArtifactLinks(files)) {
+        if (slug === row.slug) continue;
+        this.db
+          .query(`INSERT OR IGNORE INTO artifact_links (from_id, to_slug) VALUES (?, ?)`)
+          .run(artifactId, slug);
+      }
+    })();
+  }
+
+  private listBacklinks(row: ArtifactRow): Backlink[] {
+    return this.db
+      .query<Backlink, [string, string, string]>(
+        `SELECT DISTINCT a.slug, a.title, a.kind FROM artifact_links l
+         JOIN artifacts a ON a.id = l.from_id
+         WHERE a.deleted_at IS NULL AND a.id != ?
+           AND (l.to_slug = ? OR l.to_slug IN (SELECT slug FROM slug_aliases WHERE artifact_id = ?))
+         ORDER BY a.updated_at DESC LIMIT 50`
+      )
+      .all(row.id, row.slug.toLowerCase(), row.id);
   }
 
   private putTextBlob(content: string): string {
@@ -320,16 +353,7 @@ export class AtelierRepository {
     };
   }
 
-  private countOpenAnnotations(artifactId: string): number {
-    const row = this.db
-      .query<{ count: number }, [string]>(
-        `SELECT COUNT(*) as count FROM annotations WHERE artifact_id = ? AND status = 'open'`
-      )
-      .get(artifactId);
-    return row?.count ?? 0;
-  }
-
-  private mapSummary(row: ArtifactRow): ArtifactSummary {
+  private mapSummary(row: SummaryRow): ArtifactSummary {
     return {
       id: row.id,
       slug: row.slug,
@@ -341,20 +365,62 @@ export class AtelierRepository {
       tags: JSON.parse(row.tags_json) as string[],
       visibility: row.visibility,
       latestVersion: row.latest_version,
-      openAnnotationCount: this.countOpenAnnotations(row.id),
+      openAnnotationCount: row.open_count,
+      starred: row.starred === 1,
+      deletedAt: row.deleted_at,
+      lastAuthorType: row.last_author_type,
+      lastAuthorLabel: row.last_author_label,
+      ...(row.snippet ? { snippet: row.snippet } : {}),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
   }
 
+  private getSummaryRow(id: string): SummaryRow {
+    return this.db
+      .query<SummaryRow, [string]>(`SELECT ${SUMMARY_COLUMNS} FROM ${SUMMARY_FROM} WHERE a.id = ?`)
+      .get(id)!;
+  }
+
+  /** Resolves an id, slug, or former slug. Trashed artifacts are treated as gone. */
   findArtifactRow(idOrSlug: string): ArtifactRow | null {
     return (
       this.db
         .query<ArtifactRow, [string, string]>(
-          `SELECT * FROM artifacts WHERE id = ? OR slug = ? LIMIT 1`
+          `SELECT * FROM artifacts WHERE (id = ? OR slug = ?) AND deleted_at IS NULL LIMIT 1`
         )
-        .get(idOrSlug, idOrSlug) ?? null
+        .get(idOrSlug, idOrSlug) ??
+      this.db
+        .query<ArtifactRow, [string]>(
+          `SELECT a.* FROM slug_aliases s JOIN artifacts a ON a.id = s.artifact_id
+           WHERE s.slug = ? AND a.deleted_at IS NULL`
+        )
+        .get(idOrSlug.toLowerCase()) ??
+      null
     );
+  }
+
+  /**
+   * Public access goes through the current slug only: former slugs must stop working, because
+   * changing the slug is how an owner retires a leaked link.
+   */
+  getPublicArtifact(slug: string, version?: number): ArtifactDetail | null {
+    const row = this.db
+      .query<ArtifactRow, [string]>(
+        `SELECT * FROM artifacts WHERE slug = ? AND deleted_at IS NULL AND visibility != 'private'`
+      )
+      .get(slug);
+    if (!row) return null;
+    if (version !== undefined && version !== row.latest_version && row.share_history !== 1) return null;
+    return this.getArtifact(row.id, version);
+  }
+
+  /** Frees a slug held by something that should no longer own it (a trashed artifact or an alias). */
+  private releaseSlug(slug: string): void {
+    this.db.query(`DELETE FROM slug_aliases WHERE slug = ?`).run(slug);
+    this.db
+      .query(`UPDATE artifacts SET slug = ? WHERE slug = ? AND deleted_at IS NOT NULL`)
+      .run(`${slug.slice(0, 50)}-old-${randomBytes(3).toString("hex")}`, slug);
   }
 
   createArtifact(input: CreateArtifactInput): ArtifactDetail {
@@ -384,7 +450,10 @@ export class AtelierRepository {
     const ts = nowIso();
     const shareToken = randomBytes(12).toString("hex");
 
+    const project = input.project?.trim() ? this.projects.ensure(input.project) : null;
+
     const tx = this.db.transaction(() => {
+      this.releaseSlug(slug);
       try {
         this.db
           .query(
@@ -397,7 +466,7 @@ export class AtelierRepository {
             input.title,
             kind,
             entryFile,
-            input.project ?? null,
+            project,
             input.threadId ?? null,
             JSON.stringify(input.tags ?? []),
             input.visibility,
@@ -421,6 +490,7 @@ export class AtelierRepository {
       );
     });
     tx();
+    this.reindex(id);
 
     return this.getArtifact(id)!;
   }
@@ -447,13 +517,16 @@ export class AtelierRepository {
     const assets = this.listAssets(row.id);
 
     return {
-      ...this.mapSummary(row),
+      ...this.mapSummary(this.getSummaryRow(row.id)),
       latestRevisionId: row.latest_revision_id ?? targetRev.id,
       latestVersion: row.latest_version,
       viewingVersion: targetRev.version,
       files,
       revisions: revRows.map((r) => this.mapRevision(r)),
       assets,
+      projectFiles: row.project ? this.projects.listFiles(row.project) : [],
+      backlinks: this.listBacklinks(row),
+      shareHistory: row.share_history === 1,
     };
   }
 
@@ -463,44 +536,60 @@ export class AtelierRepository {
     kind?: ArtifactKind;
     query?: string;
     visibility?: Visibility;
+    starred?: boolean;
+    trashed?: boolean;
     limit?: number;
   }): ArtifactSummary[] {
-    const clauses: string[] = [];
+    const clauses: string[] = [filter?.trashed ? "a.deleted_at IS NOT NULL" : "a.deleted_at IS NULL"];
     const params: (string | number)[] = [];
+    const where = (clause: string, ...values: (string | number)[]) => {
+      clauses.push(clause);
+      params.push(...values);
+    };
 
     if (filter?.project) {
-      clauses.push("project = ?");
-      params.push(filter.project);
+      where("a.project = ?", this.projects.resolveSlug(filter.project) ?? filter.project);
     }
-    if (filter?.threadId) {
-      clauses.push("thread_id = ?");
-      params.push(filter.threadId);
+    if (filter?.threadId) where("a.thread_id = ?", filter.threadId);
+    if (filter?.kind) where("a.kind = ?", filter.kind);
+    if (filter?.visibility) where("a.visibility = ?", filter.visibility);
+    if (filter?.starred) where("a.starred = 1");
+
+    const limit = Math.min(Math.max(filter?.limit ?? 500, 1), 1000);
+    const terms = (filter?.query ?? "").trim().split(/\s+/).filter(Boolean).slice(0, 8);
+
+    // The trigram index needs three characters per term; shorter queries match title/slug/tags.
+    if (terms.length > 0 && terms.every((t) => [...t].length >= 3)) {
+      const match = terms.map((t) => `"${t.replace(/"/g, '""')}"`).join(" ");
+      return this.db
+        .query<SummaryRow, (string | number)[]>(
+          `SELECT ${SUMMARY_COLUMNS},
+             snippet(artifact_fts, 4, char(1), char(2), '…', 64) AS snippet
+           FROM artifact_fts JOIN artifacts a ON a.id = artifact_fts.artifact_id
+           LEFT JOIN revisions r ON r.id = a.latest_revision_id
+           WHERE artifact_fts MATCH ? AND ${clauses.join(" AND ")}
+           ORDER BY bm25(artifact_fts, 0, 12, 6, 6, 1), a.updated_at DESC LIMIT ?`
+        )
+        .all(match, ...params, limit)
+        .map((r) => this.mapSummary(r));
     }
-    if (filter?.kind) {
-      clauses.push("kind = ?");
-      params.push(filter.kind);
-    }
-    if (filter?.visibility) {
-      clauses.push("visibility = ?");
-      params.push(filter.visibility);
-    }
-    if (filter?.query?.trim()) {
-      const q = `%${filter.query.trim().toLowerCase()}%`;
-      clauses.push("(LOWER(title) LIKE ? OR LOWER(slug) LIKE ? OR LOWER(tags_json) LIKE ?)");
-      params.push(q, q, q);
+    for (const term of terms) {
+      const like = `%${term.toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
+      where(
+        `(LOWER(a.title) LIKE ? ESCAPE '\\' OR LOWER(a.slug) LIKE ? ESCAPE '\\' OR LOWER(a.tags_json) LIKE ? ESCAPE '\\')`,
+        like,
+        like,
+        like
+      );
     }
 
-    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    const limit = Math.min(Math.max(filter?.limit ?? 100, 1), 250);
-    params.push(limit);
-
-    const rows = this.db
-      .query<ArtifactRow, (string | number)[]>(
-        `SELECT * FROM artifacts ${where} ORDER BY updated_at DESC LIMIT ?`
+    return this.db
+      .query<SummaryRow, (string | number)[]>(
+        `SELECT ${SUMMARY_COLUMNS} FROM ${SUMMARY_FROM} WHERE ${clauses.join(" AND ")}
+         ORDER BY ${filter?.trashed ? "a.deleted_at" : "a.updated_at"} DESC LIMIT ?`
       )
-      .all(...params);
-
-    return rows.map((r) => this.mapSummary(r));
+      .all(...params, limit)
+      .map((r) => this.mapSummary(r));
   }
 
   updateArtifact(
@@ -510,12 +599,17 @@ export class AtelierRepository {
     const existing = this.getArtifact(idOrSlug);
     if (!existing) return null;
 
+    const nextProject =
+      input.project === undefined
+        ? existing.project
+        : input.project?.trim()
+          ? this.projects.ensure(input.project)
+          : null;
     let createdRevision = false;
     const tx = this.db.transaction(() => {
       const ts = nowIso();
       const nextTitle = input.title ?? existing.title;
       const nextKind = input.kind ?? existing.kind;
-      const nextProject = input.project === undefined ? existing.project : input.project;
       const nextThread = input.threadId === undefined ? existing.threadId : input.threadId;
       const nextTags = input.tags ?? existing.tags;
 
@@ -525,6 +619,12 @@ export class AtelierRepository {
           input.deleteFiles?.length ||
           input.replaceAll
       );
+      const isStarOnly =
+        input.starred !== undefined &&
+        !hasFileChanges &&
+        [input.title, input.kind, input.project, input.threadId, input.tags, input.entryFile].every(
+          (v) => v === undefined
+        );
       const nextFiles = input.replaceAll ? {} : { ...existing.files };
 
       if (input.content !== undefined && !input.files) {
@@ -554,7 +654,7 @@ export class AtelierRepository {
 
       this.db
         .query(
-          `UPDATE artifacts SET title = ?, kind = ?, entry_file = ?, project = ?, thread_id = ?, tags_json = ?, updated_at = ? WHERE id = ?`
+          `UPDATE artifacts SET title = ?, kind = ?, entry_file = ?, project = ?, thread_id = ?, tags_json = ?, starred = ?, updated_at = ? WHERE id = ?`
         )
         .run(
           nextTitle,
@@ -563,7 +663,9 @@ export class AtelierRepository {
           nextProject,
           nextThread,
           JSON.stringify(nextTags),
-          ts,
+          (input.starred ?? existing.starred) ? 1 : 0,
+          // Starring is a bookmark, not an edit; it must not reshuffle "recently updated".
+          isStarOnly ? existing.updatedAt : ts,
           existing.id
         );
 
@@ -579,6 +681,7 @@ export class AtelierRepository {
       }
     });
     tx();
+    this.reindex(existing.id);
 
     const updated = this.getArtifact(existing.id);
     return updated ? { artifact: updated, createdRevision } : null;
@@ -659,6 +762,7 @@ export class AtelierRepository {
 
     const out = tx();
     if (!out) return null;
+    this.reindex(out.artifactId);
     return {
       artifact: this.getArtifact(out.artifactId)!,
       filePath: out.filePath,
@@ -686,7 +790,9 @@ export class AtelierRepository {
       return pinned.id;
     });
     const artifactId = tx();
-    return artifactId ? this.getArtifact(artifactId) : null;
+    if (!artifactId) return null;
+    this.reindex(artifactId);
+    return this.getArtifact(artifactId);
   }
 
   setShare(idOrSlug: string, input: SetShareInput): ArtifactDetail | null {
@@ -695,10 +801,24 @@ export class AtelierRepository {
     const nextSlug = input.slug ? SlugSchema.parse(input.slug).toLowerCase() : row.slug;
 
     const tx = this.db.transaction(() => {
+      if (nextSlug !== row.slug) this.releaseSlug(nextSlug);
       try {
         this.db
-          .query(`UPDATE artifacts SET visibility = ?, slug = ?, updated_at = ? WHERE id = ?`)
-          .run(input.visibility, nextSlug, nowIso(), row.id);
+          .query(
+            `UPDATE artifacts SET visibility = ?, slug = ?, share_history = ?, updated_at = ? WHERE id = ?`
+          )
+          .run(
+            input.visibility,
+            nextSlug,
+            (input.shareHistory ?? row.share_history === 1) ? 1 : 0,
+            nowIso(),
+            row.id
+          );
+        if (nextSlug !== row.slug) {
+          this.db
+            .query(`INSERT OR REPLACE INTO slug_aliases (slug, artifact_id) VALUES (?, ?)`)
+            .run(row.slug, row.id);
+        }
       } catch (err) {
         if (err instanceof Error && err.message.includes("UNIQUE constraint failed: artifacts.slug")) {
           throw new ConflictError(`Slug "${nextSlug}" is already in use.`);
@@ -716,18 +836,152 @@ export class AtelierRepository {
             .query(`UPDATE assets SET access_token = ? WHERE id = ?`)
             .run(randomBytes(16).toString("hex"), a.id);
         }
+        if (row.project) {
+          this.projects.rotateFileTokens(row.project, this.usedProjectPaths(this.getArtifact(row.id)!));
+        }
       }
     });
     tx();
+    this.reindex(row.id);
 
     return this.getArtifact(row.id);
   }
 
-  deleteArtifact(idOrSlug: string): { id: string } | null {
+  /** Shared project files this artifact actually references. */
+  usedProjectPaths(artifact: Pick<ArtifactDetail, "files" | "project" | "projectFiles">): Set<string> {
+    if (!artifact.project || artifact.projectFiles.length === 0) return new Set();
+    return referencedProjectPaths(
+      artifact.files,
+      artifact.projectFiles.map((f) => f.path),
+      this.projects.readTextFiles(artifact.project)
+    );
+  }
+
+  /** Copies the latest files and binary assets into a new private artifact (no history or comments). */
+  duplicateArtifact(
+    idOrSlug: string,
+    opts: { title?: string; authorType: AuthorType; authorLabel: string; files?: Record<string, string> }
+  ): ArtifactDetail | null {
+    const source = this.getArtifact(idOrSlug);
+    if (!source) return null;
+    const copy = this.createArtifact({
+      title: opts.title ?? `${source.title} (copy)`.slice(0, 200),
+      kind: source.kind,
+      files: opts.files ?? source.files,
+      entryFile: source.entryFile,
+      project: source.project ?? undefined,
+      tags: source.tags,
+      visibility: "private",
+      authorType: opts.authorType,
+      authorLabel: opts.authorLabel,
+      message: `Duplicated from ${source.slug} v${source.latestVersion}`,
+    });
+    for (const asset of this.getAssetBytesList(source.id)) {
+      this.uploadAsset(copy.id, asset.filename, asset.mimeType, asset.bytes);
+    }
+    return this.getArtifact(copy.id);
+  }
+
+  /** Moves an artifact to Trash. It is purged automatically after 30 days. */
+  trashArtifact(idOrSlug: string): { id: string } | null {
     const row = this.findArtifactRow(idOrSlug);
     if (!row) return null;
-    this.db.query(`DELETE FROM artifacts WHERE id = ?`).run(row.id);
+    this.db.query(`UPDATE artifacts SET deleted_at = ? WHERE id = ?`).run(nowIso(), row.id);
     return { id: row.id };
+  }
+
+  untrashArtifact(id: string): ArtifactDetail | null {
+    const res = this.db
+      .query(`UPDATE artifacts SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL`)
+      .run(id);
+    return res.changes > 0 ? this.getArtifact(id) : null;
+  }
+
+  /** Irreversible. Only artifacts already in Trash can be purged. */
+  purgeArtifact(id: string): boolean {
+    return this.db.transaction(() => {
+      const res = this.db
+        .query(`DELETE FROM artifacts WHERE id = ? AND deleted_at IS NOT NULL`)
+        .run(id);
+      if (res.changes === 0) return false;
+      this.db.query(`DELETE FROM artifact_fts WHERE artifact_id = ?`).run(id);
+      return true;
+    })();
+  }
+
+  private purgeExpiredTrash(): void {
+    const cutoff = new Date(Date.now() - TRASH_RETENTION_DAYS * 86_400_000).toISOString();
+    const expired = this.db
+      .query<{ id: string }, [string]>(
+        `SELECT id FROM artifacts WHERE deleted_at IS NOT NULL AND deleted_at < ?`
+      )
+      .all(cutoff);
+    for (const { id } of expired) this.purgeArtifact(id);
+  }
+
+  // -------------------- Workspace-wide Inbox & Activity --------------------
+
+  /** Open comment threads across every artifact, most recently active first. */
+  listInbox(limit = 200): InboxThread[] {
+    const rows = this.db
+      .query<{ id: string; slug: string; title: string; kind: ArtifactKind; project: string | null }, []>(
+        `SELECT DISTINCT a.id, a.slug, a.title, a.kind, a.project FROM artifacts a
+         JOIN annotations n ON n.artifact_id = a.id AND n.status = 'open'
+         WHERE a.deleted_at IS NULL`
+      )
+      .all();
+    const lastTouched = (t: AnnotationThread) => t.replies.at(-1)?.createdAt ?? t.createdAt;
+    return rows
+      .flatMap((a) =>
+        this.listAnnotations(a.id, "open").map((t) => ({
+          ...t,
+          artifactSlug: a.slug,
+          artifactTitle: a.title,
+          artifactKind: a.kind,
+          project: a.project,
+        }))
+      )
+      .sort((x, y) => lastTouched(y).localeCompare(lastTouched(x)))
+      .slice(0, limit);
+  }
+
+  listActivity(opts: { project?: string; limit?: number } = {}): ActivityItem[] {
+    const project = opts.project ? (this.projects.resolveSlug(opts.project) ?? opts.project) : null;
+    return this.db
+      .query<
+        {
+          seq: number;
+          type: string;
+          artifact_id: string;
+          slug: string;
+          title: string;
+          kind: ArtifactKind;
+          project: string | null;
+          author_type: AuthorType;
+          author_label: string;
+          payload_json: string | null;
+          created_at: string;
+        },
+        [string | null, string | null, number]
+      >(
+        `SELECT e.*, a.slug, a.title, a.kind, a.project FROM events e
+         JOIN artifacts a ON a.id = e.artifact_id AND a.deleted_at IS NULL
+         WHERE (? IS NULL OR a.project = ?) ORDER BY e.seq DESC LIMIT ?`
+      )
+      .all(project, project, Math.min(Math.max(opts.limit ?? 60, 1), 300))
+      .map((r) => ({
+        seq: r.seq,
+        type: r.type,
+        artifactId: r.artifact_id,
+        artifactSlug: r.slug,
+        artifactTitle: r.title,
+        artifactKind: r.kind,
+        project: r.project,
+        authorType: r.author_type,
+        authorLabel: r.author_label,
+        payload: r.payload_json ? (JSON.parse(r.payload_json) as Record<string, unknown>) : undefined,
+        createdAt: r.created_at,
+      }));
   }
 
   getDiff(
@@ -1131,15 +1385,17 @@ export class AtelierRepository {
     return rows.map((r) => this.mapAsset(r));
   }
 
-  getAssetBytesList(artifactId: string): Array<{ filename: string; bytes: Uint8Array }> {
+  getAssetBytesList(
+    artifactId: string
+  ): Array<{ filename: string; mimeType: string; bytes: Uint8Array }> {
     const rows = this.db
       .query<AssetRow, [string]>(`SELECT * FROM assets WHERE artifact_id = ?`)
       .all(artifactId);
-    const out: Array<{ filename: string; bytes: Uint8Array }> = [];
+    const out: Array<{ filename: string; mimeType: string; bytes: Uint8Array }> = [];
     for (const row of rows) {
       const blobPath = join(this.blobsDir, row.sha256);
       if (existsSync(blobPath)) {
-        out.push({ filename: row.filename, bytes: new Uint8Array(readFileSync(blobPath)) });
+        out.push({ filename: row.filename, mimeType: row.mime_type, bytes: new Uint8Array(readFileSync(blobPath)) });
       }
     }
     return out;
@@ -1151,7 +1407,8 @@ export class AtelierRepository {
   ): { asset: AssetRow; visibility: Visibility; bytes: Uint8Array } | null {
     const row = this.db
       .query<AssetRow & { visibility: Visibility }, [string]>(
-        `SELECT a.*, art.visibility FROM assets a JOIN artifacts art ON art.id = a.artifact_id WHERE a.access_token = ? LIMIT 1`
+        `SELECT a.*, art.visibility FROM assets a JOIN artifacts art ON art.id = a.artifact_id
+         WHERE a.access_token = ? AND art.deleted_at IS NULL LIMIT 1`
       )
       .get(accessToken);
     if (!row) return null;

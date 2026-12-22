@@ -5,13 +5,41 @@ export interface ArtifactTemplate {
   label: string;
   ext: string;
   title: string;
+  /** A worked example that shows off the format. */
   files: Record<string, string>;
+}
+
+/** The least each format needs to render something editable. */
+export function blankFiles(kind: ArtifactKind, title: string): Record<string, string> {
+  const html = title.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  switch (kind) {
+    case "markdown":
+      return { "index.md": `# ${title}\n\n` };
+    case "deck":
+      return { "slides.md": `# ${title}\n\n---\n\n## Next slide\n` };
+    case "mermaid":
+      return { "index.mmd": "flowchart LR\n  A[Start] --> B[Finish]\n" };
+    case "svg":
+      return {
+        "index.svg": `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 280">\n  <rect x="40" y="40" width="400" height="200" fill="none" stroke="currentColor" />\n</svg>\n`,
+      };
+    case "html":
+      return {
+        "index.html": `<!DOCTYPE html>\n<html lang="en">\n  <head>\n    <meta charset="UTF-8" />\n    <title>${html}</title>\n  </head>\n  <body>\n    <h1>${html}</h1>\n  </body>\n</html>\n`,
+      };
+    case "react":
+      return {
+        "App.tsx": `import React from "react";\n\nexport default function App() {\n  return <main className="p-10 text-2xl font-semibold">{${JSON.stringify(title)}}</main>;\n}\n`,
+      };
+    case "3d":
+      return ARTIFACT_TEMPLATES.find((t) => t.kind === "3d")!.files;
+  }
 }
 
 export const ARTIFACT_TEMPLATES: ArtifactTemplate[] = [
   {
     kind: "markdown",
-    label: "Markdown Doc",
+    label: "Document",
     ext: ".md",
     title: "Architecture RFC",
     files: {
@@ -39,7 +67,7 @@ $$
   },
   {
     kind: "react",
-    label: "React App",
+    label: "React app",
     ext: ".tsx",
     title: "Interactive Calculator",
     files: {
@@ -136,7 +164,7 @@ export default function App() {
   {
     kind: "deck",
     label: "Presentation",
-    ext: "deck",
+    ext: ".md slides",
     title: "Keynote Architecture Deck",
     files: {
       "slides.md": `# Navuln Atelier
@@ -180,7 +208,7 @@ A self-hosted interactive studio built for human + AI agent collaboration.
   },
   {
     kind: "3d",
-    label: "3D Scene",
+    label: "3D scene",
     ext: ".tsx",
     title: "Interactive 3D Assembly",
     files: {
@@ -235,7 +263,7 @@ export default function Scene() {
   },
   {
     kind: "svg",
-    label: "SVG Vector",
+    label: "SVG",
     ext: ".svg",
     title: "Architectural Schematic",
     files: {
@@ -250,7 +278,7 @@ export default function Scene() {
   },
   {
     kind: "html",
-    label: "HTML / JS",
+    label: "HTML page",
     ext: ".html",
     title: "Quick HTML Prototype",
     files: {

@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { BrandMark } from "../components/ui.js";
 import { api } from "../lib/api.js";
 
 interface LoginPageProps {
@@ -32,20 +33,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ appVersion, onSuccess }) =
         className="w-full max-w-xs border border-[var(--border)] p-6 flex flex-col gap-4"
       >
         <div className="flex items-center gap-2.5">
-          <div className="w-5 h-5 rounded-[2px] bg-[var(--accent)] text-[var(--accent-fg)] grid place-items-center">
-            <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
-              <path
-                d="M2.5 13.5L8 2.5L13.5 13.5M4.8 9.5H11.2"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </div>
+          <BrandMark />
           <span className="text-[14px] font-semibold tracking-tight">Navuln Atelier</span>
           {appVersion && (
-            <span className="mono text-[10px] px-1.5 py-0.5 border border-[var(--border)] text-[var(--fg-muted)] ml-auto">
+            <span className="mono text-[11px] px-1.5 py-0.5 border border-[var(--border)] text-[var(--fg-muted)] ml-auto">
               v{appVersion}
             </span>
           )}
@@ -62,11 +53,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ appVersion, onSuccess }) =
           required
           value={secret}
           onChange={(e) => setSecret(e.target.value)}
+          aria-label="Owner secret"
+          autoComplete="current-password"
           placeholder="ATELIER_OWNER_SECRET"
           className="sp-input"
         />
 
-        {error && <div className="mono text-[11px] text-[var(--danger)]">{error}</div>}
+        {error && <div role="alert" className="text-[12px] text-[var(--danger)]">{error}</div>}
 
         <button type="submit" disabled={busy} className="sp-btn sp-btn-solid w-full !py-2">
           {busy ? "Signing in…" : "Sign in"}

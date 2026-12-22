@@ -19,6 +19,8 @@ import {
   X,
 } from "lucide-react";
 
+import { useRenderedMarkdown } from "../lib/markdownEnhance.js";
+
 interface RevisionDiffViewProps {
   artifact: ArtifactDetail;
   fromVersion: number;
@@ -31,6 +33,8 @@ interface RevisionDiffViewProps {
   onViewSnapshot: (version: number) => void;
   onRestoreVersion: (version: number) => Promise<void>;
   onClose: () => void;
+  /** Loads images on lines that did not change. */
+  resolveUrl?: (href: string) => string | null;
 }
 
 type DiffScope = "full" | "changes";
@@ -109,6 +113,29 @@ function renderLightInline(text: string, keyPrefix: string): React.ReactNode {
   return parts.length === 1 ? parts[0] : parts;
 }
 
+/** Syntax `renderLightInline` leaves raw: images, links, wikilinks, footnotes, math. */
+const RICH_INLINE = /!?\[[^\]]*\]\(|\[\[|\[\^|\$[^\s]|\*[^*\s]|~~/;
+
+/**
+ * An unchanged line, rendered as it reads in the document. Changed lines keep their raw syntax,
+ * because there a link target or an image path may be exactly what changed.
+ */
+const UnchangedLine: React.FC<{ text: string; resolveUrl?: (href: string) => string | null }> = ({ text, resolveUrl }) => {
+  // Footnote definitions live elsewhere in the file, so a lone reference would not resolve.
+  const html = useRenderedMarkdown(text.replace(/\[\^([^\]\s]+)\]/g, "<sup>$1</sup>"), { resolveUrl });
+  const inner = html.match(/^<p[^>]*>([\s\S]*)<\/p>\s*$/)?.[1];
+  if (inner === undefined || inner.includes("<p")) return <>{renderLightInline(text, "u")}</>;
+  return <span dangerouslySetInnerHTML={{ __html: inner }} />;
+};
+
+/** Index of the row that closes the document's frontmatter, or -1. */
+function frontmatterEnd(rows: PairedDiffRow[]): number {
+  const text = (r: PairedDiffRow) => rowText(r).trim();
+  if (rows.length < 3 || text(rows[0]!) !== "---") return -1;
+  const end = rows.findIndex((r, i) => i > 0 && text(r) === "---");
+  return end > 1 && rows.slice(1, end).some((r) => /^[\w-]+\s*:/.test(text(r))) ? end : -1;
+}
+
 function renderInlineSegments(
   segments: InlineDiffSegment[],
   lightMarkdown: boolean,
@@ -160,6 +187,8 @@ function stripLeadingPrefix(
   return out;
 }
 
+const rowText = (r: PairedDiffRow) => (r.kind === "modified" ? r.newContent : r.content);
+
 function isTableRow(line: string): boolean {
   const t = line.trim();
   return t.startsWith("|") && t.includes("|", 1);
@@ -185,7 +214,17 @@ function buildSections(
   expandedBlocks: Set<number>,
   contextRadius = 3
 ): { sections: HunkSection[]; changeCount: number } {
-  const isChanged = (r: PairedDiffRow) => r.kind !== "context";
+  // A changed row takes its whole table along: split into pieces, the columns would no longer line up.
+  const inChangedTable = new Set<PairedDiffRow>();
+  for (let i = 0; i < rows.length; i++) {
+    let end = i;
+    while (end < rows.length && isTableRow(rowText(rows[end]!))) end++;
+    if (end === i) continue;
+    const table = rows.slice(i, end);
+    if (table.length <= 60 && table.some((r) => r.kind !== "context")) table.forEach((r) => inChangedTable.add(r));
+    i = end;
+  }
+  const isChanged = (r: PairedDiffRow) => r.kind !== "context" || inChangedTable.has(r);
 
   // Count distinct change hunks (contiguous runs of changed rows)
   const hunkIdByRow = new Map<number, number>();
@@ -313,6 +352,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
   onViewSnapshot,
   onRestoreVersion,
   onClose,
+  resolveUrl,
 }) => {
   const [scope, setScope] = useState<DiffScope>("full");
   const [activeFilePath, setActiveFilePath] = useState<string>("");
@@ -367,6 +407,11 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
 
   const codeFenceMask = useMemo(
     () => (supportsQuipMarkdown ? computeCodeFenceMask(pairedRows) : []),
+    [pairedRows, supportsQuipMarkdown]
+  );
+
+  const frontEnd = useMemo(
+    () => (supportsQuipMarkdown ? frontmatterEnd(pairedRows) : -1),
     [pairedRows, supportsQuipMarkdown]
   );
 
@@ -478,6 +523,15 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
       return <div key={absIdx} className="h-3" />;
     }
 
+    if (absIdx <= frontEnd && row.kind === "context") {
+      if (text.trim() === "---") return null;
+      return (
+        <div key={absIdx} className="pl-3.5 mono text-[12px] leading-relaxed text-[var(--fg-muted)]">
+          {text}
+        </div>
+      );
+    }
+
     // Horizontal rule
     if (/^\s*([-*_])\1{2,}\s*$/.test(text) && row.kind === "context") {
       return <hr key={absIdx} className="my-4 border-0 border-t border-[var(--border)]" />;
@@ -504,7 +558,11 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
       if (row.kind === "add") {
         return <ins className="sp-diff-ins">{renderLightInline(sliced, `a-${absIdx}`)}</ins>;
       }
-      return renderLightInline(sliced, `e-${absIdx}`);
+      return RICH_INLINE.test(sliced) ? (
+        <UnchangedLine text={sliced} resolveUrl={resolveUrl} />
+      ) : (
+        renderLightInline(sliced, `e-${absIdx}`)
+      );
     };
 
     // Headings (#, ##, ###, ####)
@@ -530,12 +588,17 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
     // Blockquotes
     const quoteMatch = text.match(/^>\s?/);
     if (quoteMatch) {
+      const callout = row.kind === "context" ? text.match(/^>\s*\[!(\w+)\][+-]?\s*(.*)$/) : null;
       return (
         <blockquote
           key={absIdx}
           className={`my-1.5 ml-1 border-l-2 border-[var(--border)] bg-[var(--bg-subtle)]/60 text-[var(--fg-muted)] ${rowCls}`}
         >
-          {renderBody(quoteMatch[0].length)}
+          {callout ? (
+            <strong>{callout[2] || callout[1]![0]!.toUpperCase() + callout[1]!.slice(1).toLowerCase()}</strong>
+          ) : (
+            renderBody(quoteMatch[0].length)
+          )}
         </blockquote>
       );
     }
@@ -544,14 +607,20 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
     const ulMatch = text.match(/^(\s*)[-*+]\s+/);
     if (ulMatch) {
       const indent = Math.min(3, Math.floor(ulMatch[1]!.length / 2));
+      // A ticked box is a change worth seeing as text, so only settled tasks get a checkbox.
+      const task = row.kind === "modified" ? null : text.slice(ulMatch[0].length).match(/^\[([ xX])\]\s+/);
       return (
         <div
           key={absIdx}
-          style={{ marginLeft: `${indent * 16}px` }}
+          style={{ marginLeft: `${indent * 22}px` }}
           className={`flex items-baseline gap-2 ${rowCls}`}
         >
-          <span className="text-[var(--fg-muted)] select-none shrink-0">•</span>
-          <div className="min-w-0 flex-1">{renderBody(ulMatch[0].length)}</div>
+          {task ? (
+            <input type="checkbox" className="md-task shrink-0" checked={task[1] !== " "} disabled readOnly />
+          ) : (
+            <span className="text-[var(--fg-muted)] select-none shrink-0">•</span>
+          )}
+          <div className="min-w-0 flex-1">{renderBody(ulMatch[0].length + (task?.[0].length ?? 0))}</div>
         </div>
       );
     }
@@ -563,7 +632,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
       return (
         <div
           key={absIdx}
-          style={{ marginLeft: `${indent * 16}px` }}
+          style={{ marginLeft: `${indent * 22}px` }}
           className={`flex items-baseline gap-2 ${rowCls}`}
         >
           <span className="mono text-[12px] text-[var(--fg-muted)] select-none shrink-0">
@@ -744,11 +813,11 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
         className={`flex items-stretch mono text-[12px] leading-[1.6] ${rowCls} border-b border-[var(--border-subtle)]/40`}
       >
         {!isPhone && (
-          <span className="w-10 px-1.5 text-right select-none text-[10px] text-[var(--fg-muted)] shrink-0 border-r border-[var(--border-subtle)]">
+          <span className="w-10 px-1.5 text-right select-none text-[11px] text-[var(--fg-muted)] shrink-0 border-r border-[var(--border-subtle)]">
             {oldNum}
           </span>
         )}
-        <span className="w-10 px-1.5 text-right select-none text-[10px] text-[var(--fg-muted)] shrink-0 border-r border-[var(--border-subtle)]">
+        <span className="w-10 px-1.5 text-right select-none text-[11px] text-[var(--fg-muted)] shrink-0 border-r border-[var(--border-subtle)]">
           {newNum || oldNum}
         </span>
         <span className={`w-5 text-center select-none shrink-0 ${markerCls}`}>{marker}</span>
@@ -777,7 +846,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
         {/* Row 1: Version Pickers + Stats + Actions */}
         <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-            <span className="inline-flex items-center gap-1 mono text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fg)]">
+            <span className="inline-flex items-center gap-1 mono text-[11px] font-semibold uppercase tracking-wider text-[var(--fg)]">
               <GitCompare size={12} />
               {!isPhone && <span>Changes</span>}
             </span>
@@ -830,7 +899,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
             <button
               type="button"
               onClick={() => onViewSnapshot(toVersion)}
-              className="sp-btn sp-btn-ghost !py-1 !px-2 !text-[10.5px]"
+              className="sp-btn sp-btn-ghost !py-1 !px-2 !text-[11px]"
               title={`Preview v${toVersion} cleanly without markup`}
             >
               <Eye size={11} />
@@ -848,7 +917,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
                     setRestoring(false);
                   }
                 }}
-                className="sp-btn sp-btn-solid !py-1 !px-2 !text-[10.5px]"
+                className="sp-btn sp-btn-solid !py-1 !px-2 !text-[11px]"
               >
                 <RotateCcw size={11} />
                 <span>{restoring ? "…" : `Restore v${toVersion}`}</span>
@@ -857,7 +926,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="sp-btn sp-btn-ghost !py-1 !px-2 !text-[10.5px]"
+              className="sp-btn sp-btn-ghost !py-1 !px-2 !text-[11px]"
               title="Close revision diff (Esc)"
               aria-label="Close diff"
             >
@@ -875,7 +944,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
                 type="button"
                 data-active={scope === "full"}
                 onClick={() => setScope("full")}
-                className="!py-0.5 !px-2 !text-[10.5px]"
+                className="!py-0.5 !px-2 !text-[11px]"
               >
                 Redline
               </button>
@@ -883,7 +952,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
                 type="button"
                 data-active={scope === "changes"}
                 onClick={() => setScope("changes")}
-                className="!py-0.5 !px-2 !text-[10.5px]"
+                className="!py-0.5 !px-2 !text-[11px]"
               >
                 Changes only
               </button>
@@ -895,7 +964,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
                   type="button"
                   data-active={renderMode === "quip"}
                   onClick={() => setRenderMode("quip")}
-                  className="!py-0.5 !px-2 !text-[10.5px] inline-flex items-center gap-1"
+                  className="!py-0.5 !px-2 !text-[11px] inline-flex items-center gap-1"
                   title="Quip-style formatted redline"
                 >
                   <FileText size={10} />
@@ -905,7 +974,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
                   type="button"
                   data-active={renderMode === "raw"}
                   onClick={() => setRenderMode("raw")}
-                  className="!py-0.5 !px-2 !text-[10.5px] inline-flex items-center gap-1"
+                  className="!py-0.5 !px-2 !text-[11px] inline-flex items-center gap-1"
                   title="Raw line-by-line source diff"
                 >
                   <Code2 size={10} />
@@ -915,7 +984,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
             )}
 
             {toRevisionMeta && !isPhone && (
-              <span className="mono text-[10px] text-[var(--fg-muted)] truncate max-w-[340px]">
+              <span className="mono text-[11px] text-[var(--fg-muted)] truncate max-w-[340px]">
                 v{toRevisionMeta.version} · {toRevisionMeta.authorLabel} ·{" "}
                 {formatRelativeTime(toRevisionMeta.createdAt)}
                 {toRevisionMeta.message ? ` — ${toRevisionMeta.message}` : ""}
@@ -925,7 +994,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
 
           {/* Change Hunk Stepper */}
           <div className="flex items-center gap-1 shrink-0">
-            <span className="mono text-[10.5px] text-[var(--fg-muted)] mr-1">
+            <span className="mono text-[11px] text-[var(--fg-muted)] mr-1">
               {changeCount === 0
                 ? "No changes"
                 : `${Math.min(activeHunk + 1, changeCount)} / ${changeCount} ${
@@ -965,7 +1034,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
                   key={f.path}
                   type="button"
                   onClick={() => setActiveFilePath(f.path)}
-                  className={`px-2 py-0.5 border mono text-[10.5px] inline-flex items-center gap-1.5 cursor-pointer shrink-0 ${
+                  className={`px-2 py-0.5 border mono text-[11px] inline-flex items-center gap-1.5 cursor-pointer shrink-0 ${
                     active
                       ? "border-[var(--fg)] bg-[var(--bg)] text-[var(--fg)] font-semibold"
                       : "border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)]"
@@ -1007,7 +1076,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <span className="mono text-[12px] font-semibold break-all">{activeFile.path}</span>
                 <span
-                  className="mono text-[10px] uppercase px-1.5 py-0.5 border border-[var(--border)] bg-[var(--bg)] shrink-0"
+                  className="mono text-[11px] uppercase px-1.5 py-0.5 border border-[var(--border)] bg-[var(--bg)] shrink-0"
                   style={{
                     color:
                       activeFile.status === "deleted"
@@ -1028,7 +1097,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
         ) : supportsQuipMarkdown && renderMode === "quip" ? (
           <article className="max-w-[820px] mx-auto px-4 sm:px-8 py-6 pb-20 sp-diff-prose">
             {/* Compact Legend */}
-            <div className="mb-5 pb-3 border-b border-[var(--border-subtle)] flex flex-wrap items-center gap-x-4 gap-y-1.5 mono text-[10.5px] text-[var(--fg-muted)]">
+            <div className="mb-5 pb-3 border-b border-[var(--border-subtle)] flex flex-wrap items-center gap-x-4 gap-y-1.5 mono text-[11px] text-[var(--fg-muted)]">
               <span className="inline-flex items-center gap-1.5">
                 <del className="sp-diff-del">removed text</del>
               </span>
@@ -1036,7 +1105,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
                 <ins className="sp-diff-ins">added text</ins>
               </span>
               {toRevisionMeta && isPhone && (
-                <span className="w-full text-[10px]">
+                <span className="w-full text-[11px]">
                   v{toRevisionMeta.version} · {toRevisionMeta.authorLabel} ·{" "}
                   {formatRelativeTime(toRevisionMeta.createdAt)}
                   {toRevisionMeta.message ? ` — ${toRevisionMeta.message}` : ""}
@@ -1093,7 +1162,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
               <div className="px-3 py-1.5 border-b border-[var(--border)] bg-[var(--bg-subtle)] flex items-center justify-between mono text-[11px]">
                 <span className="font-semibold truncate">{activeFile.path}</span>
                 <span className="flex items-center gap-2 shrink-0">
-                  <span className="uppercase text-[9.5px] text-[var(--fg-muted)]">
+                  <span className="uppercase text-[11px] text-[var(--fg-muted)]">
                     {activeFile.status}
                   </span>
                   <span style={{ color: "var(--diff-add-border)" }}>+{activeFile.additions}</span>
@@ -1114,7 +1183,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
                           return next;
                         })
                       }
-                      className="w-full py-1.5 px-3 border-b border-[var(--border)] bg-[var(--bg-subtle)] hover:bg-[var(--bg)] mono text-[10.5px] text-[var(--fg-muted)] hover:text-[var(--fg)] text-center cursor-pointer"
+                      className="w-full py-1.5 px-3 border-b border-[var(--border)] bg-[var(--bg-subtle)] hover:bg-[var(--bg)] mono text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg)] text-center cursor-pointer"
                     >
                       ⋯ {sec.rows.length} unchanged {sec.rows.length === 1 ? "line" : "lines"} —
                       click to expand ⋯

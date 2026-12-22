@@ -31,6 +31,26 @@ const MIME_BY_EXT: Record<string, string> = {
   ".wasm": "application/wasm",
 };
 
+const COMPRESSIBLE = /^(text\/(?!event-stream)|application\/(javascript|json|manifest\+json)|image\/svg)/;
+
+function acceptsGzip(req: Request): boolean {
+  return (req.headers.get("accept-encoding") ?? "").includes("gzip");
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]!);
+}
+
+const KIND_LABEL: Record<string, string> = {
+  markdown: "Document",
+  react: "Interactive app",
+  html: "Interactive page",
+  deck: "Slide deck",
+  mermaid: "Diagram",
+  svg: "Vector graphic",
+  "3d": "3D scene",
+};
+
 export interface AtelierAppContext {
   app: Hono;
   repo: AtelierRepository;
@@ -44,7 +64,16 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
   const db = openDatabase(config.dbPath);
   const repo = new AtelierRepository(db, config.blobsDir, config.maxAssetBytes);
   const collab = new CollabHub(repo);
-  const events = new ArtifactEventBus();
+  const events = new ArtifactEventBus(db);
+  collab.onHumanRevision = (artifactId, version, authorLabel, message) => {
+    events.publish(artifactId, {
+      type: "revision_created",
+      authorType: "human",
+      authorLabel,
+      payload: { version, message },
+    });
+  };
+  collab.onPresenceChange = () => events.pingWorkspace();
 
   const app = new Hono();
 
@@ -55,6 +84,25 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
     c.header("Referrer-Policy", "no-referrer");
   });
 
+  // Large documents and diffs compress ~5x, which matters on a phone over a tailnet.
+  app.use("/api/*", async (c, next) => {
+    await next();
+    const type = c.res.headers.get("content-type") ?? "";
+    if (!c.res.body || c.res.headers.has("content-encoding")) return;
+    if (!acceptsGzip(c.req.raw) || !COMPRESSIBLE.test(type)) return;
+    const body = new Uint8Array(await c.res.arrayBuffer());
+    const headers = new Headers(c.res.headers);
+    const { status } = c.res;
+    const compress = body.byteLength > 2048;
+    if (compress) {
+      headers.set("content-encoding", "gzip");
+      headers.append("vary", "Accept-Encoding");
+      headers.delete("content-length");
+    }
+    c.res = undefined;
+    c.res = new Response(compress ? Bun.gzipSync(body) : body, { status, headers });
+  });
+
   // Strict origin-checked CORS (never reflects arbitrary origins with credentials)
   app.use(
     "/api/*",
@@ -63,7 +111,7 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
         if (!origin) return "";
         return isOriginAllowed(origin, config, c.req.header("host")) ? origin : "";
       },
-      allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+      allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
       allowHeaders: ["Content-Type", "Authorization"],
       credentials: true,
     })
@@ -75,6 +123,21 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
   // Serve built React SPA and Vite `/assets/*` bundles cleanly
   const distRoot = resolve(config.webDistDir);
   const distPrefix = distRoot.endsWith(sep) ? distRoot : distRoot + sep;
+
+  /** Gzipped static bundles keyed by path; hashed filenames never change content. */
+  const gzipCache = new Map<string, Uint8Array<ArrayBuffer>>();
+  const staticBody = (req: Request, path: string, headers: Record<string, string>): Response => {
+    const raw = new Uint8Array(readFileSync(path));
+    if (!acceptsGzip(req) || !COMPRESSIBLE.test(headers["content-type"] ?? "")) {
+      return new Response(raw, { headers });
+    }
+    const key = `${path}:${statSync(path).mtimeMs}`;
+    let gz = gzipCache.get(key);
+    if (!gz) gzipCache.set(key, (gz = Bun.gzipSync(raw)));
+    return new Response(gz, {
+      headers: { ...headers, "content-encoding": "gzip", vary: "Accept-Encoding" },
+    });
+  };
 
   app.get("*", (c) => {
     const reqPath = new URL(c.req.url).pathname;
@@ -98,15 +161,13 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
         statSync(candidate).isFile()
       ) {
         const ext = extname(candidate).toLowerCase();
-        return new Response(readFileSync(candidate), {
-          headers: {
-            "content-type": MIME_BY_EXT[ext] ?? "application/octet-stream",
-            "x-content-type-options": "nosniff",
-            "referrer-policy": "no-referrer",
-            "cache-control": safeRel.startsWith("assets/")
-              ? "public, max-age=31536000, immutable"
-              : "no-cache",
-          },
+        return staticBody(c.req.raw, candidate, {
+          "content-type": MIME_BY_EXT[ext] ?? "application/octet-stream",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "no-referrer",
+          "cache-control": safeRel.startsWith("assets/")
+            ? "public, max-age=31536000, immutable"
+            : "no-cache",
         });
       }
       // Missing Vite static asset should 404 rather than silently returning index.html
@@ -117,11 +178,28 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
 
     const indexPath = join(distRoot, "index.html");
     if (existsSync(indexPath)) {
-      return new Response(readFileSync(indexPath), {
+      let html = readFileSync(indexPath, "utf8");
+      // Link unfurls (Slack, iMessage, Discord) never run JS, so shares carry their title in the HTML.
+      const shareSlug = reqPath.match(/^\/s\/([a-z0-9-]+)\/?$/i)?.[1];
+      const shared = shareSlug ? repo.getPublicArtifact(shareSlug) : null;
+      if (shared) {
+        const title = escapeHtml(shared.title);
+        const description = `${KIND_LABEL[shared.kind] ?? "Artifact"} shared from Navuln Atelier`;
+        html = html.replace(
+          /<title>[^<]*<\/title>/,
+          () =>
+            `<title>${title}</title>\n    <meta property="og:title" content="${title}" />\n` +
+            `    <meta property="og:type" content="article" />\n` +
+            `    <meta property="og:description" content="${description}" />\n` +
+            (shared.visibility === "unlisted" ? `    <meta name="robots" content="noindex" />\n` : "")
+        );
+      }
+      return new Response(html, {
         headers: {
           "content-type": "text/html; charset=utf-8",
           "x-content-type-options": "nosniff",
           "referrer-policy": "no-referrer",
+          "cache-control": "no-cache",
         },
       });
     }

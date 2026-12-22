@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { ChevronLeft, ChevronRight, Grid, Maximize2, Minimize2 } from "lucide-react";
 import type { AnnotationAnchor, AnnotationThread } from "@atelier/shared";
-import { renderSafeMarkdown, splitMarkdownSlides } from "../lib/markdown.js";
+import { splitMarkdownSlides } from "../lib/markdown.js";
+import { useMarkdownEnhancements, useRenderedMarkdown } from "../lib/markdownEnhance.js";
+import { isDialogOpen } from "./ui.js";
 import { colorForAuthor, shortActorLabel } from "../lib/actor.js";
 
 interface DeckViewProps {
@@ -15,7 +18,18 @@ interface DeckViewProps {
   onSlideChange: (idx: number) => void;
   onPickAnchor?: (anchor: AnnotationAnchor) => void;
   onSelectAnnotation?: (id: string) => void;
+  /** Maps asset names and `@project/` paths to URLs. Must be referentially stable. */
+  resolveUrl?: (href: string) => string | null;
 }
+
+const SlideHtml: React.FC<Pick<DeckViewProps, "resolveUrl"> & { markdown: string; className: string }> = ({
+  markdown,
+  resolveUrl,
+  className,
+}) => {
+  const html = useRenderedMarkdown(markdown, { resolveUrl });
+  return <div className={className} dangerouslySetInnerHTML={{ __html: html }} />;
+};
 
 export const DeckView: React.FC<DeckViewProps> = ({
   markdown,
@@ -28,6 +42,7 @@ export const DeckView: React.FC<DeckViewProps> = ({
   onSlideChange,
   onPickAnchor,
   onSelectAnnotation,
+  resolveUrl,
 }) => {
   const outerRef = useRef<HTMLDivElement>(null);
   const slideStageRef = useRef<HTMLDivElement>(null);
@@ -38,51 +53,28 @@ export const DeckView: React.FC<DeckViewProps> = ({
 
   const slides = useMemo(() => splitMarkdownSlides(markdown), [markdown]);
   const safeIdx = Math.min(Math.max(0, slideIndex), slides.length - 1);
-  const slideHtml = useMemo(() => renderSafeMarkdown(slides[safeIdx] ?? ""), [slides, safeIdx]);
+  const slideHtml = useRenderedMarkdown(slides[safeIdx] ?? "", { resolveUrl });
+  useMarkdownEnhancements(slideStageRef, slideHtml, theme);
 
-  // Render embedded Mermaid blocks on the active slide
+  // Printing a deck gives one page per slide, not a screenshot of the current one.
+  const [printing, setPrinting] = useState(false);
   useEffect(() => {
-    const root = slideStageRef.current;
-    if (!root) return;
-    const nodes = root.querySelectorAll<HTMLElement>(".atelier-mermaid");
-    if (nodes.length === 0) return;
-
-    let cancelled = false;
-    import("mermaid").then(({ default: mermaid }) => {
-      if (cancelled) return;
-      mermaid.initialize({
-        startOnLoad: false,
-        theme: theme === "dark" ? "dark" : "neutral",
-        securityLevel: "strict",
-        htmlLabels: false,
-        flowchart: { htmlLabels: false },
-      });
-      nodes.forEach(async (el, idx) => {
-        const code = decodeURIComponent(el.dataset.mermaid ?? "");
-        if (!code) return;
-        try {
-          const { svg } = await mermaid.render(`deck-mmd-${Date.now()}-${idx}`, code);
-          if (!cancelled) el.innerHTML = svg;
-        } catch {
-          if (!cancelled) {
-            const pre = document.createElement("pre");
-            pre.textContent = code;
-            el.replaceChildren(pre);
-          }
-        }
-      });
-    });
+    const before = () => flushSync(() => setPrinting(true));
+    const after = () => setPrinting(false);
+    window.addEventListener("beforeprint", before);
+    window.addEventListener("afterprint", after);
     return () => {
-      cancelled = true;
+      window.removeEventListener("beforeprint", before);
+      window.removeEventListener("afterprint", after);
     };
-  }, [slideHtml, theme]);
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || target?.isContentEditable) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || isDialogOpen()) return;
 
       if (e.key === "Escape" && gridOpen) {
         e.preventDefault();
@@ -150,6 +142,16 @@ export const DeckView: React.FC<DeckViewProps> = ({
 
   const progressPct = ((safeIdx + 1) / Math.max(1, slides.length)) * 100;
 
+  if (printing) {
+    return (
+      <div>
+        {slides.map((s, i) => (
+          <SlideHtml key={i} markdown={s} resolveUrl={resolveUrl} className="swiss-prose print-slide" />
+        ))}
+      </div>
+    );
+  }
+
   return (
     <div
       ref={outerRef}
@@ -179,13 +181,10 @@ export const DeckView: React.FC<DeckViewProps> = ({
                 idx === safeIdx ? "border-[var(--fg)] ring-1 ring-[var(--fg)]" : "border-[var(--border)]"
               }`}
             >
-              <div className="mono text-[10px] text-[var(--fg-muted)] mb-2">
+              <div className="mono text-[11px] text-[var(--fg-muted)] mb-2">
                 SLIDE {String(idx + 1).padStart(2, "0")}
               </div>
-              <div
-                className="text-xs line-clamp-5 text-[var(--fg)]"
-                dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(s) }}
-              />
+              <SlideHtml markdown={s} resolveUrl={resolveUrl} className="text-xs line-clamp-5 text-[var(--fg)]" />
             </button>
           ))}
         </div>
@@ -199,7 +198,7 @@ export const DeckView: React.FC<DeckViewProps> = ({
         >
           {/* my-auto prevents flexbox top clipping on tall slides; pins anchor inside slide content so they scroll with tall slides */}
           <div ref={slideContentRef} className="relative w-full max-w-3xl mx-auto my-auto">
-            <div className="mono text-[10.5px] uppercase tracking-widest text-[var(--fg-muted)] mb-4">
+            <div className="mono text-[11px] uppercase tracking-widest text-[var(--fg-muted)] mb-4">
               SLIDE {String(safeIdx + 1).padStart(2, "0")} / {String(slides.length).padStart(2, "0")}
             </div>
             <div

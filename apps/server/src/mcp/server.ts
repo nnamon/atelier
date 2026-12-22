@@ -11,6 +11,7 @@ import {
   VisibilitySchema,
   formatFeedbackPrompt,
   normalizeFilePath,
+  type ProjectFile,
 } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
 import {
@@ -19,11 +20,12 @@ import {
   inferMimeFromFilename,
   type AtelierRepository,
 } from "../db/repository.js";
+import type { ArtifactEventBus, ArtifactEventType } from "../collab/events.js";
 import type { CollabHub } from "../collab/rooms.js";
 
 function okJson(data: unknown) {
   return {
-    content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
+    content: [{ type: "text" as const, text: JSON.stringify(data) }],
   };
 }
 
@@ -32,6 +34,17 @@ function errText(message: string) {
     isError: true,
     content: [{ type: "text" as const, text: message }],
   };
+}
+
+function markdownHeadings(content: string): Array<{ line: number; level: number; text: string }> {
+  const out: Array<{ line: number; level: number; text: string }> = [];
+  let inFence = false;
+  content.split("\n").forEach((text, i) => {
+    if (/^\s*(```|~~~)/.test(text)) inFence = !inFence;
+    const m = inFence ? null : text.match(/^(#{1,6})\s+(.+?)\s*#*$/);
+    if (m) out.push({ line: i + 1, level: m[1]!.length, text: m[2]! });
+  });
+  return out;
 }
 
 function buildConflictSnippet(content: string, targetText?: string): string {
@@ -71,12 +84,27 @@ function isInsideAllowedRoot(realPath: string, roots: string[]): boolean {
 export function createAtelierMcpServer(
   repo: AtelierRepository,
   collab: CollabHub,
-  config: AtelierConfig
+  config: AtelierConfig,
+  events: ArtifactEventBus
 ): McpServer {
-  const server = new McpServer({
-    name: "navuln-atelier",
-    version: ATELIER_VERSION,
-  });
+  const server = new McpServer(
+    { name: "navuln-atelier", version: ATELIER_VERSION },
+    {
+      instructions:
+        "Atelier holds versioned, co-edited artifacts. Group related artifacts by passing the same `project`; " +
+        "put data, images, or modules several artifacts need in `project_files` and reference them as " +
+        "`@project/<path>` instead of copying them into each one. Link artifacts with `[[slug]]` in Markdown. " +
+        "Prefer `patch_artifact` over full rewrites, and read large artifacts with `outline` or `lines` first.",
+    }
+  );
+
+  const publish = (
+    artifactId: string,
+    type: ArtifactEventType,
+    authorLabel: string,
+    payload?: Record<string, unknown>
+  ) => events.publish(artifactId, { type, authorType: "agent", authorLabel, payload });
+  const projectUrlFor = (slug: string) => `${config.publicUrl}/p/${slug}`;
 
   const studioUrlFor = (slug: string) => `${config.publicUrl}/a/${slug}`;
   const shareUrlFor = (slug: string) => `${config.publicUrl}/s/${slug}`;
@@ -91,7 +119,7 @@ export function createAtelierMcpServer(
       files: z.record(z.string(), z.string()).optional().describe("Multi-file map, e.g. {'App.tsx': '...', 'data.json': '...'}"),
       entryFile: z.string().optional(),
       slug: SlugSchema.optional(),
-      project: z.string().optional().describe("Optional T3 Code project name for grouping."),
+      project: z.string().optional().describe("Project slug or name. Created on first use; artifacts in a project can share files via @project/<path>."),
       threadId: z.string().optional().describe("Optional T3 Code thread ID to link feedback back."),
       tags: z.array(z.string()).optional(),
       visibility: VisibilitySchema.default("private"),
@@ -118,6 +146,7 @@ export function createAtelierMcpServer(
           status: args.status,
         });
 
+        publish(artifact.id, "artifact_created", args.authorLabel);
         collab.touchAgentPresence(artifact.id, {
           label: args.authorLabel,
           status: args.status ?? `Created ${artifact.entryFile}`,
@@ -132,6 +161,8 @@ export function createAtelierMcpServer(
           entryFile: artifact.entryFile,
           version: artifact.latestVersion,
           visibility: artifact.visibility,
+          project: artifact.project,
+          projectUrl: artifact.project ? projectUrlFor(artifact.project) : null,
           studioUrl: studioUrlFor(artifact.slug),
           embedUrl: `${studioUrlFor(artifact.slug)}?embed=1`,
           shareUrl: artifact.visibility === "private" ? null : shareUrlFor(artifact.slug),
@@ -192,8 +223,13 @@ export function createAtelierMcpServer(
         if (createdRevision) {
           collab.syncExternalFilesToRoom(updated.id, updated.files, `agent:${args.authorLabel}`);
           collab.broadcastEvent(updated.id, "revision_created", updated.latestVersion, args.authorLabel);
+          publish(updated.id, "revision_created", args.authorLabel, {
+            version: updated.latestVersion,
+            message: args.message,
+          });
         } else {
           collab.broadcastEvent(updated.id, "meta_updated", updated.latestVersion, args.authorLabel);
+          events.pingWorkspace();
         }
 
         collab.touchAgentPresence(updated.id, {
@@ -287,6 +323,10 @@ export function createAtelierMcpServer(
           patched.artifact.latestVersion,
           args.authorLabel
         );
+        publish(patched.artifact.id, "revision_created", args.authorLabel, {
+          version: patched.artifact.latestVersion,
+          message: args.message,
+        });
 
         return okJson({
           id: patched.artifact.id,
@@ -309,10 +349,16 @@ export function createAtelierMcpServer(
 
   server.tool(
     "get_artifact",
-    "Read an artifact's metadata, latest (or specific version) file contents, revision history, and attached assets.",
+    "Read an artifact: metadata, file contents, recent revisions, assets, shared project files, and backlinks. For large files pass `outline: true` first (headings with line numbers and file sizes, no contents), then `filePath` + `lines`.",
     {
       idOrSlug: z.string().min(1),
       version: z.number().int().positive().optional(),
+      filePath: z.string().optional().describe("Return only this file."),
+      lines: z
+        .object({ from: z.number().int().min(1), to: z.number().int().min(1) })
+        .optional()
+        .describe("1-based inclusive line range of `filePath` (or the entry file)."),
+      outline: z.boolean().default(false).describe("Omit contents; return file sizes and Markdown headings."),
       authorLabel: z.string().default("T3 Agent"),
     },
     async (args) => {
@@ -320,27 +366,68 @@ export function createAtelierMcpServer(
       if (!artifact) return errText(`Artifact not found: ${args.idOrSlug}`);
 
       const liveFiles = args.version === undefined ? collab.getLiveFiles(artifact.id) : null;
+      const files = liveFiles ?? artifact.files;
       collab.touchAgentPresence(artifact.id, {
         label: args.authorLabel,
-        status: `Reading ${artifact.entryFile}`,
+        status: `Reading ${args.filePath ?? artifact.entryFile}`,
         activeFile: artifact.entryFile,
+        activeLine: args.lines?.from,
       });
 
-      return okJson({
-        ...artifact,
-        files: liveFiles ?? artifact.files,
+      const target = args.filePath ?? (args.lines ? artifact.entryFile : undefined);
+      if (target !== undefined && files[target] === undefined) {
+        return errText(`File "${target}" not found. Available files: ${Object.keys(files).join(", ")}`);
+      }
+      const urls = {
         studioUrl: studioUrlFor(artifact.slug),
         embedUrl: `${studioUrlFor(artifact.slug)}?embed=1`,
         shareUrl: artifact.visibility === "private" ? null : shareUrlFor(artifact.slug),
+      };
+
+      if (target !== undefined && args.lines) {
+        const all = files[target]!.split("\n");
+        return okJson({
+          slug: artifact.slug,
+          version: artifact.viewingVersion,
+          filePath: target,
+          totalLines: all.length,
+          lines: args.lines,
+          content: all.slice(args.lines.from - 1, args.lines.to).join("\n"),
+        });
+      }
+      if (args.outline) {
+        return okJson({
+          ...artifact,
+          ...urls,
+          revisions: artifact.revisions.slice(0, 5),
+          files: Object.fromEntries(
+            Object.entries(files).map(([path, content]) => [
+              path,
+              {
+                lines: content.split("\n").length,
+                bytes: Buffer.byteLength(content),
+                headings: /\.mdx?$/i.test(path) ? markdownHeadings(content) : undefined,
+              },
+            ])
+          ),
+        });
+      }
+      return okJson({
+        ...artifact,
+        // Full history is rarely needed and can dwarf the content; `get_diff` covers older versions.
+        revisions: artifact.revisions.slice(0, 20),
+        revisionCount: artifact.revisions.length,
+        files: target !== undefined ? { [target]: files[target] } : files,
+        ...urls,
       });
     }
   );
 
   server.tool(
     "list_artifacts",
-    "List artifacts in Navuln Atelier, optionally filtered by project, T3 Code threadId, artifact kind, or search query.",
+    "List or search artifacts. `query` is a full-text search over titles, slugs, tags, and contents (terms are ANDed) and returns a matching snippet.",
     {
-      project: z.string().optional(),
+      project: z.string().optional().describe("Project slug or name."),
       threadId: z.string().optional(),
       kind: ArtifactKindSchema.optional(),
       query: z.string().optional(),
@@ -352,6 +439,7 @@ export function createAtelierMcpServer(
         count: items.length,
         artifacts: items.map((a) => ({
           ...a,
+          snippet: a.snippet?.replace(/[\u0001\u0002]/g, "**"),
           studioUrl: studioUrlFor(a.slug),
           shareUrl: a.visibility === "private" ? null : shareUrlFor(a.slug),
         })),
@@ -361,13 +449,119 @@ export function createAtelierMcpServer(
 
   server.tool(
     "delete_artifact",
-    "Permanently delete an artifact and its revisions/comments.",
+    "Move an artifact to Trash. The user can restore it from the library for 30 days, after which it is purged.",
     { idOrSlug: z.string().min(1) },
     async (args) => {
-      const deleted = repo.deleteArtifact(args.idOrSlug);
-      if (!deleted) return errText(`Artifact not found: ${args.idOrSlug}`);
-      collab.evictRoom(deleted.id);
-      return okJson({ deleted: true, id: deleted.id });
+      const row = repo.findArtifactRow(args.idOrSlug);
+      if (!row) return errText(`Artifact not found: ${args.idOrSlug}`);
+      collab.flushHumanCheckpoint(row.id, "Human edit before moving to Trash");
+      repo.trashArtifact(row.id);
+      collab.broadcastEvent(row.id, "trashed");
+      collab.evictRoom(row.id);
+      events.pingWorkspace();
+      return okJson({ deleted: true, id: row.id, restorableForDays: 30 });
+    }
+  );
+
+  server.tool(
+    "duplicate_artifact",
+    "Copy an artifact's latest files and assets into a new private artifact, e.g. to explore a variant without touching the original.",
+    {
+      idOrSlug: z.string().min(1),
+      title: z.string().min(1).max(200).optional(),
+      authorLabel: z.string().default("T3 Agent"),
+    },
+    async (args) => {
+      const row = repo.findArtifactRow(args.idOrSlug);
+      if (!row) return errText(`Artifact not found: ${args.idOrSlug}`);
+      const copy = repo.duplicateArtifact(row.id, {
+        title: args.title,
+        authorType: "agent",
+        authorLabel: args.authorLabel,
+        files: collab.getLiveFiles(row.id) ?? undefined,
+      })!;
+      publish(copy.id, "artifact_created", args.authorLabel);
+      return okJson({ id: copy.id, slug: copy.slug, title: copy.title, studioUrl: studioUrlFor(copy.slug) });
+    }
+  );
+
+  server.tool(
+    "list_projects",
+    "List projects with their description and artifact / shared-file / open-comment counts.",
+    {},
+    async () =>
+      okJson({ projects: repo.projects.list().map((p) => ({ ...p, url: projectUrlFor(p.slug) })) })
+  );
+
+  server.tool(
+    "manage_project",
+    "Create a project, or change its name/description. Slugs are permanent. (Deleting is left to the user in the UI.)",
+    {
+      project: z.string().min(1).describe("Slug or name. Created when it does not exist."),
+      name: z.string().min(1).max(120).optional(),
+      description: z.string().max(2000).optional().describe("One or two sentences on what belongs here."),
+    },
+    async (args) => {
+      const slug = repo.projects.ensure(args.project);
+      const project = repo.projects.update(slug, { name: args.name, description: args.description })!;
+      events.pingWorkspace();
+      return okJson({ ...project, url: projectUrlFor(project.slug) });
+    }
+  );
+
+  server.tool(
+    "project_files",
+    "Manage files shared by every artifact in a project. Reference them as `@project/<path>`: import text/JSON/TS modules in React/3D (`import data from \"@project/data.json\"`), use as src/href in HTML, as image or link targets in Markdown, or call `window.atelier.project.url(path)` at runtime.",
+    {
+      project: z.string().min(1).describe("Project slug or name. `put` creates it when missing."),
+      op: z.enum(["list", "get", "put", "delete"]).default("list"),
+      path: z.string().optional().describe("Required for get/put/delete, e.g. `data/metrics.json`."),
+      content: z.string().optional().describe("Text content for `put`."),
+      base64: z.string().optional().describe("Binary content for `put`."),
+      authorLabel: z.string().default("T3 Agent"),
+    },
+    async (args) => {
+      try {
+        const slug = args.op === "put" ? repo.projects.ensure(args.project) : repo.projects.resolveSlug(args.project);
+        if (!slug) return errText(`Project not found: ${args.project}`);
+        const describe = (f: ProjectFile) => ({
+          path: f.path,
+          reference: `@project/${f.path}`,
+          mimeType: f.mimeType,
+          byteSize: f.byteSize,
+          updatedAt: f.updatedAt,
+        });
+        if (args.op === "list") return okJson({ project: slug, files: repo.projects.listFiles(slug).map(describe) });
+        if (!args.path) return errText("`path` is required for get/put/delete.");
+        if (args.op === "get") {
+          const found = repo.projects.readFile(slug, args.path);
+          if (!found) return errText(`File not found: ${args.path}`);
+          return okJson({
+            ...describe(found.file),
+            ...(found.file.isText
+              ? { content: Buffer.from(found.bytes).toString("utf8") }
+              : { url: `${config.publicUrl}${found.file.url}` }),
+          });
+        }
+        let result: unknown;
+        if (args.op === "put") {
+          if (args.content === undefined && args.base64 === undefined) {
+            return errText("Provide `content` or `base64` for put.");
+          }
+          const bytes = new Uint8Array(
+            args.content !== undefined ? Buffer.from(args.content, "utf8") : Buffer.from(args.base64!, "base64")
+          );
+          result = describe(repo.projects.putFile(slug, args.path, bytes, args.authorLabel));
+        } else {
+          if (!repo.projects.deleteFile(slug, args.path)) return errText(`File not found: ${args.path}`);
+          result = { deleted: true, path: args.path };
+        }
+        for (const a of repo.listArtifacts({ project: slug })) collab.broadcastEvent(a.id, "asset_updated");
+        events.pingWorkspace();
+        return okJson(result);
+      } catch (err) {
+        return errText(err instanceof Error ? err.message : String(err));
+      }
     }
   );
 
@@ -387,6 +581,10 @@ export function createAtelierMcpServer(
       if (!restored) return errText(`Revision v${args.version} not found.`);
       collab.syncExternalFilesToRoom(restored.id, restored.files, `agent:${args.authorLabel}`);
       collab.broadcastEvent(restored.id, "revision_created", restored.latestVersion, args.authorLabel);
+      publish(restored.id, "revision_created", args.authorLabel, {
+        version: restored.latestVersion,
+        message: `Restored v${args.version}`,
+      });
       return okJson({ id: restored.id, slug: restored.slug, version: restored.latestVersion });
     }
   );
@@ -516,6 +714,7 @@ export function createAtelierMcpServer(
         status: "Left a comment",
         activeView: "review",
       });
+      publish(thread.artifactId, "annotation_created", args.authorLabel, { annotationId: thread.id, body: thread.body });
       collab.broadcastEvent(thread.artifactId, "annotation_updated", undefined, args.authorLabel);
       return okJson(thread);
     }
@@ -542,6 +741,7 @@ export function createAtelierMcpServer(
         status: "Replied to comment",
         activeView: "review",
       });
+      publish(thread.artifactId, "annotation_replied", args.authorLabel, { annotationId: thread.id, body: args.body });
       collab.broadcastEvent(thread.artifactId, "annotation_updated", undefined, args.authorLabel);
       return okJson(thread);
     }
@@ -569,6 +769,11 @@ export function createAtelierMcpServer(
         label: args.authorLabel,
         status: args.resolved ? "Resolved comment" : "Reopened comment",
         activeView: "review",
+      });
+      publish(thread.artifactId, "annotation_resolved", args.authorLabel, {
+        annotationId: thread.id,
+        resolved: args.resolved,
+        note: args.note,
       });
       collab.broadcastEvent(thread.artifactId, "annotation_updated", undefined, args.authorLabel);
       return okJson(thread);
@@ -695,9 +900,10 @@ export async function handleMcpHttpRequest(
   req: Request,
   repo: AtelierRepository,
   collab: CollabHub,
-  config: AtelierConfig
+  config: AtelierConfig,
+  events: ArtifactEventBus
 ): Promise<Response> {
-  const server = createAtelierMcpServer(repo, collab, config);
+  const server = createAtelierMcpServer(repo, collab, config, events);
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,

@@ -35,7 +35,8 @@ export type ServerWsMessage =
         | "feedback_dispatched"
         | "asset_updated"
         | "kv_updated"
-        | "meta_updated";
+        | "meta_updated"
+        | "trashed";
       artifactId: string;
       version?: number;
       actorLabel?: string;

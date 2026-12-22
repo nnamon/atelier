@@ -79,6 +79,7 @@ export const UpdateArtifactInputSchema = z.object({
   kind: ArtifactKindSchema.optional(),
   entryFile: z.string().optional(),
   project: z.string().max(120).nullable().optional(),
+  starred: z.boolean().optional(),
   threadId: z.string().max(120).nullable().optional(),
   tags: z.array(z.string().min(1).max(40)).max(20).optional(),
   files: z.record(z.string(), z.string()).optional(),
@@ -111,6 +112,8 @@ export type PatchArtifactInput = z.infer<typeof PatchArtifactInputSchema>;
 export const SetShareInputSchema = z.object({
   visibility: VisibilitySchema,
   slug: SlugSchema.optional(),
+  /** Let public viewers open older versions with `?v=N`. Off by default. */
+  shareHistory: z.boolean().optional(),
 });
 export type SetShareInput = z.infer<typeof SetShareInputSchema>;
 
@@ -236,6 +239,77 @@ export const KvEntrySchema = z.object({
 });
 export type KvEntry = z.infer<typeof KvEntrySchema>;
 
+// -------------------- Projects --------------------
+
+export const ProjectFileSchema = z.object({
+  id: z.string(),
+  path: z.string(),
+  mimeType: z.string(),
+  byteSize: z.number().int(),
+  sha256: z.string(),
+  isText: z.boolean(),
+  url: z.string(),
+  authorLabel: z.string(),
+  updatedAt: z.string(),
+});
+export type ProjectFile = z.infer<typeof ProjectFileSchema>;
+
+export const ProjectSummarySchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  description: z.string(),
+  artifactCount: z.number().int(),
+  fileCount: z.number().int(),
+  openAnnotationCount: z.number().int(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ProjectSummary = z.infer<typeof ProjectSummarySchema>;
+
+export const CreateProjectInputSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  slug: SlugSchema.optional(),
+  description: z.string().max(2000).optional(),
+});
+export type CreateProjectInput = z.infer<typeof CreateProjectInputSchema>;
+
+export const UpdateProjectInputSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  description: z.string().max(2000).optional(),
+});
+export type UpdateProjectInput = z.infer<typeof UpdateProjectInputSchema>;
+
+export const BacklinkSchema = z.object({
+  slug: z.string(),
+  title: z.string(),
+  kind: ArtifactKindSchema,
+});
+export type Backlink = z.infer<typeof BacklinkSchema>;
+
+export const ActivityItemSchema = z.object({
+  seq: z.number().int(),
+  type: z.string(),
+  artifactId: z.string(),
+  artifactSlug: z.string(),
+  artifactTitle: z.string(),
+  artifactKind: ArtifactKindSchema,
+  project: z.string().nullable(),
+  authorType: AuthorTypeSchema,
+  authorLabel: z.string(),
+  payload: z.record(z.string(), z.unknown()).optional(),
+  createdAt: z.string(),
+});
+export type ActivityItem = z.infer<typeof ActivityItemSchema>;
+
+export const InboxThreadSchema = AnnotationThreadSchema.extend({
+  artifactSlug: z.string(),
+  artifactTitle: z.string(),
+  artifactKind: ArtifactKindSchema,
+  project: z.string().nullable(),
+});
+export type InboxThread = z.infer<typeof InboxThreadSchema>;
+
 export const ArtifactSummarySchema = z.object({
   id: z.string(),
   slug: z.string(),
@@ -248,6 +322,13 @@ export const ArtifactSummarySchema = z.object({
   visibility: VisibilitySchema,
   latestVersion: z.number().int(),
   openAnnotationCount: z.number().int(),
+  starred: z.boolean(),
+  /** Set while the artifact sits in Trash; trashed artifacts are hidden everywhere else. */
+  deletedAt: z.string().nullable(),
+  lastAuthorType: AuthorTypeSchema.nullable(),
+  lastAuthorLabel: z.string().nullable(),
+  /** Full-text match excerpt; matched runs are wrapped in \u0001 … \u0002. Only present on searches. */
+  snippet: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -259,6 +340,11 @@ export const ArtifactDetailSchema = ArtifactSummarySchema.extend({
   files: z.record(z.string(), z.string()),
   revisions: z.array(RevisionSummarySchema),
   assets: z.array(AssetSchema),
+  /** Files shared by every artifact in the same project, referenced as `@project/<path>`. */
+  projectFiles: z.array(ProjectFileSchema),
+  /** Other artifacts that link here via `[[slug]]` or `/a/slug`. */
+  backlinks: z.array(BacklinkSchema),
+  shareHistory: z.boolean(),
 });
 export type ArtifactDetail = z.infer<typeof ArtifactDetailSchema>;
 

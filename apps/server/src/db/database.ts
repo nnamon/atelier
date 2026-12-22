@@ -109,7 +109,75 @@ CREATE TABLE IF NOT EXISTS artifact_kv (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (artifact_id, key)
 );
+
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  slug TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_files (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  is_text INTEGER NOT NULL,
+  byte_size INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  access_token TEXT NOT NULL UNIQUE,
+  author_label TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(project_id, path)
+);
+
+-- Old slugs keep resolving inside the studio after a rename (never on public /s/ links).
+CREATE TABLE IF NOT EXISTS slug_aliases (
+  slug TEXT PRIMARY KEY,
+  artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS artifact_links (
+  from_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+  to_slug TEXT NOT NULL,
+  PRIMARY KEY (from_id, to_slug)
+);
+CREATE INDEX IF NOT EXISTS idx_artifact_links_to ON artifact_links(to_slug);
+
+-- Durable event log: watcher cursors survive restarts, and it feeds the activity view.
+CREATE TABLE IF NOT EXISTS events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  author_type TEXT NOT NULL,
+  author_label TEXT NOT NULL,
+  payload_json TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_artifact ON events(artifact_id, seq);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS artifact_fts USING fts5(
+  artifact_id UNINDEXED, title, slug, tags, body, tokenize = 'trigram'
+);
 `;
+
+/** Columns added after v0.0.16. `CREATE TABLE IF NOT EXISTS` never alters existing tables. */
+const ADDED_COLUMNS: Array<[table: string, column: string, ddl: string]> = [
+  ["artifacts", "starred", "INTEGER NOT NULL DEFAULT 0"],
+  ["artifacts", "deleted_at", "TEXT"],
+  ["artifacts", "share_history", "INTEGER NOT NULL DEFAULT 0"],
+];
+
+function migrateColumns(db: Database): void {
+  for (const [table, column, ddl] of ADDED_COLUMNS) {
+    const cols = db.query<{ name: string }, []>(`PRAGMA table_info(${table})`).all();
+    if (!cols.some((c) => c.name === column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+    }
+  }
+}
 
 export function openDatabase(dbPath: string): Database {
   if (dbPath !== ":memory:") {
@@ -121,5 +189,6 @@ export function openDatabase(dbPath: string): Database {
   db.exec("PRAGMA synchronous = NORMAL;");
   db.exec("PRAGMA busy_timeout = 5000;");
   db.exec(SCHEMA_SQL);
+  migrateColumns(db);
   return db;
 }

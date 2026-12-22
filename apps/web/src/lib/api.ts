@@ -1,4 +1,5 @@
 import type {
+  ActivityItem,
   AnnotationAnchor,
   AnnotationThread,
   ArtifactDetail,
@@ -6,8 +7,11 @@ import type {
   ArtifactSummary,
   AssetItem,
   FeedbackDispatch,
+  InboxThread,
   KvEntry,
   PresenceActor,
+  ProjectFile,
+  ProjectSummary,
   TreeDiff,
   Visibility,
 } from "@atelier/shared";
@@ -38,8 +42,18 @@ export interface PublicArtifact {
   latestVersion: number;
   files: Record<string, string>;
   assets: AssetItem[];
+  /** Only the shared project files this artifact references. */
+  projectFiles: ProjectFile[];
   updatedAt: string;
 }
+
+/** Who is in an artifact right now, keyed by artifact id. */
+export type ActiveArtifacts = Record<string, { agents: string[]; humans: number }>;
+
+export type ArtifactPreview =
+  | { type: "html"; html: string }
+  | { type: "text"; content: string }
+  | { type: "none" };
 
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -72,15 +86,58 @@ export const api = {
     }),
   logout: () => reqJson<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
 
-  listArtifacts: (params?: { q?: string; kind?: string; project?: string; threadId?: string }) => {
+  listArtifacts: (params: { q?: string; trashed?: boolean } = {}) => {
     const qs = new URLSearchParams();
-    if (params?.q) qs.set("q", params.q);
-    if (params?.kind) qs.set("kind", params.kind);
-    if (params?.project) qs.set("project", params.project);
-    if (params?.threadId) qs.set("threadId", params.threadId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return reqJson<{ artifacts: ArtifactSummary[] }>(`/api/artifacts${suffix}`);
+    if (params.q) qs.set("q", params.q);
+    if (params.trashed) qs.set("trashed", "1");
+    const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
+    return reqJson<{ artifacts: ArtifactSummary[]; active: ActiveArtifacts }>(`/api/artifacts${suffix}`);
   },
+
+  getPreview: (id: string, theme: "light" | "dark") =>
+    reqJson<ArtifactPreview>(`/api/artifacts/${encodeURIComponent(id)}/preview?theme=${theme}`),
+
+  listInbox: () => reqJson<{ threads: InboxThread[] }>("/api/inbox"),
+
+  listActivity: (params: { project?: string; limit?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.project) qs.set("project", params.project);
+    if (params.limit) qs.set("limit", String(params.limit));
+    return reqJson<{ items: ActivityItem[] }>(`/api/activity?${qs.toString()}`);
+  },
+
+  listProjects: () => reqJson<{ projects: ProjectSummary[] }>("/api/projects"),
+
+  getProject: (slug: string) =>
+    reqJson<{ project: ProjectSummary; files: ProjectFile[] }>(`/api/projects/${encodeURIComponent(slug)}`),
+
+  createProject: (body: { name: string; description?: string }) =>
+    reqJson<{ project: ProjectSummary }>("/api/projects", { method: "POST", body: JSON.stringify(body) }),
+
+  updateProject: (slug: string, body: { name?: string; description?: string }) =>
+    reqJson<{ project: ProjectSummary }>(`/api/projects/${encodeURIComponent(slug)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+
+  deleteProject: (slug: string) =>
+    reqJson<{ ok: boolean }>(`/api/projects/${encodeURIComponent(slug)}`, { method: "DELETE" }),
+
+  uploadProjectFile: (slug: string, file: File, path?: string) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (path) form.append("path", path);
+    return reqJson<{ file: ProjectFile }>(`/api/projects/${encodeURIComponent(slug)}/files`, {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  deleteProjectFile: (slug: string, path: string) =>
+    reqJson<{ ok: boolean }>(
+      `/api/projects/${encodeURIComponent(slug)}/files/${path.split("/").map(encodeURIComponent).join("/")}`,
+      { method: "DELETE" }
+    ),
 
   createArtifact: (body: {
     title: string;
@@ -110,6 +167,7 @@ export const api = {
     body: {
       title?: string;
       project?: string | null;
+      starred?: boolean;
       threadId?: string | null;
       files?: Record<string, string>;
       deleteFiles?: string[];
@@ -124,8 +182,22 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  deleteArtifact: (idOrSlug: string) =>
-    reqJson<{ ok: boolean }>(`/api/artifacts/${encodeURIComponent(idOrSlug)}`, {
+  duplicateArtifact: (idOrSlug: string, authorLabel: string) =>
+    reqJson<{ artifact: ArtifactDetail }>(`/api/artifacts/${encodeURIComponent(idOrSlug)}/duplicate`, {
+      method: "POST",
+      body: JSON.stringify({ authorLabel }),
+    }),
+
+  trashArtifact: (idOrSlug: string) =>
+    reqJson<{ ok: boolean }>(`/api/artifacts/${encodeURIComponent(idOrSlug)}`, { method: "DELETE" }),
+
+  untrashArtifact: (idOrSlug: string) =>
+    reqJson<{ artifact: ArtifactDetail }>(`/api/artifacts/${encodeURIComponent(idOrSlug)}/untrash`, {
+      method: "POST",
+    }),
+
+  purgeArtifact: (idOrSlug: string) =>
+    reqJson<{ ok: boolean }>(`/api/artifacts/${encodeURIComponent(idOrSlug)}?permanent=1`, {
       method: "DELETE",
     }),
 
@@ -135,10 +207,10 @@ export const api = {
       { method: "POST", body: JSON.stringify({ message }) }
     ),
 
-  restoreRevision: (idOrSlug: string, version: number) =>
+  restoreRevision: (idOrSlug: string, version: number, authorLabel: string) =>
     reqJson<{ artifact: ArtifactDetail }>(
       `/api/artifacts/${encodeURIComponent(idOrSlug)}/revisions/${version}/restore`,
-      { method: "POST" }
+      { method: "POST", body: JSON.stringify({ authorLabel }) }
     ),
 
   getDiff: (idOrSlug: string, from?: number, to?: number) => {
@@ -151,10 +223,13 @@ export const api = {
     );
   },
 
-  setShare: (idOrSlug: string, visibility: Visibility, slug?: string) =>
+  setShare: (
+    idOrSlug: string,
+    body: { visibility: Visibility; slug?: string; shareHistory?: boolean }
+  ) =>
     reqJson<{ artifact: ArtifactDetail; shareUrl: string | null }>(
       `/api/artifacts/${encodeURIComponent(idOrSlug)}/share`,
-      { method: "POST", body: JSON.stringify({ visibility, slug }) }
+      { method: "POST", body: JSON.stringify(body) }
     ),
 
   renderSandbox: (

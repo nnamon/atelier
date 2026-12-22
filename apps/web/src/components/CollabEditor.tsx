@@ -13,6 +13,8 @@ import { json } from "@codemirror/lang-json";
 import { markdown } from "@codemirror/lang-markdown";
 import { yCollab } from "y-codemirror.next";
 import { Plus, Save, Trash2 } from "lucide-react";
+import { fileDropExtension, type FileInserter } from "../lib/fileDrop.js";
+import { captureEditorAnchor, scrollEditorToAnchor } from "../lib/editorAnchor.js";
 import type { ReadingAnchor } from "../lib/readingAnchor.js";
 
 interface CollabEditorProps {
@@ -27,6 +29,8 @@ interface CollabEditorProps {
   onAddFile: (path: string) => void;
   onDeleteFile: (path: string) => void;
   onSaveCheckpoint: () => void;
+  /** Uploads pasted or dropped files; resolves to the text to insert. */
+  onInsertFiles?: FileInserter;
   onScrollTop?: (scrollTop: number, maxScrollTop?: number, silent?: boolean) => void;
   onLocationChange?: (loc: { line: number }) => void;
   jumpToLine?: { line: number; nonce: number } | null;
@@ -85,6 +89,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
   onAddFile,
   onDeleteFile,
   onSaveCheckpoint,
+  onInsertFiles,
   onScrollTop,
   onLocationChange,
   jumpToLine = null,
@@ -97,6 +102,8 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
   const viewRef = useRef<EditorView | null>(null);
   const saveRef = useRef(onSaveCheckpoint);
   saveRef.current = onSaveCheckpoint;
+  const insertFilesRef = useRef(onInsertFiles);
+  insertFilesRef.current = onInsertFiles;
   const scrollRef = useRef(onScrollTop);
   scrollRef.current = onScrollTop;
   const locRef = useRef(onLocationChange);
@@ -173,6 +180,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
       extensions: [
         basicSetup,
         EditorView.lineWrapping,
+        fileDropExtension(() => insertFilesRef.current),
         langExtensionFor(activeFile),
         ...themeExt,
         yCollab(ytext, awareness, { undoManager }),
@@ -219,11 +227,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
       const scrollToAnchor = () => {
         if (!viewRef.current) return;
         suppressChromeUntil = Date.now() + 350;
-        const targetLn = Math.min(Math.max(1, anchor.line), view.state.doc.lines);
-        const lineObj = view.state.doc.line(targetLn);
-        view.dispatch({
-          effects: EditorView.scrollIntoView(lineObj.from, { y: "start", yMargin: 24 }),
-        });
+        scrollEditorToAnchor(view, anchor, 24);
       };
       restoreRaf = requestAnimationFrame(() => {
         scrollToAnchor();
@@ -246,16 +250,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
     onRegisterAnchorCapture(() => {
       const view = viewRef.current;
       if (!view) return null;
-      const scroller = view.scrollDOM;
-      const maxSt = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
-      const ratio = Math.min(1, Math.max(0, scroller.scrollTop / maxSt));
-      const block = view.lineBlockAtHeight(scroller.scrollTop + 24);
-      const lineObj = view.state.doc.lineAt(block.from);
-      return {
-        line: lineObj.number,
-        snippet: lineObj.text.trim().slice(0, 80),
-        ratio,
-      };
+      return captureEditorAnchor(view, 24);
     });
     return () => onRegisterAnchorCapture(null);
   }, [onRegisterAnchorCapture]);
@@ -313,7 +308,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
                         setConfirmDeleteFile(null);
                         onDeleteFile(fp);
                       }}
-                      className="pr-2 mono text-[10px] text-[var(--danger)] font-semibold cursor-pointer"
+                      className="pr-2 mono text-[11px] text-[var(--danger)] font-semibold cursor-pointer"
                     >
                       Confirm?
                     </button>
@@ -367,12 +362,12 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
             type="button"
             onClick={onSaveCheckpoint}
             disabled={saving}
-            className="mr-2 sp-btn sp-btn-ghost !py-1 !px-2 !text-[10.5px] shrink-0"
-            title="Save revision checkpoint (⌘S)"
+            className="mr-2 sp-btn sp-btn-ghost !py-1 !px-2 !text-[11px] shrink-0"
+            title="Save a version (⌘S)"
           >
             {dirty && <span className="w-1.5 h-1.5 rounded-full bg-[var(--warn)]" />}
             <Save size={11} />
-            {saving ? "Saving…" : "Save v+"}
+            {saving ? "Saving…" : "Save version"}
           </button>
         )}
       </div>

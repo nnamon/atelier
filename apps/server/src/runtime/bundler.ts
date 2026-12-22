@@ -117,13 +117,21 @@ class BundleLruCache {
 const cache = new BundleLruCache(128);
 
 export async function bundleReactFiles(
-  files: Record<string, string>,
-  entryFile: string
+  ownFiles: Record<string, string>,
+  entryFile: string,
+  shared: { texts: Record<string, string>; urls: Record<string, string> } = { texts: {}, urls: {} }
 ): Promise<BundleResult> {
+  // Shared project sources join the virtual filesystem under `@project/`.
+  const files = { ...ownFiles };
+  for (const [path, text] of Object.entries(shared.texts)) files[`@project/${path}`] = text;
+
   const hash = createHash("sha256");
   hash.update(entryFile);
   for (const key of Object.keys(files).sort()) {
     hash.update("\0" + key + "\0" + (files[key] ?? ""));
+  }
+  for (const key of Object.keys(shared.urls).sort()) {
+    hash.update("\0url\0" + key + "\0" + shared.urls[key]);
   }
   const cacheKey = hash.digest("hex");
 
@@ -170,20 +178,28 @@ if (rootEl) {
         }
 
         // Relative or root-relative virtual files
-        if (args.path.startsWith(".") || args.path.startsWith("/")) {
+        if (args.path.startsWith(".") || args.path.startsWith("/") || args.path.startsWith("@project/")) {
           const baseDir =
             args.importer && args.importer !== "__atelier_entry__"
               ? posix.dirname(args.importer)
               : ".";
-          const joined = args.path.startsWith("/")
-            ? args.path.slice(1)
-            : posix.normalize(posix.join(baseDir, args.path));
+          const joined = args.path.startsWith("@project/")
+            ? args.path
+            : args.path.startsWith("/")
+              ? args.path.slice(1)
+              : posix.normalize(posix.join(baseDir, args.path));
           const found = resolveVirtualFile(files, joined);
           if (found) {
             if (found.toLowerCase().endsWith(".css")) {
               return { path: found, namespace: "atelier-css" };
             }
             return { path: found, namespace: "atelier-vfs" };
+          }
+          if (joined.startsWith("@project/")) {
+            // Binary shared files import as their URL: `import model from "@project/robot.glb"`.
+            const path = joined.slice("@project/".length);
+            if (shared.urls[path]) return { path, namespace: "atelier-project-url" };
+            return { errors: [{ text: `Shared project file not found: ${args.path}` }] };
           }
         }
 
@@ -192,6 +208,11 @@ if (rootEl) {
         externals.add(args.path);
         return { path: esmUrl, external: true };
       });
+
+      build.onLoad({ filter: /.*/, namespace: "atelier-project-url" }, (args) => ({
+        contents: `export default ${JSON.stringify(shared.urls[args.path])};`,
+        loader: "js",
+      }));
 
       build.onLoad({ filter: /.*/, namespace: "atelier-css" }, (args) => {
         const cssText = files[args.path] ?? "";
@@ -227,7 +248,7 @@ if (rootEl) {
   const jsOut = result.outputFiles.find((f) => f.path.endsWith(".js") || true)?.text ?? "";
 
   // Include any top-level styles.css / index.css if not explicitly imported
-  for (const [path, text] of Object.entries(files)) {
+  for (const [path, text] of Object.entries(ownFiles)) {
     if (path.toLowerCase().endsWith(".css") && !collectedCss.includes(text)) {
       collectedCss.push(text);
     }

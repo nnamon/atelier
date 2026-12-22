@@ -1,4 +1,4 @@
-# Navuln Atelier — API & Protocol Reference (v0.0.16)
+# Navuln Atelier — API & Protocol Reference (v0.1.0)
 
 This document defines the complete HTTP REST API, Streamable HTTP MCP interface, WebSocket multiplayer protocol, and `window.atelier` sandbox SDK.
 
@@ -25,16 +25,35 @@ This document defines the complete HTTP REST API, Streamable HTTP MCP interface,
 - `POST /api/auth/logout` → clears session cookie.
 
 ### Artifacts & Revisions (Owner Auth)
-- `GET /api/artifacts` — Query: `q`, `kind`, `project`, `threadId`, `visibility` → `{ artifacts: ArtifactSummary[] }`
+- `GET /api/artifacts` — Query: `q` (full-text over titles, slugs, tags, and contents), `kind`, `project`, `threadId`, `visibility`, `starred=1`, `trashed=1` → `{ artifacts: ArtifactSummary[], active }`
 - `POST /api/artifacts` — Body: `CreateArtifactInput` (`title`, `kind`, `content` or `files`, optional `slug`, `project`, `threadId`, `tags`, `visibility`) → `201 { artifact }` (returns `409 CONFLICT` on duplicate slug)
 - `GET /api/artifacts/:idOrSlug` — Query: `?v=<version>` → `{ artifact, annotations, diff, kv, presence, watchers }`. Note `artifact.latestVersion` always reports the head version while `artifact.viewingVersion` reports the inspected revision.
-- `PATCH /api/artifacts/:idOrSlug` (or `PUT`) — Partial metadata or file updates (`content`, `files`, `deleteFiles`, `replaceAll`, `title`, `project`, `threadId`, `tags`, `message`). Flushes live human Yjs edits first and syncs deltas live.
+- `PATCH /api/artifacts/:idOrSlug` (or `PUT`) — Partial metadata or file updates (`content`, `files`, `deleteFiles`, `replaceAll`, `title`, `project`, `threadId`, `tags`, `starred`, `message`). Flushes live human Yjs edits first and syncs deltas live.
 - `POST /api/artifacts/:idOrSlug/patch` — Targeted search/replace edits `{ filePath?, edits: [{ oldStr, newStr, replaceAll? }], message? }`. Returns `409` with latest file content on conflict.
-- `DELETE /api/artifacts/:idOrSlug` → `{ ok: true }` (evicts live Yjs room).
+- `DELETE /api/artifacts/:idOrSlug` → moves the artifact to Trash, where it is purged after 30 days. `?permanent=1` purges an artifact that is already in Trash.
+- `POST /api/artifacts/:idOrSlug/untrash` → `{ artifact }`
+- `POST /api/artifacts/:idOrSlug/duplicate` — Body: `{ title? }` → `201 { artifact }`. The copy is private and starts at version 1.
+- `GET /api/artifacts/:idOrSlug/preview` — Small static preview used for library thumbnails.
 - `POST /api/artifacts/:idOrSlug/checkpoint` — Flushes live human Yjs buffer into an immutable revision (`{ saved, artifact }`).
 - `POST /api/artifacts/:idOrSlug/revisions/:version/restore` → creates a new revision matching `:version` and syncs live editors.
 - `GET /api/artifacts/:idOrSlug/diff` — Query: `?from=<v>&to=<v>` (defaults to latest `agent` revision → latest live state) → `{ fromVersion, toVersion, diff }`.
-- `PUT /api/artifacts/:idOrSlug/share` (or `POST`) — Body: `{ visibility: "private" | "unlisted" | "public", slug? }` → `{ artifact, shareUrl }`.
+- `PUT /api/artifacts/:idOrSlug/share` (or `POST`) — Body: `{ visibility: "private" | "unlisted" | "public", slug?, shareHistory? }` → `{ artifact, shareUrl }`. `shareHistory` (off by default) lets visitors open older versions with `?v=`.
+
+### Projects & Shared Files
+Projects are addressed by slug or name. A slug never changes when the project is renamed.
+- `GET /api/projects` → `{ projects }` with artifact, file, and open-comment counts
+- `POST /api/projects` — Body: `{ name, slug?, description? }`
+- `GET /api/projects/:slug` · `PATCH /api/projects/:slug` (`{ name?, description? }`)
+- `DELETE /api/projects/:slug` — Removes the project and its shared files. Its artifacts stay in the library.
+- `POST /api/projects/:slug/files` — `multipart/form-data` (`file`, `path?`) or JSON `{ path, content | base64, mimeType? }`. Writing to an existing path replaces it; shared files have no version history.
+- `DELETE /api/projects/:slug/files/<path>`
+
+Artifacts in the project refer to a file as `@project/<path>`: as a React/3D import, an HTML `src`/`href`, a Markdown image or link, or through `window.atelier.project.url(path)`.
+
+### Workspace
+- `GET /api/inbox` → `{ threads }`, open comment threads across all artifacts
+- `GET /api/activity?project=&limit=` → `{ items }`, newest first
+- `GET /api/stream` — Server-Sent Events that say *something changed*, so an open library can refetch
 
 ### Sandboxed Rendering & Exports
 - `POST /api/artifacts/:idOrSlug/sandbox` — Body: `{ files?, version?, theme, nonce? }` → `{ nonce, html, compileMs, cached }`.
@@ -54,7 +73,7 @@ This document defines the complete HTTP REST API, Streamable HTTP MCP interface,
 - `GET /api/artifacts/:idOrSlug/feedback` → `{ dispatches: FeedbackDispatch[] }`
 
 ### Event Subscriptions & Agent Watchers
-- `GET /api/artifacts/:idOrSlug/wait?after=<seq>&events=annotation_created,annotation_replied,feedback_dispatched&timeout=300&agent=Agent` — One-shot blocking watcher (zero polling, zero idle tokens). Wakes immediately with `{ timedOut, artifactId, slug, cursor, events, openAnnotations, diff, prompt }` on human comments, replies, or **Inform Agent** clicks. Ignores agent-authored events by default (`includeAgent=1` to include). Surfaces `● Agent listening` live in the UI while connected.
+- `GET /api/artifacts/:idOrSlug/wait?after=<seq>&events=annotation_created,annotation_replied,feedback_dispatched&timeout=300&agent=Agent` — One-shot blocking watcher (zero polling, zero idle tokens). Wakes immediately with `{ timedOut, artifactId, slug, cursor, events, openAnnotations, diff, prompt }` on human comments, replies, or **Send to agent** clicks. Ignores agent-authored events by default (`includeAgent=1` to include). Surfaces `● Agent listening` live in the UI while connected.
 - `GET /api/artifacts/:idOrSlug/events?after=<seq>&events=...&agent=Agent` — Standard Server-Sent Events (`text/event-stream`) subscription stream emitting `connected`, `annotation_created`, `annotation_replied`, `annotation_resolved`, `feedback_dispatched`, and `revision_created` with `Last-Event-ID` support and 20s keepalives.
 
 ### Binary Assets & Artifact-Scoped KV
@@ -82,9 +101,13 @@ Endpoint: `POST /mcp` (Streamable HTTP JSON-RPC 2.0). For stdio-only harnesses, 
 | `create_artifact` | Create single-file (`content`) or multi-file (`files`) artifact. Returns `id`, `slug`, `studioUrl`, `embedUrl` (`?embed=1`), `shareUrl`, `watchUrl`, `eventsUrl`. |
 | `update_artifact` | Update metadata or files (`content` shorthand or `files` map). Streams CRDT deltas live without clobbering human cursors. |
 | `patch_artifact` | Targeted `{ oldStr, newStr, replaceAll? }` edits on `filePath` (defaults to `entryFile`). Returns surrounding conflict snippet if stale. |
-| `get_artifact` | Read metadata, live files (or pinned `version`), revisions, assets, and URLs. |
-| `list_artifacts` | Filter artifacts by `project`, `threadId`, `kind`, `query`, `limit`. |
-| `delete_artifact` | Delete artifact and evict its live multiplayer room. |
+| `get_artifact` | Read metadata, live files (or pinned `version`), revisions, assets, shared project files, backlinks, and URLs. For large files, `outline: true` lists headings and sizes, and `lines: { from, to }` reads one part. |
+| `list_artifacts` | Filter by `project`, `threadId`, `kind`, `limit`, or search contents with `query` (returns a matching snippet). |
+| `duplicate_artifact` | Copy the latest files and assets into a new private artifact. |
+| `delete_artifact` | Move an artifact to Trash (restorable for 30 days). |
+| `list_projects` | List projects with descriptions and counts. |
+| `manage_project` | Create a project, or change its name or description. |
+| `project_files` | `list`, `get`, `put`, or `delete` files shared across a project as `@project/<path>`. |
 | `restore_revision` | Restore a previous version into a new head revision and sync live editors. |
 | `get_diff` | Compact unified diff (`fromVersion`, `toVersion`, `additions`, `deletions`, `changedFiles`, `unified`). Defaults to latest agent revision → latest live state. |
 | `read_feedback` | Compact bundle of open comments/pinned threads, unified human edit diff, recent dispatches, and `formattedMarkdown`. |
@@ -126,6 +149,8 @@ window.atelier.artifact          // { id, slug, title, kind, version }
 window.atelier.theme             // "light" | "dark"
 window.atelier.onThemeChange(cb) // returns unsubscribe()
 window.atelier.assets.url(name)  // resolves uploaded asset filename -> CORS URL
+window.atelier.project.files     // { "data/readings.json": url, ... }
+window.atelier.project.url(path) // resolves a shared project file -> CORS URL
 await window.atelier.storage.get(key)
 await window.atelier.storage.set(key, value)
 await window.atelier.storage.delete(key)

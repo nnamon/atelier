@@ -47,8 +47,9 @@ const server = Bun.serve<WsData>({
     }
     // Disable Bun's 10s idle timeout for long-lived SSE & /wait agent watcher subscriptions
     if (
-      url.pathname.startsWith("/api/artifacts/") &&
-      (url.pathname.endsWith("/wait") || url.pathname.endsWith("/events"))
+      url.pathname === "/api/stream" ||
+      (url.pathname.startsWith("/api/artifacts/") &&
+        (url.pathname.endsWith("/wait") || url.pathname.endsWith("/events")))
     ) {
       bunServer.timeout(req, 0);
     }

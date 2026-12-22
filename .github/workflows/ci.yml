@@ -54,7 +54,7 @@ jobs:
             fi
             sleep 0.5
           done
-          curl -sf http://127.0.0.1:14173/api/health | grep -q '"version":"0.0.16"'
+          curl -sf http://127.0.0.1:14173/api/health | grep -q '"version":"0.1.0"'
           HTML=$(curl -sf http://127.0.0.1:14173/)
           echo "$HTML" | grep -q "Navuln Atelier"
           JS_PATH=$(echo "$HTML" | grep -oE '/assets/index-[^"]+\.js' | head -n1)

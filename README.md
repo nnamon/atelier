@@ -31,20 +31,58 @@ Create, co-edit, annotate, diff, version, and share **Markdown RFCs**, **React m
 
 ## Why Navuln Atelier?
 
-Coding agents are great at generating specs, prototypes, and visualizations—but reviewing them in terminal scrollback or throwaway local files breaks down fast. **Navuln Atelier** gives humans and agents a persistent, self-hosted studio where both sides work on the same artifact without stepping on each other:
+Coding agents are good at producing specs, prototypes, and diagrams. Reviewing them in terminal scrollback or loose local files is the hard part. Atelier gives you and your agents one self-hosted place to work on the same artifact.
 
 | Capability | What you get |
 | :--- | :--- |
-| **Obsidian Reading & 1-Tap Live Edit** | Native-DOM Reading View with `0px` scroll drift on 1,000+ line docs, 1-tap Obsidian Live Preview editing (`E`), and **exact reading-place preservation** across `Reading ↔ Live Edit ↔ Raw ↔ Split`. |
-| **Quip-Style Redline Revision History** | Full-canvas word-level inline diffs (`del` red strikethrough + `ins` emerald underline) across prose, headings, lists, code blocks, and cell-by-cell tables—with any-to-any revision comparison (`vFrom → vTo`) and `↑ / ↓` hunk jumping. |
-| **Multiplayer & Live Agent Presence** | Real-time Yjs CRDT co-editing, color-coded collaborator avatars & inline presence pills, one-tap Jump/Follow, and automatic presence whenever an agent reads, patches, or watches via MCP. |
-| **Scroll-Locked Threaded Pins** | Pin threaded comments to text quotes, DOM elements inside React/HTML/3D sandboxes, or Keynote slides—never floating over content or blocking reading. |
-| **Zero-Polling Agent Watchers** | Agents arm a blocking `GET /wait` or SSE `/events` watcher (zero idle tokens). The Studio shows **`● Agent listening`** and wakes the agent the instant you comment, reply, or click **Inform Agent**. |
-| **Desktop, Side-Browser & Phone Native** | Swiss Pure `#FFFFFF` / `#000000` design with scroll-away GPU overlay chrome, compact `?embed=1` harness header, `16px` mobile inputs (zero iOS Safari auto-zoom), and horizontal-scrolling tables. |
+| **Projects with shared files** | Group related artifacts, and keep the images, data, and code they share in one place. Any artifact in the project can use `@project/data/readings.json`. |
+| **A library you can find things in** | Live thumbnails, full-text search across titles and contents, stars, an inbox of open comments, an activity feed, and a 30-day Trash. |
+| **Read, then edit in place** | A clean reading view with an outline, heading links, callouts, footnotes, math, and highlighted code. Press `E` to edit, and you stay on the same line. |
+| **Redline history** | Word-by-word insertions and deletions inside the document, including tables. Compare any two versions. |
+| **Live collaboration** | People and agents edit the same file at once, with presence and cursors. |
+| **Comments that stay put** | Pin a thread to a sentence, a button in a running app, a 3D scene, or a slide. |
+| **Agents that wake up** | An agent waits on one HTTP request and wakes when you comment, reply, or press **Send to agent**. No polling. |
+| **Every screen** | Desktop, a chat side panel (`?embed=1`), and phones. |
 
 ---
 
 ## Feature Tour
+
+### Projects
+
+A project holds related artifacts and the files they share. Update a shared file once and every artifact that uses it follows.
+
+<p align="center">
+  <img src="docs/screenshots/studio-project.png" alt="A project page with artifact thumbnails, shared files, and recent activity" width="100%" />
+</p>
+
+Reference shared files by path:
+
+```tsx
+import readings from "@project/data/readings.json"; // React and 3D: JSON, text, and TypeScript modules
+```
+
+```markdown
+![Harbour at dawn](@project/brand/harbour.svg)
+See the [[harbour-dashboard]] for live numbers.
+```
+
+`[[slug]]` links one artifact to another, and each artifact lists what links back to it.
+
+---
+
+### Library, search, and inbox
+
+Press `⌘K` / `Ctrl K` anywhere to search titles and contents or run a command. Press `?` for all shortcuts. Drop files onto the library to import them.
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/screenshots/studio-library.png" alt="Library home with projects and recent artifacts" width="100%" /></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/studio-search.png" alt="Search palette showing matches inside documents" width="100%" /></td>
+  </tr>
+</table>
+
+---
 
 ### Quip-Style Inline Redline Revision History
 
@@ -93,19 +131,13 @@ Edit multi-file TypeScript/React apps live in CodeMirror CRDT beside an opaque-o
 
 ---
 
-### Phone-Native PWA & Artifact Library
+### On your phone
 
 <table>
   <tr>
-    <td width="30%" valign="top">
-      <img src="docs/screenshots/studio-mobile-phone.png" alt="Navuln Atelier — Phone-native mobile reading view" width="100%" />
-      <br />
-      <strong>Phone-Native PWA</strong> — Distraction-free scroll-away header &amp; ultra-slim 5-icon bottom bar, 1-tap Reading ↔ Edit toggle, live avatar stack, and zero iOS auto-zoom.
-    </td>
-    <td width="70%" valign="top">
-      <img src="docs/screenshots/studio-library.png" alt="Navuln Atelier — Artifact Library index" width="100%" />
-      <br />
-      <strong>Artifact Library</strong> — Instant full-text search, kind &amp; project filters, open comment badges, share visibility indicators, and live server version badge.
+    <td width="32%" valign="top"><img src="docs/screenshots/studio-mobile-phone.png" alt="Reading a document on a phone" width="100%" /></td>
+    <td valign="top">
+      The header scrolls away while you read, and a five-button bar covers reading, annotating, comments, code, and sharing. Tables scroll sideways, diagrams pan and pinch, and inputs never trigger the iOS zoom. Add it to your home screen to use it like an app.
     </td>
   </tr>
 </table>
@@ -116,10 +148,10 @@ Edit multi-file TypeScript/React apps live in CodeMirror CRDT beside an opaque-o
 
 | Kind | Entry File | Key Capabilities |
 | :--- | :--- | :--- |
-| `markdown` | `index.md` | Obsidian Reading View + 1-tap Live Edit (`E`), exact reading-place preservation, GFM tables, KaTeX math, pure-SVG Mermaid, inline presence & Quip redline diffs |
+| `markdown` | `index.md` | Obsidian Reading View + 1-tap Live Edit (`E`), GFM tables, callouts, footnotes, task lists, `[[links]]`, KaTeX math, highlighted code, Mermaid, redline diffs, print to PDF |
 | `react` | `App.tsx` | Multi-file TSX/TS bundled via `esbuild`, Tailwind CSS v4, pinned ESM imports (`recharts`, `lucide-react`, `d3`, `framer-motion`), scroll-locked DOM pins, PNG capture |
 | `html` | `index.html` | Single- or multi-file HTML/CSS/JS (sibling local CSS/JS auto-inlined inside opaque `srcdoc` sandbox) + persistent `window.atelier.storage` KV |
-| `deck` | `slides.md` / `Deck.tsx` | Keynote-style slide decks with arrow/swipe navigation, overview grid, embedded Mermaid/KaTeX, and slide-pinned comments |
+| `deck` | `slides.md` / `Deck.tsx` | Keynote-style slide decks with arrow/swipe navigation, overview grid, embedded Mermaid/KaTeX, slide-pinned comments, and one page per slide when printed |
 | `mermaid` | `index.mmd` | Pure-SVG pan/zoom canvas (`securityLevel: "strict"`), spatial pins, SVG & PNG export |
 | `svg` | `index.svg` | DOMPurify-sanitized vector canvas with mobile viewport auto-fit, checkerboard toggle, zoom/pan, and PNG/SVG export |
 | `3d` | `Scene.tsx` | `three`, `@react-three/fiber`, `@react-three/drei`, plus binary `.glb`/texture assets via `window.atelier.assets.url(...)` |
@@ -142,7 +174,7 @@ flowchart LR
 1. **Agent publishes an artifact** over MCP (`create_artifact`) and shares clickable Studio or `?embed=1` side-browser links.
 2. **Agent arms a zero-polling background watcher** on `/api/artifacts/<slug>/wait`. The Studio displays **`● Agent listening`**.
 3. **Human reads, edits inline, inspects Quip redlines, or pins comments** from desktop, side-browser, or phone.
-4. **Atelier wakes the agent immediately** on any human comment, reply, or **Inform Agent** click with the structured diff, open threads, and resume `cursor`.
+4. **Atelier wakes the agent immediately** on any human comment, reply, or **Send to agent** click with the structured diff, open threads, and resume `cursor`.
 5. **Agent applies minimal CRDT patches** (`patch_artifact`), replies (`reply_annotation`), resolves threads (`resolve_annotation`), and re-arms with `&after=<cursor>`.
 
 ---
@@ -192,7 +224,7 @@ Atelier exposes a **Streamable HTTP MCP** server at `/mcp` (plus a thin HTTP-pro
 - **Local / Tailscale:** `http://127.0.0.1:4173/mcp`
 - **Production VPS:** `https://atelier.yourdomain.com/mcp` with header `Authorization: Bearer <ATELIER_API_KEY>`
 
-15 MCP tools are included out of the box: `create_artifact`, `update_artifact`, `patch_artifact`, `get_artifact`, `list_artifacts`, `delete_artifact`, `restore_revision`, `get_diff`, `read_feedback`, `create_annotation`, `reply_annotation`, `resolve_annotation`, `upload_asset`, `artifact_kv`, and `set_share`.
+19 MCP tools are included: `create_artifact`, `update_artifact`, `patch_artifact`, `get_artifact`, `list_artifacts`, `duplicate_artifact`, `delete_artifact`, `list_projects`, `manage_project`, `project_files`, `restore_revision`, `get_diff`, `read_feedback`, `create_annotation`, `reply_annotation`, `resolve_annotation`, `upload_asset`, `artifact_kv`, and `set_share`.
 
 ### 2. Install the Portable Agent Skill
 
@@ -212,7 +244,7 @@ ln -sfn ~/.agents/skills/navuln-atelier ~/.gemini/config/skills/navuln-atelier
 ### 3. Zero-Polling Agent Watcher
 
 ```bash
-# One-shot blocking watch (exits cleanly with JSON on next human comment, reply, or Inform Agent click)
+# One-shot blocking watch (exits cleanly with JSON on next human comment, reply, or Send to agent click)
 curl -fsS "http://127.0.0.1:4173/api/artifacts/<slug>/wait?agent=Agent&timeout=600"
 
 # Re-arm with returned `cursor` so events during edits are never missed
@@ -262,8 +294,20 @@ Run `docker compose up -d --build` behind Caddy, Nginx, or Tailscale Funnel.
 - **Opaque-Origin Sandboxing:** All HTML, React, 3D, and TSX Deck artifacts execute inside `sandbox="allow-scripts allow-forms allow-downloads allow-popups"` (`null` origin, never `allow-same-origin`) with strict CSP headers and nonce-verified `postMessage` bridges.
 - **Zero Host-Origin XSS:** Markdown, Keynote decks, KaTeX, Mermaid (`securityLevel: "strict"`, pure SVG `htmlLabels: false`), and SVGs are sanitized with `DOMPurify`.
 - **Sandboxed Binary Assets:** Uploaded `.glb`, images, and files are served from `/blob/:token/:filename` with `CSP: default-src 'none'; sandbox`, attachment headers for SVG/PDF, and automatic token rotation when reverting an artifact to `private`.
-- **Public Share Isolation:** Unauthenticated `/s/:slug` routes only expose `unlisted`/`public` artifacts and strip `project`, `threadId`, annotations, and internal metadata.
+- **Public Share Isolation:** Unauthenticated `/s/:slug` routes only expose `unlisted`/`public` artifacts, only the shared files they reference, and only the latest version unless you turn on version history for that share. They strip `project`, `threadId`, annotations, and internal metadata.
 - **Rollback-Immune CRDT Rooms:** Every hydrated Yjs room enforces a cryptographic `roomEpoch`, rejecting stale/sleeping tab updates and self-healing reconnecting clients cleanly.
+
+---
+
+### Upgrading and backups
+
+The database upgrades itself on first start, and existing project labels become projects. Everything lives in the `/data` volume, so copy it before a major upgrade:
+
+```bash
+docker stop navuln-atelier
+docker run --rm -v atelier_data:/data -v "$PWD":/backup alpine tar czf /backup/atelier-backup.tgz -C /data .
+docker start navuln-atelier
+```
 
 ---
 

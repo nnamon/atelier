@@ -377,7 +377,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
                       onPickAnchor({ type: "general", quote: runtimeError.slice(0, 180) });
                       setRuntimeError(null);
                     }}
-                    className="sp-btn sp-btn-solid !py-1 !px-2 !text-[10.5px]"
+                    className="sp-btn sp-btn-solid !py-1 !px-2 !text-[11px]"
                   >
                     Comment Error
                   </button>
@@ -385,7 +385,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
                 <button
                   type="button"
                   onClick={() => setRuntimeError(null)}
-                  className="sp-btn sp-btn-ghost !py-1 !px-2 !text-[10.5px]"
+                  className="sp-btn sp-btn-ghost !py-1 !px-2 !text-[11px]"
                 >
                   Dismiss
                 </button>
@@ -411,7 +411,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
                     }}
                   />
                   <span
-                    className="mono text-[9px] font-semibold px-1 py-0.5 rounded-[2px] text-white"
+                    className="mono text-[11px] font-semibold px-1 py-0.5 rounded-[2px] text-white"
                     style={{
                       background: actor.actorType === "agent" ? "var(--live)" : actor.color,
                     }}
