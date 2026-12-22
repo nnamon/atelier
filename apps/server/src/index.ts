@@ -15,6 +15,8 @@ interface WsData {
 const config = loadConfig();
 const ctx = createAtelierApp(config);
 
+ctx.backups.start();
+
 const server = Bun.serve<WsData>({
   hostname: config.host,
   port: config.port,
@@ -88,8 +90,8 @@ console.log(
 );
 
 const shutdown = () => {
-  ctx.close();
   server.stop();
+  ctx.close();
   process.exit(0);
 };
 process.on("SIGINT", shutdown);

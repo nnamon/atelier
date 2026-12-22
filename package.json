@@ -1,6 +1,6 @@
 {
   "name": "navuln-atelier",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "workspaces": [
     "packages/*",
@@ -14,6 +14,7 @@
     "start": "bun run apps/server/src/index.ts",
     "typecheck": "bun --filter @atelier/shared typecheck && bun --filter @atelier/server typecheck && bun --filter @atelier/web typecheck",
     "test": "bun test apps/server/tests packages/shared/tests apps/web/tests",
+    "backup": "bun run apps/server/src/backup/cli.ts",
     "mcp": "bun run apps/server/src/mcp/stdio.ts"
   },
   "devDependencies": {

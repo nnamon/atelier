@@ -248,7 +248,8 @@ Backed by **SQLite (`bun:sqlite` + Drizzle ORM, WAL mode, foreign keys enforced)
 
 ### Single-Container Docker Architecture
 - **Image:** Multi-stage `Dockerfile` on `oven/bun:1-slim` (builds React/Vite static UI into `dist/web`, runs unified Bun server serving UI + REST + WS + `/mcp` + `/assets`).
-- **Persistence:** Single mounted volume `/data` containing `atelier.db` and `/data/blobs/`.
+- **Persistence:** Single mounted volume `/data` containing `atelier.db` and `/data/blobs/`. Live edits are saved after 4 s idle, every 15 s while typing, and on shutdown.
+- **Backups (optional, off by default):** `ATELIER_BACKUP_DIR` turns on verified, pruned snapshots (`apps/server/src/backup/`), taken in a separate process.
 - **Local Dev Speed:** Runs identically via `docker compose up` OR native `bun run dev` on macOS (sub-second startup, zero native compilation).
 
 ### Two Clean Operating Modes

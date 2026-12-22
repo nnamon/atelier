@@ -186,7 +186,8 @@ export function openDatabase(dbPath: string): Database {
   const db = new Database(dbPath, { create: true });
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA foreign_keys = ON;");
-  db.exec("PRAGMA synchronous = NORMAL;");
+  // FULL: an edit reported as saved survives a power cut, not only a process crash.
+  db.exec("PRAGMA synchronous = FULL;");
   db.exec("PRAGMA busy_timeout = 5000;");
   db.exec(SCHEMA_SQL);
   migrateColumns(db);
