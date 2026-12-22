@@ -191,7 +191,7 @@ docker compose up -d --build
 
 - **Studio:** `http://localhost:4173`
 - **MCP Endpoint:** `http://localhost:4173/mcp`
-- **Persistent Storage:** SQLite (`atelier.db`) + content-addressed blobs (`blobs/`) live in the `atelier_data` Docker volume.
+- **Persistent Storage:** SQLite (`atelier.db`) + content-addressed blobs (`blobs/`) live in the `atelier_data` Docker volume. [Backups](#backups-optional) are optional.
 
 ### Local Development (Bun)
 
@@ -299,15 +299,36 @@ Run `docker compose up -d --build` behind Caddy, Nginx, or Tailscale Funnel.
 
 ---
 
-### Upgrading and backups
+### Upgrading
 
-The database upgrades itself on first start, and existing project labels become projects. Everything lives in the `/data` volume, so copy it before a major upgrade:
+The database upgrades itself on first start. Everything lives in the `/data` volume, so back it up first, or turn on backups and Atelier does that before each upgrade.
+
+### Backups (optional)
+
+Backups are off by default. To turn them on with Docker, choose a folder outside the volume:
 
 ```bash
-docker stop navuln-atelier
-docker run --rm -v atelier_data:/data -v "$PWD":/backup alpine tar czf /backup/atelier-backup.tgz -C /data .
-docker start navuln-atelier
+mkdir -p ./backups
+ATELIER_BACKUP_PATH=./backups docker compose -f docker-compose.yml -f docker-compose.backups.yml up -d
 ```
+
+With `docker run`, add `-v /path/to/backups:/backups -e ATELIER_BACKUP_DIR=/backups`. Without Docker, set `ATELIER_BACKUP_DIR` to an existing folder. On Linux, the folder must be writable by user ID 1000.
+
+- **When:** hourly if something changed (`ATELIER_BACKUP_INTERVAL_MINUTES`), before each upgrade, and on demand from **Backed up …** in the sidebar, which turns red if a backup fails or the disk is almost full.
+- **What:** the whole database plus uploaded files. Each snapshot is read back and checked. They are not encrypted.
+- **Kept:** 24 hourly, 14 daily and 8 weekly snapshots, plus the last 3 taken before an upgrade.
+
+To restore the newest snapshot, or a particular one:
+
+```bash
+scripts/restore.sh                       # Docker: stops Atelier, restores, starts it again
+bun run backup list                      # Without Docker: stop Atelier first
+bun run backup restore 20260102T030405678Z
+```
+
+The replaced database is moved to `replaced-<time>/` in the data folder, not deleted. `bun run backup verify` checks every snapshot.
+
+A backup on the same disk does not survive losing that disk. To keep a copy in iCloud Drive, Dropbox or similar, back up to an ordinary folder and sync it from the host. Do not mount a cloud folder into Docker Desktop: macOS can hold the mount until you answer a permission prompt, and no other container can start meanwhile.
 
 ---
 

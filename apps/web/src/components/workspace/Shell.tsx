@@ -18,6 +18,7 @@ import { importFiles } from "../../lib/importFiles.js";
 import { Link, navigate, projectPath, studioPath, useLocation, type WorkspaceView } from "../../lib/nav.js";
 import { openOverlay } from "../../lib/overlays.js";
 import { useWorkspace } from "../../lib/workspace.js";
+import { BackupLine } from "./Backups.js";
 import { BrandMark, Dialog, Kbd } from "../ui.js";
 
 export interface AppChrome {
@@ -108,6 +109,7 @@ const Sidebar: React.FC<AppChrome> = ({ theme, onToggleTheme, appVersion, onLogo
           <Trash2 size={14} />
           Trash
         </Link>
+        <BackupLine />
         <div className="flex items-center gap-0.5 pl-2.5 pt-1.5 text-[11.5px] text-[var(--fg-muted)]">
           <span data-testid="atelier-version" className="flex-1" title={`Navuln Atelier v${appVersion}`}>
             v{appVersion}

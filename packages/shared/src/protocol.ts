@@ -174,3 +174,21 @@ export type HostToSandboxMessage =
       type: "capture_request";
       requestId: string;
     };
+
+/** `GET /api/backups`. Backups are optional, so most fields exist only once they are turned on. */
+export type BackupStatus =
+  | { enabled: false }
+  | {
+      enabled: true;
+      running: boolean;
+      /** When the newest backup was last known to match the live data. */
+      lastBackupAt: string | null;
+      /** Why the latest attempt failed; null once one succeeds. */
+      error: string | null;
+      snapshots: number;
+      oldestAt: string | null;
+      folder: string;
+      intervalMinutes: number;
+      freeBytes: number | null;
+      lowDisk: boolean;
+    };

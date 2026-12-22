@@ -18,6 +18,9 @@ export interface AtelierConfig {
   allowedOrigins: string[];
   localAssetRoots: string[];
   webDistDir: string;
+  /** Automatic backups are off unless this is set. */
+  backupDir: string | null;
+  backupIntervalMinutes: number;
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AtelierConfig {
@@ -65,6 +68,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     .filter(Boolean)
     .map((p) => resolve(p));
 
+  const backupIntervalMinutes = Number(env.ATELIER_BACKUP_INTERVAL_MINUTES || 60);
+  if (!(backupIntervalMinutes >= 1 && backupIntervalMinutes <= 10_080)) {
+    throw new Error("ATELIER_BACKUP_INTERVAL_MINUTES must be between 1 and 10080");
+  }
+
   return {
     mode,
     host,
@@ -82,6 +90,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     allowedCdns,
     allowedOrigins: Array.from(originSet),
     localAssetRoots,
+    backupDir: env.ATELIER_BACKUP_DIR?.trim() ? resolve(env.ATELIER_BACKUP_DIR.trim()) : null,
+    backupIntervalMinutes,
     webDistDir: resolve(
       env.ATELIER_WEB_DIST_DIR ?? new URL("../../web/dist", import.meta.url).pathname
     ),

@@ -54,7 +54,7 @@ jobs:
             fi
             sleep 0.5
           done
-          curl -sf http://127.0.0.1:14173/api/health | grep -q '"version":"0.1.0"'
+          curl -sf http://127.0.0.1:14173/api/health | grep -q '"version":"0.2.0"'
           HTML=$(curl -sf http://127.0.0.1:14173/)
           echo "$HTML" | grep -q "Navuln Atelier"
           JS_PATH=$(echo "$HTML" | grep -oE '/assets/index-[^"]+\.js' | head -n1)
@@ -64,3 +64,26 @@ jobs:
             -H "content-type: application/json" \
             -H "accept: application/json, text/event-stream" \
             -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | grep -q "create_artifact"
+
+      - name: Back up and restore through Docker
+        run: |
+          mkdir backups && chmod 777 backups
+          docker run -d --name navuln-atelier -p 14174:4173 -v "$PWD/backups:/backups" \
+            -e ATELIER_BACKUP_DIR=/backups navuln/atelier:ci
+          URL=http://127.0.0.1:14174
+          ready() { for i in $(seq 1 40); do curl -sf $URL/api/health >/dev/null && return; sleep 0.5; done; return 1; }
+          add() { curl -sf -X POST $URL/api/artifacts -H "content-type: application/json" \
+            -d "{\"title\":\"$1\",\"kind\":\"markdown\",\"content\":\"# $1\"}" >/dev/null; }
+          ready
+          add Kept
+          curl -sf -X POST $URL/api/backups | grep -q '"error":null'
+          add Later
+          # A running server must be refused.
+          ! docker run --rm --volumes-from navuln-atelier -e ATELIER_BACKUP_DIR=/backups navuln/atelier:ci \
+            bun run apps/server/src/backup/cli.ts restore latest
+          scripts/restore.sh latest
+          ready
+          LIST=$(curl -sf $URL/api/artifacts)
+          echo "$LIST" | grep -q Kept
+          ! echo "$LIST" | grep -q Later
+          docker rm -f navuln-atelier

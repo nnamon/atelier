@@ -1,4 +1,4 @@
-# Navuln Atelier — API & Protocol Reference (v0.1.0)
+# Navuln Atelier — API & Protocol Reference (v0.2.0)
 
 This document defines the complete HTTP REST API, Streamable HTTP MCP interface, WebSocket multiplayer protocol, and `window.atelier` sandbox SDK.
 
@@ -84,6 +84,10 @@ Artifacts in the project refer to a file as `@project/<path>`: as a React/3D imp
 - `GET /api/artifacts/:idOrSlug/kv/:key` → `{ key, found, value }`
 - `PUT /api/artifacts/:idOrSlug/kv/:key` — Body: `{ value }` (512 KB max) → `{ entry }`
 - `DELETE /api/artifacts/:idOrSlug/kv/:key` → `{ deleted }`
+
+### Backups
+- `GET /api/backups` → `{ enabled: false }`, or `{ enabled, running, lastBackupAt, error, snapshots, oldestAt, folder, intervalMinutes, freeBytes, lowDisk }`
+- `POST /api/backups` — Backs up now and returns the same status (`400 BACKUPS_OFF` unless `ATELIER_BACKUP_DIR` is set)
 
 ### Public Unauthenticated Endpoints
 - `GET /api/public/artifacts/:slug?v=<version>`

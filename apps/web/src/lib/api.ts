@@ -6,6 +6,7 @@ import type {
   ArtifactKind,
   ArtifactSummary,
   AssetItem,
+  BackupStatus,
   FeedbackDispatch,
   InboxThread,
   KvEntry,
@@ -98,6 +99,9 @@ export const api = {
     reqJson<ArtifactPreview>(`/api/artifacts/${encodeURIComponent(id)}/preview?theme=${theme}`),
 
   listInbox: () => reqJson<{ threads: InboxThread[] }>("/api/inbox"),
+
+  backups: () => reqJson<BackupStatus>("/api/backups"),
+  backUpNow: () => reqJson<BackupStatus>("/api/backups", { method: "POST" }),
 
   listActivity: (params: { project?: string; limit?: number } = {}) => {
     const qs = new URLSearchParams();

@@ -8,6 +8,7 @@ import { AtelierRepository } from "./db/repository.js";
 import { CollabHub } from "./collab/rooms.js";
 import { ArtifactEventBus } from "./collab/events.js";
 import { isOriginAllowed } from "./auth/auth.js";
+import { BackupScheduler, backupBeforeUpgrade } from "./backup/scheduler.js";
 import { createApiRouter } from "./routes/api.js";
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -57,10 +58,12 @@ export interface AtelierAppContext {
   collab: CollabHub;
   events: ArtifactEventBus;
   config: AtelierConfig;
+  backups: BackupScheduler;
   close(): void;
 }
 
 export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
+  backupBeforeUpgrade(config);
   const db = openDatabase(config.dbPath);
   const repo = new AtelierRepository(db, config.blobsDir, config.maxAssetBytes);
   const collab = new CollabHub(repo);
@@ -74,6 +77,8 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
     });
   };
   collab.onPresenceChange = () => events.pingWorkspace();
+
+  const backups = new BackupScheduler(config, () => collab.flushAll());
 
   const app = new Hono();
 
@@ -118,7 +123,7 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
   );
 
   // Mount REST, Public Share, Binary Blob Asset, and MCP routes
-  app.route("/", createApiRouter(repo, collab, config, events));
+  app.route("/", createApiRouter(repo, collab, config, events, backups));
 
   // Serve built React SPA and Vite `/assets/*` bundles cleanly
   const distRoot = resolve(config.webDistDir);
@@ -212,7 +217,9 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
     collab,
     events,
     config,
+    backups,
     close() {
+      backups.stop();
       collab.dispose();
       db.close();
     },

@@ -23,6 +23,8 @@ interface ArtifactRoom {
   humanPresence: Map<string, PresenceActor>; // keyed by WsClient.id (zero multi-tab collision)
   clientAwareness: Map<string, string>; // latest base64 awareness frame per socket for instant replay
   dirtyHuman: boolean;
+  /** When the oldest unsaved human edit arrived. */
+  dirtySince: number;
   lastHumanLabel: string;
   checkpointTimer: ReturnType<typeof setTimeout> | null;
   evictTimer: ReturnType<typeof setTimeout> | null;
@@ -30,6 +32,8 @@ interface ArtifactRoom {
 
 const AGENT_PRESENCE_TTL_MS = 45_000;
 const HUMAN_CHECKPOINT_IDLE_MS = 4_000;
+/** Someone typing without a pause still gets saved this often. */
+const HUMAN_CHECKPOINT_MAX_WAIT_MS = 15_000;
 const ROOM_IDLE_EVICT_MS = 60_000;
 
 function toBase64(bytes: Uint8Array): string {
@@ -154,8 +158,20 @@ export class CollabHub {
     }
   }
 
+  /** Saves every room's pending edits. One failing room never stops the others. */
+  flushAll(): void {
+    for (const artifactId of [...this.rooms.keys()]) {
+      try {
+        this.flushHumanCheckpoint(artifactId);
+      } catch (err) {
+        console.error("[atelier] checkpoint error:", err);
+      }
+    }
+  }
+
   dispose(): void {
     clearInterval(this.pruneInterval);
+    this.flushAll();
     for (const room of this.rooms.values()) {
       if (room.checkpointTimer) clearTimeout(room.checkpointTimer);
       if (room.evictTimer) clearTimeout(room.evictTimer);
@@ -207,6 +223,7 @@ export class CollabHub {
       humanPresence: new Map(),
       clientAwareness: new Map(),
       dirtyHuman: false,
+      dirtySince: 0,
       lastHumanLabel: "Human",
       checkpointTimer: null,
       evictTimer: null,
@@ -237,13 +254,18 @@ export class CollabHub {
 
   private scheduleHumanCheckpoint(room: ArtifactRoom): void {
     if (room.checkpointTimer) clearTimeout(room.checkpointTimer);
+    const overdueIn = room.dirtySince + HUMAN_CHECKPOINT_MAX_WAIT_MS - Date.now();
     room.checkpointTimer = setTimeout(() => {
+      room.checkpointTimer = null;
       try {
         this.flushHumanCheckpoint(room.artifactId);
       } catch (err) {
+        // The edits stay pending; try again rather than waiting for the next keystroke.
         console.error("[atelier] checkpoint error:", err);
+        room.dirtySince = Date.now();
+        this.scheduleHumanCheckpoint(room);
       }
-    }, HUMAN_CHECKPOINT_IDLE_MS);
+    }, Math.max(0, Math.min(HUMAN_CHECKPOINT_IDLE_MS, overdueIn)));
   }
 
   flushHumanCheckpoint(artifactId: string, message?: string): boolean {
@@ -273,8 +295,10 @@ export class CollabHub {
     const same =
       Object.keys(files).length === Object.keys(existing.files).length &&
       Object.entries(files).every(([k, v]) => existing.files[k] === v);
-    room.dirtyHuman = false;
-    if (same) return false;
+    if (same) {
+      room.dirtyHuman = false;
+      return false;
+    }
 
     const updated = this.repo.updateArtifact(artifactId, {
       files,
@@ -283,6 +307,8 @@ export class CollabHub {
       authorLabel: room.lastHumanLabel,
       message: message ?? "Live collaborative edit",
     });
+    // Only now: a failed write (full disk) must leave the edits pending.
+    room.dirtyHuman = false;
     if (updated) {
       this.broadcastEvent(
         artifactId,
@@ -488,6 +514,7 @@ export class CollabHub {
           (Object.keys(before).length !== Object.keys(after).length ||
             Object.entries(after).some(([k, v]) => before[k] !== v));
         if (changed) {
+          if (!room.dirtyHuman) room.dirtySince = Date.now();
           room.dirtyHuman = true;
           this.scheduleHumanCheckpoint(room);
         }

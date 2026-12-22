@@ -40,6 +40,7 @@ import {
 import { exportArtifactZip, renderSandboxHtml } from "../runtime/sandbox.js";
 import { handleMcpHttpRequest } from "../mcp/server.js";
 import { collectResources, rewriteMarkdownUrls } from "../runtime/resources.js";
+import type { BackupScheduler } from "../backup/scheduler.js";
 import { dispatchToT3Bridge } from "../t3/dispatch.js";
 import { apiError, zodError } from "./http.js";
 import { createProjectRouter } from "./projects.js";
@@ -66,7 +67,8 @@ export function createApiRouter(
   repo: AtelierRepository,
   collab: CollabHub,
   config: AtelierConfig,
-  events: ArtifactEventBus
+  events: ArtifactEventBus,
+  backups: BackupScheduler
 ): Hono {
   const api = new Hono();
 
@@ -279,6 +281,14 @@ export function createApiRouter(
 
   const authed = new Hono();
   authed.use("*", requireOwnerAuth(config));
+
+  authed.get("/backups", (c) => c.json(backups.status()));
+
+  authed.post("/backups", async (c) => {
+    if (!config.backupDir) return apiError(c, 400, "BACKUPS_OFF", "Backups are not turned on");
+    await backups.run("manual");
+    return c.json(backups.status());
+  });
 
   authed.get("/artifacts", (c) => {
     const kindRaw = c.req.query("kind");
