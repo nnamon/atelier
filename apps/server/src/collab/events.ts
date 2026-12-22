@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite";
 import type { AuthorType } from "@atelier/shared";
 
 export type ArtifactEventType =
@@ -5,7 +6,8 @@ export type ArtifactEventType =
   | "annotation_replied"
   | "annotation_resolved"
   | "feedback_dispatched"
-  | "revision_created";
+  | "revision_created"
+  | "artifact_created";
 
 export const ALL_EVENT_TYPES: ReadonlySet<ArtifactEventType> = new Set([
   "annotation_created",
@@ -13,6 +15,7 @@ export const ALL_EVENT_TYPES: ReadonlySet<ArtifactEventType> = new Set([
   "annotation_resolved",
   "feedback_dispatched",
   "revision_created",
+  "artifact_created",
 ]);
 
 export const DEFAULT_WATCH_EVENTS: ReadonlySet<ArtifactEventType> = new Set([
@@ -45,7 +48,30 @@ interface Subscriber {
   onEvent: (event: ArtifactEventRecord) => void;
 }
 
-const MAX_BUFFER_PER_ARTIFACT = 100;
+const MAX_CATCH_UP = 100;
+const EVENT_RETENTION_DAYS = 90;
+
+interface EventRow {
+  seq: number;
+  artifact_id: string;
+  type: ArtifactEventType;
+  author_type: AuthorType;
+  author_label: string;
+  payload_json: string | null;
+  created_at: string;
+}
+
+function mapEvent(row: EventRow): ArtifactEventRecord {
+  return {
+    seq: row.seq,
+    artifactId: row.artifact_id,
+    type: row.type,
+    authorType: row.author_type,
+    authorLabel: row.author_label,
+    createdAt: row.created_at,
+    payload: row.payload_json ? (JSON.parse(row.payload_json) as Record<string, unknown>) : undefined,
+  };
+}
 
 export function parseEventFilter(raw: string | undefined): ReadonlySet<ArtifactEventType> {
   if (!raw || raw.trim() === "" || raw.trim() === "default") {
@@ -62,16 +88,34 @@ export function parseEventFilter(raw: string | undefined): ReadonlySet<ArtifactE
   return picked.size > 0 ? picked : DEFAULT_WATCH_EVENTS;
 }
 
+/**
+ * Persists every artifact event and wakes subscribed watchers. Sequence numbers live in SQLite, so
+ * an agent that re-arms with `after=<cursor>` across a server restart still gets what it missed.
+ */
 export class ArtifactEventBus {
-  private seqCounter = 0;
   private subCounter = 0;
-  private readonly buffers = new Map<string, ArtifactEventRecord[]>();
   private readonly subscribers = new Map<string, Set<Subscriber>>();
+  private readonly workspaceListeners = new Set<() => void>();
+
+  constructor(private readonly db: Database) {
+    const cutoff = new Date(Date.now() - EVENT_RETENTION_DAYS * 86_400_000).toISOString();
+    this.db.query(`DELETE FROM events WHERE created_at < ?`).run(cutoff);
+  }
+
+  /** Highest sequence number ever issued (stable even after old rows are pruned). */
+  private maxSeq(): number {
+    return (
+      this.db
+        .query<{ seq: number }, []>(`SELECT seq FROM sqlite_sequence WHERE name = 'events'`)
+        .get()?.seq ?? 0
+    );
+  }
 
   getCursor(artifactId: string): number {
-    const buf = this.buffers.get(artifactId);
-    if (!buf || buf.length === 0) return this.seqCounter;
-    return buf[buf.length - 1]!.seq;
+    const last = this.db
+      .query<{ seq: number | null }, [string]>(`SELECT MAX(seq) AS seq FROM events WHERE artifact_id = ?`)
+      .get(artifactId)?.seq;
+    return last ?? this.maxSeq();
   }
 
   getSince(
@@ -80,14 +124,33 @@ export class ArtifactEventBus {
     types: ReadonlySet<ArtifactEventType>,
     includeAgent: boolean
   ): ArtifactEventRecord[] {
-    const buf = this.buffers.get(artifactId);
-    if (!buf || buf.length === 0) return [];
-    return buf.filter(
-      (ev) =>
-        ev.seq > afterSeq &&
-        types.has(ev.type) &&
-        (includeAgent || ev.authorType !== "agent")
-    );
+    // A cursor from another database (or from before events were durable) can exceed every known
+    // sequence number; without the clamp that watcher would never catch up again.
+    const after = Math.min(afterSeq, this.maxSeq());
+    return this.db
+      .query<EventRow, [string, number]>(
+        `SELECT * FROM events WHERE artifact_id = ? AND seq > ? ORDER BY seq`
+      )
+      .all(artifactId, after)
+      .map(mapEvent)
+      .filter((ev) => types.has(ev.type) && (includeAgent || ev.authorType !== "agent"))
+      .slice(-MAX_CATCH_UP);
+  }
+
+  /** Workspace views refetch on this ping; it carries no data and is never persisted. */
+  onWorkspaceChange(listener: () => void): () => void {
+    this.workspaceListeners.add(listener);
+    return () => this.workspaceListeners.delete(listener);
+  }
+
+  pingWorkspace(): void {
+    for (const listener of Array.from(this.workspaceListeners)) {
+      try {
+        listener();
+      } catch {
+        // isolate listener failures
+      }
+    }
   }
 
   publish(
@@ -99,25 +162,22 @@ export class ArtifactEventBus {
       payload?: Record<string, unknown>;
     }
   ): { event: ArtifactEventRecord; notifiedWatchers: number } {
-    const event: ArtifactEventRecord = {
-      seq: ++this.seqCounter,
-      artifactId,
-      type: input.type,
-      authorType: input.authorType,
-      authorLabel: input.authorLabel,
-      createdAt: new Date().toISOString(),
-      payload: input.payload,
-    };
-
-    let buf = this.buffers.get(artifactId);
-    if (!buf) {
-      buf = [];
-      this.buffers.set(artifactId, buf);
-    }
-    buf.push(event);
-    if (buf.length > MAX_BUFFER_PER_ARTIFACT) {
-      buf.splice(0, buf.length - MAX_BUFFER_PER_ARTIFACT);
-    }
+    const createdAt = new Date().toISOString();
+    const { seq } = this.db
+      .query<{ seq: number }, [string, string, string, string, string | null, string]>(
+        `INSERT INTO events (artifact_id, type, author_type, author_label, payload_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?) RETURNING seq`
+      )
+      .get(
+        artifactId,
+        input.type,
+        input.authorType,
+        input.authorLabel,
+        input.payload ? JSON.stringify(input.payload) : null,
+        createdAt
+      )!;
+    const event: ArtifactEventRecord = { seq, artifactId, createdAt, ...input };
+    this.pingWorkspace();
 
     let notifiedWatchers = 0;
     const subs = this.subscribers.get(artifactId);
@@ -182,7 +242,6 @@ export class ArtifactEventBus {
   }
 
   clearArtifact(artifactId: string): void {
-    this.buffers.delete(artifactId);
     this.subscribers.delete(artifactId);
   }
 }

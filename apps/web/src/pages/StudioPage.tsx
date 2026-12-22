@@ -6,39 +6,64 @@ import type {
   KvEntry,
   PresenceActor,
   TreeDiff,
-  Visibility,
 } from "@atelier/shared";
 import {
   ArrowLeft,
   BookOpen,
-  Check,
   Code2,
   Copy,
+  Download,
   Eye,
+  FolderInput,
   Globe,
-  Lock,
+  History,
+  Info,
+  Link2,
+  ListTree,
   MessageSquare,
   Moon,
+  MoreHorizontal,
   MousePointer2,
   Pencil,
   Pin,
+  Printer,
   Share2,
+  Star,
   Sun,
+  TextCursorInput,
+  Trash2,
   X,
 } from "lucide-react";
 import { api } from "../lib/api.js";
 import { actorInitials, shortActorLabel } from "../lib/actor.js";
 import { copyText } from "../lib/clipboard.js";
+import { markdownReference, uniqueFilename } from "../lib/fileDrop.js";
+import { errorMessage } from "../lib/format.js";
+import { findTaskMarks, urlResolver } from "../lib/markdown.js";
+import { goBack, Link, navigate, projectPath, studioPath } from "../lib/nav.js";
+import { setPageCommands, type PaletteCommand } from "../lib/overlays.js";
+import { usePref } from "../lib/prefs.js";
 import { useCollabRoom } from "../lib/useCollab.js";
 import { useScrollChrome } from "../lib/useScrollChrome.js";
+import { useWorkspace } from "../lib/workspace.js";
 import type { ReadingAnchor } from "../lib/readingAnchor.js";
-import { MarkdownView } from "../components/MarkdownView.js";
-import { DeckView } from "../components/DeckView.js";
-import { DiagramView, type DiagramHandle } from "../components/DiagramView.js";
-import { SandboxView, type SandboxHandle } from "../components/SandboxView.js";
+import { Centered, Dialog, isDialogOpen, Menu, toast, type MenuItem } from "../components/ui.js";
+import { MoveToProjectDialog } from "../components/workspace/ArtifactItems.js";
+import { ShareDialog } from "../components/studio/ShareDialog.js";
+import type { Heading } from "../components/MarkdownView.js";
+import type { DiagramHandle } from "../components/DiagramView.js";
+import type { SandboxHandle } from "../components/SandboxView.js";
 import { InspectorPanel, type InspectorTab } from "../components/InspectorPanel.js";
-import { RevisionDiffView } from "../components/RevisionDiffView.js";
 
+const MarkdownView = React.lazy(() =>
+  import("../components/MarkdownView.js").then((m) => ({ default: m.MarkdownView }))
+);
+const DeckView = React.lazy(() => import("../components/DeckView.js").then((m) => ({ default: m.DeckView })));
+const DiagramView = React.lazy(() => import("../components/DiagramView.js").then((m) => ({ default: m.DiagramView })));
+const SandboxView = React.lazy(() => import("../components/SandboxView.js").then((m) => ({ default: m.SandboxView })));
+const RevisionDiffView = React.lazy(() =>
+  import("../components/RevisionDiffView.js").then((m) => ({ default: m.RevisionDiffView }))
+);
 const CollabEditor = React.lazy(() =>
   import("../components/CollabEditor.js").then((m) => ({ default: m.CollabEditor }))
 );
@@ -50,11 +75,12 @@ const ObsidianMarkdownEditor = React.lazy(() =>
 
 interface StudioPageProps {
   idOrSlug: string;
+  /** Comment thread to open on arrival (`?thread=`). */
+  threadId?: string;
   embedMode: boolean;
   theme: "light" | "dark";
   appVersion: string;
   onToggleTheme: () => void;
-  onBack: () => void;
 }
 
 type ViewMode = "preview" | "split" | "source";
@@ -71,12 +97,13 @@ function useViewportWidth(): number {
 
 export const StudioPage: React.FC<StudioPageProps> = ({
   idOrSlug,
+  threadId,
   embedMode,
   theme,
   appVersion,
   onToggleTheme,
-  onBack,
 }) => {
+  const workspace = useWorkspace();
   const viewportWidth = useViewportWidth();
   // Spec breakpoints: Phone < 520px (never in ?embed=1), Side-Browser / Compact < 1024px or ?embed=1
   const isPhone = !embedMode && viewportWidth < 520;
@@ -115,14 +142,18 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
   const [focusNonce, setFocusNonce] = useState(0);
 
-  const [railOpen, setRailOpen] = useState<boolean>(!embedMode && window.innerWidth >= 1024);
+  const [railOpen, setRailOpen] = useState(false);
+  // "auto" opens the panel only when there are comments to read; an explicit toggle is remembered.
+  const [railPref, setRailPref] = usePref<"auto" | "open" | "closed">("atelier_rail", "auto");
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("comments");
   const [shareOpen, setShareOpen] = useState(false);
-  const [shareSlugDraft, setShareSlugDraft] = useState("");
-  const [shareError, setShareError] = useState<string | null>(null);
-  const [shareCopied, setShareCopied] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [saveToast, setSaveToast] = useState<string | null>(null);
+  const [trashed, setTrashed] = useState(false);
+  const [titleDraft, setTitleDraft] = useState<string | null>(null);
+  const [moving, setMoving] = useState(false);
+  const [headings, setHeadings] = useState<Heading[]>([]);
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [jumpToHeading, setJumpToHeading] = useState<{ slug: string; nonce: number } | null>(null);
 
   const [followingActorId, setFollowingActorId] = useState<string | null>(null);
   const [jumpToLine, setJumpToLine] = useState<{ line: number; nonce: number } | null>(null);
@@ -136,6 +167,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const collabConnectedRef = useRef(false);
   const anchorCaptureFnRef = useRef<(() => Omit<ReadingAnchor, "nonce"> | null) | null>(null);
   const anchorNonceRef = useRef(0);
+  /** Artifact whose arrival state (panel, linked thread) has been applied. */
+  const openedFor = useRef<string | null>(null);
 
   const registerAnchorCapture = useCallback(
     (fn: (() => Omit<ReadingAnchor, "nonce"> | null) | null) => {
@@ -185,6 +218,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     setJumpToLine(null);
     setPresenceOpen(false);
     setShareOpen(false);
+    setTrashed(false);
+    setTitleDraft(null);
+    setHeadings([]);
+    setOutlineOpen(false);
+    openedFor.current = null;
   }, [idOrSlug]);
 
   const fetchBundle = useCallback(
@@ -192,7 +230,18 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       try {
         const res = await api.getArtifact(idOrSlug, versionOverride);
         setArtifact(res.artifact);
-        setShareSlugDraft(res.artifact.slug);
+        if (openedFor.current !== res.artifact.id) {
+          openedFor.current = res.artifact.id;
+          const linked = threadId && res.annotations.some((a) => a.id === threadId) ? threadId : null;
+          if (linked) {
+            setActiveAnnotationId(linked);
+            setFocusNonce((n) => n + 1);
+          }
+          const hasOpen = res.annotations.some((a) => a.status === "open");
+          const wide = !embedMode && window.innerWidth >= 1024;
+          setInspectorTab("comments");
+          setRailOpen(wide && (Boolean(linked) || railPref === "open" || (railPref === "auto" && hasOpen)));
+        }
         if (!preserveLiveFiles || versionOverride !== undefined) {
           setLiveFiles(res.artifact.files);
         }
@@ -209,7 +258,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         setLoading(false);
       }
     },
-    [idOrSlug]
+    // railPref only matters on arrival, so changing it must not refetch.
+    [idOrSlug, threadId, embedMode]
   );
 
   useEffect(() => {
@@ -267,6 +317,10 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     }, []),
     onArtifactEvent: useCallback(
       (ev) => {
+        if (ev === "trashed") {
+          setTrashed(true);
+          return;
+        }
         // Never overwrite live Yjs editor files when non-file events or checkpoints arrive
         const preserveLive = collabConnectedRef.current && ev !== "revision_created";
         fetchBundle(viewingVersion, preserveLive);
@@ -350,12 +404,18 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     try {
       const res = await api.checkpoint(artifact.id, "Manual save");
       await fetchBundle(undefined, true);
-      setSaveToast(res.saved ? `Saved v${res.artifact.latestVersion}` : "No unsaved changes");
-      setTimeout(() => setSaveToast(null), 2000);
+      toast(res.saved ? `Saved v${res.artifact.latestVersion}` : "Already saved");
+    } catch (err) {
+      toast(errorMessage(err, "Could not save"), { error: true });
     } finally {
       setSaving(false);
     }
   }, [artifact, fetchBundle]);
+
+  const toggleRail = useCallback(() => {
+    setRailOpen(!railOpen);
+    if (isDesktop) setRailPref(railOpen ? "closed" : "open");
+  }, [railOpen, isDesktop, setRailPref]);
 
   // Global keyboard shortcuts (Desktop ergonomics)
   useEffect(() => {
@@ -369,7 +429,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) {
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || isDialogOpen()) return;
 
       if (e.key === "Escape") {
         setAnnotateMode(false);
@@ -381,7 +441,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         if (viewMode === "source") setViewMode("preview");
         setAnnotateMode((v) => !v);
       } else if (e.key.toLowerCase() === "r") {
-        setRailOpen((v) => !v);
+        toggleRail();
       } else if (e.key.toLowerCase() === "c") {
         switchViewMode((m) => (m === "source" ? "preview" : "source"));
       } else if (e.key.toLowerCase() === "e" && artifact?.kind === "markdown" && viewingVersion === undefined) {
@@ -392,7 +452,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleSaveCheckpoint, viewMode, artifact?.kind, viewingVersion, switchViewMode, captureReadingAnchor]);
+  }, [handleSaveCheckpoint, viewMode, artifact?.kind, viewingVersion, switchViewMode, captureReadingAnchor, toggleRail]);
 
   const filePaths = useMemo(() => {
     const keys = Object.keys(liveFiles);
@@ -464,15 +524,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       setPendingAnchor(null);
       await fetchBundle(viewingVersion, true);
       const watchers = res.notifiedWatchers ?? 0;
-      setSaveToast(
-        watchers > 0
-          ? `Pinned · notified ${watchers} agent${watchers === 1 ? "" : "s"}`
-          : "Pinned comment"
-      );
-      setTimeout(() => setSaveToast(null), 2200);
+      toast(watchers > 0 ? "Comment sent to your agent" : "Comment added");
     } catch (err) {
-      setSaveToast(err instanceof Error ? err.message : "Failed to post pin");
-      setTimeout(() => setSaveToast(null), 2800);
+      toast(errorMessage(err, "Could not post the comment"), { error: true });
     } finally {
       setQuickPinBusy(false);
     }
@@ -504,20 +558,86 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     a.click();
   };
 
-  const handleUpdateShare = async (vis: Visibility, slugOverride?: string) => {
-    if (!artifact) return;
-    setShareError(null);
+  const act = async (action: () => Promise<unknown>, fallback: string): Promise<boolean> => {
     try {
-      const res = await api.setShare(artifact.id, vis, slugOverride);
-      await fetchBundle(viewingVersion, true);
-      if (slugOverride && res.artifact.slug !== idOrSlug) {
-        const suffix = embedMode ? "?embed=1" : "";
-        window.history.replaceState({}, "", `/a/${encodeURIComponent(res.artifact.slug)}${suffix}`);
-      }
+      await action();
+      return true;
     } catch (err) {
-      setShareError(err instanceof Error ? err.message : "Failed to update sharing");
+      toast(errorMessage(err, fallback), { error: true });
+      return false;
     }
   };
+
+  const restoreVersion = async (version: number) => {
+    if (!artifact) return;
+    const ok = await act(
+      () => api.restoreRevision(artifact.id, version, collab.localActorLabel),
+      "Could not restore that version"
+    );
+    if (!ok) return;
+    setDiffRange(null);
+    setViewingVersion(undefined);
+    await fetchBundle(undefined, false);
+    toast(`Restored v${version}`);
+  };
+
+  const renameCancelled = useRef(false);
+  const saveTitle = async () => {
+    const title = titleDraft?.trim();
+    const cancelled = renameCancelled.current;
+    renameCancelled.current = false;
+    setTitleDraft(null);
+    if (cancelled || !artifact || !title || title === artifact.title) return;
+    if (await act(() => api.updateArtifact(artifact.id, { title }), "Could not rename")) {
+      await fetchBundle(viewingVersion, true);
+    }
+  };
+
+  const resolveUrl = useMemo(
+    () => urlResolver(artifact?.assets ?? [], artifact?.projectFiles ?? []),
+    [artifact?.assets, artifact?.projectFiles]
+  );
+
+  const insertFiles = useCallback(
+    async (files: File[]): Promise<string> => {
+      if (!artifact) return "";
+      const taken = new Set(artifact.assets.map((a) => a.filename));
+      const refs: string[] = [];
+      for (const file of files) {
+        const name = uniqueFilename(file.name || "image.png", taken);
+        try {
+          const { asset } = await api.uploadAsset(artifact.id, new File([file], name, { type: file.type }));
+          taken.add(asset.filename);
+          refs.push(markdownReference(asset.filename, asset.mimeType));
+        } catch (err) {
+          toast(`${name}: ${errorMessage(err, "upload failed")}`, { error: true });
+        }
+      }
+      await fetchBundle(undefined, true);
+      return refs.join("\n");
+    },
+    [artifact, fetchBundle]
+  );
+
+  const toggleTask = useCallback(
+    (index: number, total: number) => {
+      const ytext = artifact && collab.getYText(artifact.entryFile);
+      if (!ytext) return;
+      const src = ytext.toString();
+      const marks = findTaskMarks(src);
+      // If the two parsers ever disagree about what is a task, editing by index would hit the wrong line.
+      if (marks.length !== total) {
+        toast("Edit the document to change this checkbox", { error: true });
+        return;
+      }
+      const at = marks[index]!;
+      ytext.doc!.transact(() => {
+        ytext.delete(at, 1);
+        ytext.insert(at, src[at] === " " ? "x" : " ");
+      });
+    },
+    [artifact?.entryFile, collab.getYText]
+  );
 
   const isHistorical = viewingVersion !== undefined;
 
@@ -551,29 +671,198 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     resetKey: `${idOrSlug}:${viewMode}`,
   });
 
-  if (loading && !artifact) {
+  const copyLink = async (path: string) => {
+    const ok = await copyText(location.origin + path);
+    toast(ok ? "Copied link" : "Your browser blocked the clipboard", { error: !ok });
+  };
+  const openPanel = (tab: InspectorTab) => {
+    setInspectorTab(tab);
+    setRailOpen(true);
+  };
+  const canPrint = isMarkdown || isMarkdownDeck;
+  // The workspace list is live, so starring elsewhere shows here too.
+  const starred = workspace.artifacts.find((a) => a.id === artifact?.id)?.starred ?? artifact?.starred ?? false;
+
+  const menuItems: MenuItem[] = !artifact
+    ? []
+    : [
+        ...(isPhone || isCompactEmbed
+          ? [
+              {
+                label: theme === "dark" ? "Light theme" : "Dark theme",
+                icon: theme === "dark" ? <Sun size={13} /> : <Moon size={13} />,
+                onSelect: onToggleTheme,
+              },
+            ]
+          : []),
+        ...(headings.length >= 3 && isMarkdown && viewMode === "preview" && !markdownEditMode
+          ? [{ label: "Outline", icon: <ListTree size={13} />, onSelect: () => setOutlineOpen(true) }]
+          : []),
+        { label: "Version history", icon: <History size={13} />, onSelect: () => openPanel("history") },
+        { label: "Details and export", icon: <Info size={13} />, onSelect: () => openPanel("export") },
+        "divider",
+        { label: "Rename", icon: <TextCursorInput size={13} />, onSelect: () => setTitleDraft(artifact.title) },
+        { label: "Move to project…", icon: <FolderInput size={13} />, onSelect: () => setMoving(true) },
+        {
+          label: starred ? "Remove star" : "Star",
+          icon: <Star size={13} />,
+          onSelect: () => void workspace.star({ id: artifact.id, starred }),
+        },
+        { label: "Duplicate", icon: <Copy size={13} />, onSelect: () => void workspace.duplicate(artifact.id) },
+        "divider",
+        { label: "Copy studio link", icon: <Link2 size={13} />, onSelect: () => void copyLink(studioPath(artifact.slug)) },
+        ...(artifact.visibility !== "private"
+          ? [
+              {
+                label: "Copy public link",
+                icon: <Globe size={13} />,
+                onSelect: () => void copyLink(`/s/${encodeURIComponent(artifact.slug)}`),
+              },
+            ]
+          : []),
+        {
+          label: "Download HTML",
+          icon: <Download size={13} />,
+          href: `/api/artifacts/${encodeURIComponent(artifact.id)}/export/html`,
+        },
+        ...(canPrint
+          ? [
+              {
+                label: "Print or save as PDF",
+                icon: <Printer size={13} />,
+                onSelect: () => {
+                  setViewMode("preview");
+                  setMarkdownEditMode(false);
+                  // One frame for the printable view to mount.
+                  setTimeout(() => window.print(), 120);
+                },
+              },
+            ]
+          : []),
+        "divider",
+        {
+          label: "Move to Trash",
+          icon: <Trash2 size={13} />,
+          danger: true,
+          onSelect: async () => {
+            const project = artifact.project;
+            if (await workspace.trash(artifact)) navigate(project ? projectPath(project) : "/", { replace: true });
+          },
+        },
+      ];
+
+  const commandsRef = useRef<() => PaletteCommand[]>(() => []);
+  commandsRef.current = () => [
+    ...menuItems.flatMap((item, i) =>
+      item !== "divider" && item.onSelect
+        ? [{ id: `menu:${i}`, section: "This artifact", label: item.label, run: item.onSelect }]
+        : []
+    ),
+    { id: "share", section: "This artifact", label: "Share", run: () => setShareOpen(true) },
+    ...(isMarkdown && viewMode === "preview" && !markdownEditMode
+      ? headings.map((h, i) => ({
+          id: `heading:${i}`,
+          section: "On this page",
+          label: h.text,
+          run: () => setJumpToHeading({ slug: h.slug, nonce: Date.now() }),
+        }))
+      : []),
+  ];
+  useEffect(() => {
+    setPageCommands(() => commandsRef.current());
+    return () => setPageCommands(null);
+  }, []);
+
+  if (trashed && artifact) {
     return (
-      <div className="w-full h-full flex items-center justify-center mono text-xs text-[var(--fg-muted)]">
-        Loading studio…
-      </div>
+      <Centered>
+        <div className="text-[15px] font-semibold text-[var(--fg)]">“{artifact.title}” is in Trash</div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={async () => {
+              if (await act(() => api.untrashArtifact(artifact.id), "Could not restore")) {
+                setTrashed(false);
+                await fetchBundle(undefined, false);
+              }
+            }}
+            className="sp-btn sp-btn-solid sp-btn-lg"
+          >
+            Restore
+          </button>
+          <Link to="/" className="sp-btn sp-btn-ghost sp-btn-lg no-underline">
+            Go home
+          </Link>
+        </div>
+      </Centered>
     );
   }
 
+  if (loading && !artifact) return null;
+
   if (error || !artifact) {
     return (
-      <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-6">
-        <div className="mono text-xs text-[var(--danger)]">{error ?? "Artifact not found"}</div>
-        <button type="button" onClick={onBack} className="sp-btn sp-btn-ghost">
-          ← Back to Library
-        </button>
-      </div>
+      <Centered>
+        <div className="text-[15px] font-semibold text-[var(--fg)]">{error ?? "Artifact not found"}</div>
+        <Link to="/" className="sp-btn sp-btn-ghost sp-btn-lg no-underline">
+          Go home
+        </Link>
+      </Centered>
     );
   }
 
   const openCommentCount = annotations.filter((a) => a.status === "open").length;
-  const shareUrl = `${location.origin}/s/${artifact.slug}`;
+  const projectName = workspace.projects.find((p) => p.slug === artifact.project)?.name ?? artifact.project;
   const showEditor = viewMode === "source" || viewMode === "split";
   const showStage = viewMode === "preview" || viewMode === "split";
+
+  const renderInspector = () => {
+    // A drawer covers the document, so anything that shows something in the document closes it.
+    const reveal = () => {
+      if (!isDesktop) setRailOpen(false);
+    };
+    return (
+      <InspectorPanel
+        artifact={artifact}
+        annotations={annotations}
+        pinNumbers={pinNumbers}
+        diff={diffRange && customDiff ? customDiff : diff}
+        kv={kv}
+        presence={collab.presence}
+        localActorLabel={collab.localActorLabel}
+        activeTab={inspectorTab}
+        onTabChange={setInspectorTab}
+        pendingAnchor={pendingAnchor}
+        onClearPendingAnchor={() => setPendingAnchor(null)}
+        activeAnnotationId={activeAnnotationId}
+        onFocusAnnotation={(ann) => {
+          handleFocusAnnotation(ann);
+          reveal();
+        }}
+        onRefresh={() => fetchBundle(viewingVersion, true)}
+        onRestoreVersion={async (v) => {
+          reveal();
+          await restoreVersion(v);
+        }}
+        onSelectVersion={(v) => {
+          setDiffRange(null);
+          setViewingVersion(v);
+          reveal();
+        }}
+        onCompareVersions={(from, to) => {
+          setDiffRange({ from, to });
+          reveal();
+        }}
+        activeDiffRange={diffRange}
+        onCloseDiff={() => setDiffRange(null)}
+        viewingVersion={viewingVersion}
+        appVersion={appVersion}
+        onCapturePng={!isMarkdown && !isMarkdownDeck ? handleCapturePng : undefined}
+        onPinnedCommentPosted={isDesktop ? undefined : reveal}
+        onClose={toggleRail}
+      />
+    );
+  };
 
   const renderPrimaryStage = () => {
     if (isMarkdown) {
@@ -612,6 +901,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 })
               }
               onSaveCheckpoint={handleSaveCheckpoint}
+              onInsertFiles={insertFiles}
               onPickAnchor={handlePickAnchor}
               onSelectAnnotation={(id) => {
                 setActiveAnnotationId(id);
@@ -649,6 +939,10 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             setRailOpen(true);
           }}
           onScrollTop={reportScroll}
+          resolveUrl={resolveUrl}
+          onToggleTask={isHistorical ? undefined : toggleTask}
+          onHeadings={setHeadings}
+          jumpToHeading={jumpToHeading}
           onLocationChange={({ line, section }) =>
             collab.sendPresence({
               activeLine: line,
@@ -670,6 +964,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           activeAnnotationId={activeAnnotationId}
           slideIndex={slideIndex}
           onSlideChange={setSlideIndex}
+          resolveUrl={resolveUrl}
           onPickAnchor={handlePickAnchor}
           onSelectAnnotation={(id) => {
             setActiveAnnotationId(id);
@@ -731,6 +1026,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     <div className="relative w-full h-full flex flex-col bg-[var(--bg)] text-[var(--fg)] overflow-hidden pt-safe">
       {/* Top Swiss Pure Hairline Bar — pure GPU overlay slide when auto-hiding (0px layout shift), static in-flow when pinned */}
       <header
+        data-noprint
         style={floatingChrome ? { top: "env(safe-area-inset-top, 0px)" } : undefined}
         className={`${
           floatingChrome
@@ -748,59 +1044,57 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         <div className="flex items-center gap-1 min-w-0 flex-1">
           <button
             type="button"
-            onClick={onBack}
-            className={`${
-              isPhone ? "min-w-[40px] min-h-[40px]" : "p-1"
-            } flex items-center justify-center text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer shrink-0`}
-            title="All artifacts"
-            aria-label="Back to library"
+            onClick={() => goBack(artifact.project ? projectPath(artifact.project) : "/")}
+            className={`sp-icon-btn ${isPhone ? "!w-10 !h-10" : ""}`}
+            title="Back"
+            aria-label="Back"
           >
-            <ArrowLeft size={14} />
+            <ArrowLeft size={15} />
           </button>
 
-          {!isPhone && !isCompactEmbed && (
-            <div className="w-5 h-5 rounded-[2px] bg-[var(--accent)] text-[var(--accent-fg)] grid place-items-center shrink-0">
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
-                <path
-                  d="M2.5 13.5L8 2.5L13.5 13.5M4.8 9.5H11.2"
-                  stroke="currentColor"
-                  strokeWidth="1.9"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </div>
-          )}
-
           <div className="min-w-0 flex items-center gap-1.5">
-            {isDesktop && (
+            {artifact.project && viewportWidth >= 760 && titleDraft === null && (
               <>
-                <span
-                  className="text-[12.5px] font-semibold tracking-tight shrink-0"
-                  title={`Navuln Atelier v${appVersion}`}
+                <Link
+                  to={projectPath(artifact.project)}
+                  className="text-[12.5px] text-[var(--fg-muted)] no-underline hover:text-[var(--fg)] truncate max-w-[160px] shrink-0"
                 >
-                  Atelier
-                </span>
-                <span
-                  data-testid="atelier-version"
-                  className="mono text-[10px] text-[var(--fg-muted)] shrink-0"
-                  title={`Navuln Atelier v${appVersion}`}
-                >
-                  v{appVersion}
-                </span>
+                  {projectName}
+                </Link>
                 <span className="text-[var(--fg-muted)] shrink-0">/</span>
               </>
             )}
-            <span className="text-[12.5px] font-medium truncate">{artifact.title}</span>
-            {!isCompactEmbed && (
+            {titleDraft === null ? (
               <button
                 type="button"
-                onClick={() => {
-                  setInspectorTab("history");
-                  setRailOpen(true);
+                onClick={() => setTitleDraft(artifact.title)}
+                title={`${artifact.title} (click to rename)`}
+                className="text-[12.5px] font-semibold truncate cursor-text px-1 -mx-1 rounded-[2px] hover:bg-[var(--bg-subtle)]"
+              >
+                {artifact.title}
+              </button>
+            ) : (
+              <input
+                autoFocus
+                value={titleDraft}
+                maxLength={200}
+                aria-label="Title"
+                onFocus={(e) => e.target.select()}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={() => void saveTitle()}
+                onKeyDown={(e) => {
+                  renameCancelled.current = e.key === "Escape";
+                  if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
                 }}
-                className="mono text-[10px] px-1.5 py-0.5 border border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)] shrink-0 cursor-pointer"
-                title="Revision history"
+                className="sp-input !py-1 !px-1.5 !w-[min(44vw,360px)] font-semibold"
+              />
+            )}
+            {!isCompactEmbed && !isPhone && (
+              <button
+                type="button"
+                onClick={() => openPanel("history")}
+                className="text-[11.5px] px-1 text-[var(--fg-muted)] hover:text-[var(--fg)] shrink-0 cursor-pointer"
+                title="Version history"
               >
                 v{viewingVersion ?? artifact.latestVersion}
               </button>
@@ -828,7 +1122,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 type="button"
                 onClick={handleSaveCheckpoint}
                 disabled={saving}
-                className="mono text-[10px] px-1.5 py-0.5 border border-[var(--fg)] bg-[var(--fg)] text-[var(--bg)] rounded-[2px] shrink-0 cursor-pointer"
+                className="mono text-[11px] px-1.5 py-0.5 border border-[var(--fg)] bg-[var(--fg)] text-[var(--bg)] rounded-[2px] shrink-0 cursor-pointer"
                 title="Save revision checkpoint (⌘S)"
               >
                 {saving ? "…" : "Save"}
@@ -845,7 +1139,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 type="button"
                 data-active={viewMode === "preview"}
                 onClick={() => switchViewMode("preview")}
-                className={isCompactEmbed ? "!px-1.5 !text-[10px]" : undefined}
+                className={isCompactEmbed ? "!px-1.5 !text-[11px]" : undefined}
               >
                 {isCompactEmbed ? (isMarkdown ? "Read" : "View") : isMarkdown ? "Rendered" : "Canvas"}
               </button>
@@ -862,7 +1156,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 type="button"
                 data-active={viewMode === "source"}
                 onClick={() => switchViewMode("source")}
-                className={isCompactEmbed ? "!px-1.5 !text-[10px]" : undefined}
+                className={isCompactEmbed ? "!px-1.5 !text-[11px]" : undefined}
               >
                 {isMarkdown ? "Raw" : "Code"}
               </button>
@@ -872,12 +1166,6 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
         {/* Right: Presence + Annotate + Comments + Theme + Share */}
         <div className={`flex items-center ${isCompactEmbed ? "gap-1" : "gap-1.5"} shrink-0`}>
-          {saveToast && (
-            <span className="hidden md:inline mono text-[10px] text-[var(--live)]">
-              {saveToast}
-            </span>
-          )}
-
           {/* Google Docs-style Live Presence Avatar Stack (visible on Desktop, Side-Browser, AND Phone!) */}
           <div className="flex items-center gap-1 pr-1 border-r border-[var(--border)]">
             <button
@@ -909,7 +1197,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                     key={actor.actorId}
                     style={{ backgroundColor: bg }}
                     className={`${
-                      isPhone ? "w-5 h-5 text-[8.5px]" : "w-6 h-6 text-[9.5px]"
+                      isPhone ? "w-5 h-5 text-[9px]" : "w-6 h-6 text-[11px]"
                     } rounded-full text-white mono font-bold inline-flex items-center justify-center ring-2 ${
                       isFollowing ? "ring-[var(--live)] scale-110" : "ring-[var(--bg)]"
                     }`}
@@ -919,7 +1207,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 );
               })}
               {collab.presence.length > (isPhone ? 3 : 5) && (
-                <span className="w-5 h-5 rounded-full bg-[var(--bg-subtle)] border border-[var(--border)] text-[var(--fg)] mono text-[8.5px] font-bold inline-flex items-center justify-center ring-2 ring-[var(--bg)]">
+                <span className="w-5 h-5 rounded-full bg-[var(--bg-subtle)] border border-[var(--border)] text-[var(--fg)] mono text-[9px] font-bold inline-flex items-center justify-center ring-2 ring-[var(--bg)]">
                   +{collab.presence.length - (isPhone ? 3 : 5)}
                 </span>
               )}
@@ -990,29 +1278,38 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               <button
                 type="button"
                 data-active={railOpen}
-                onClick={() => setRailOpen((v) => !v)}
+                onClick={toggleRail}
                 className={`sp-btn sp-btn-ghost ${isCompactEmbed ? "!px-1.5 !py-1.5" : "!py-1.5"}`}
                 title="Toggle Comments & Inspector (R)"
               >
                 <MessageSquare size={12} />
                 {isDesktop && <span>Comments</span>}
                 {openCommentCount > 0 && (
-                  <span className="mono text-[10px]">({openCommentCount})</span>
+                  <span>{openCommentCount}</span>
                 )}
               </button>
             </>
           )}
 
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            className={`sp-btn sp-btn-ghost ${
-              isPhone ? "min-h-[36px] min-w-[36px] !px-2" : isCompactEmbed ? "!px-1.5 !py-1.5" : "!px-2 !py-1.5"
-            }`}
-            title="Toggle Light / Dark"
+          <Menu
+            label="More actions"
+            items={menuItems}
+            className={`sp-btn sp-btn-ghost ${isPhone ? "min-h-[36px] min-w-[36px] !px-2" : isCompactEmbed ? "!px-1.5 !py-1.5" : "!px-2 !py-1.5"}`}
           >
-            {theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
-          </button>
+            <MoreHorizontal size={13} />
+          </Menu>
+
+          {!isPhone && !isCompactEmbed && (
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="sp-btn sp-btn-ghost !px-2 !py-1.5"
+              aria-label={theme === "dark" ? "Use light theme" : "Use dark theme"}
+              title={theme === "dark" ? "Light theme" : "Dark theme"}
+            >
+              {theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
+            </button>
+          )}
 
           {!isPhone && (
             <button
@@ -1039,7 +1336,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           <button
             type="button"
             onClick={() => setFollowingActorId(null)}
-            className="sp-btn sp-btn-ghost !py-0.5 !px-2 !text-[10px]"
+            className="sp-btn sp-btn-ghost !py-0.5 !px-2 !text-[11px]"
           >
             Stop
           </button>
@@ -1059,25 +1356,21 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 const from = Math.max(0, viewingVersion - 1);
                 setDiffRange({ from, to: viewingVersion });
               }}
-              className="sp-btn sp-btn-ghost !py-1 !px-2 !text-[10.5px]"
+              className="sp-btn sp-btn-ghost !py-1 !px-2 !text-[11px]"
             >
               Show changes
             </button>
             <button
               type="button"
-              onClick={async () => {
-                await api.restoreRevision(artifact.id, viewingVersion);
-                setViewingVersion(undefined);
-                await fetchBundle(undefined, false);
-              }}
-              className="sp-btn sp-btn-solid !py-1 !px-2 !text-[10.5px]"
+              onClick={() => void restoreVersion(viewingVersion)}
+              className="sp-btn sp-btn-solid !py-1 !px-2 !text-[11px]"
             >
               Restore v{viewingVersion}
             </button>
             <button
               type="button"
               onClick={() => setViewingVersion(undefined)}
-              className="sp-btn sp-btn-ghost !py-1 !px-2 !text-[10.5px]"
+              className="sp-btn sp-btn-ghost !py-1 !px-2 !text-[11px]"
             >
               Latest
             </button>
@@ -1089,6 +1382,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       <div className="relative flex-1 min-h-0 flex overflow-hidden">
         <div className="flex-1 min-w-0 h-full flex overflow-hidden">
           {diffRange ? (
+            <React.Suspense fallback={null}>
             <RevisionDiffView
               artifact={artifact}
               fromVersion={diffRange.from}
@@ -1102,14 +1396,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 setDiffRange(null);
                 setViewingVersion(v === artifact.latestVersion ? undefined : v);
               }}
-              onRestoreVersion={async (v) => {
-                await api.restoreRevision(artifact.id, v);
-                setDiffRange(null);
-                setViewingVersion(undefined);
-                await fetchBundle(undefined, false);
-              }}
+              onRestoreVersion={restoreVersion}
               onClose={() => setDiffRange(null)}
+              resolveUrl={resolveUrl}
             />
+            </React.Suspense>
           ) : (
             <>
               {showEditor && (
@@ -1141,6 +1432,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                       onAddFile={(fp) => collab.addVirtualFile(fp, "")}
                       onDeleteFile={(fp) => collab.deleteVirtualFile(fp)}
                       onSaveCheckpoint={handleSaveCheckpoint}
+                      onInsertFiles={isMarkdown || isMarkdownDeck ? insertFiles : undefined}
                       onScrollTop={reportScroll}
                       onLocationChange={({ line }) =>
                         collab.sendPresence({
@@ -1160,7 +1452,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
               {showStage && (
                 <div className={`h-full min-w-0 overflow-hidden ${viewMode === "split" ? "w-1/2" : "w-full"}`}>
-                  {renderPrimaryStage()}
+                  <React.Suspense fallback={null}>{renderPrimaryStage()}</React.Suspense>
                 </div>
               )}
             </>
@@ -1169,42 +1461,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
         {/* Desktop Docked Inspector Rail (>= 1024px and not ?embed=1) */}
         {railOpen && isDesktop && (
-          <aside className="w-[356px] shrink-0 h-full border-l border-[var(--border)] bg-[var(--bg)]">
-            <InspectorPanel
-              artifact={artifact}
-              annotations={annotations}
-              pinNumbers={pinNumbers}
-              diff={diffRange && customDiff ? customDiff : diff}
-              kv={kv}
-              presence={collab.presence}
-              localActorLabel={collab.localActorLabel}
-              activeTab={inspectorTab}
-              onTabChange={setInspectorTab}
-              pendingAnchor={pendingAnchor}
-              onClearPendingAnchor={() => setPendingAnchor(null)}
-              activeAnnotationId={activeAnnotationId}
-              onFocusAnnotation={handleFocusAnnotation}
-              onRefresh={() => fetchBundle(viewingVersion, true)}
-              onRestoreVersion={async (v) => {
-                await api.restoreRevision(artifact.id, v);
-                setDiffRange(null);
-                setViewingVersion(undefined);
-                await fetchBundle(undefined, false);
-              }}
-              onSelectVersion={(v) => {
-                setDiffRange(null);
-                setViewingVersion(v);
-              }}
-              onCompareVersions={(from, to) => {
-                setDiffRange({ from, to });
-              }}
-              activeDiffRange={diffRange}
-              onCloseDiff={() => setDiffRange(null)}
-              viewingVersion={viewingVersion}
-              appVersion={appVersion}
-              onCapturePng={!isMarkdown && !isMarkdownDeck ? handleCapturePng : undefined}
-              onClose={() => setRailOpen(false)}
-            />
+          <aside data-noprint className="w-[356px] shrink-0 h-full border-l border-[var(--border)] bg-[var(--bg)]">
+            {renderInspector()}
           </aside>
         )}
 
@@ -1218,70 +1476,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               onClick={(e) => e.stopPropagation()}
               className="w-full sm:w-[340px] h-full border-l border-[var(--border)] bg-[var(--bg)]"
             >
-              <InspectorPanel
-                artifact={artifact}
-                annotations={annotations}
-                pinNumbers={pinNumbers}
-                diff={diffRange && customDiff ? customDiff : diff}
-                kv={kv}
-                presence={collab.presence}
-                localActorLabel={collab.localActorLabel}
-                activeTab={inspectorTab}
-                onTabChange={setInspectorTab}
-                pendingAnchor={pendingAnchor}
-                onClearPendingAnchor={() => setPendingAnchor(null)}
-                activeAnnotationId={activeAnnotationId}
-                onFocusAnnotation={(ann) => {
-                  handleFocusAnnotation(ann);
-                  setRailOpen(false);
-                }}
-                onRefresh={() => fetchBundle(viewingVersion, true)}
-                onRestoreVersion={async (v) => {
-                  await api.restoreRevision(artifact.id, v);
-                  setDiffRange(null);
-                  setViewingVersion(undefined);
-                  setRailOpen(false);
-                  await fetchBundle(undefined, false);
-                }}
-                onSelectVersion={(v) => {
-                  setDiffRange(null);
-                  setViewingVersion(v);
-                  setRailOpen(false);
-                }}
-                onCompareVersions={(from, to) => {
-                  setDiffRange({ from, to });
-                  setRailOpen(false);
-                }}
-                activeDiffRange={diffRange}
-                onCloseDiff={() => setDiffRange(null)}
-                viewingVersion={viewingVersion}
-                appVersion={appVersion}
-                onCapturePng={!isMarkdown && !isMarkdownDeck ? handleCapturePng : undefined}
-                onPinnedCommentPosted={(watchers) => {
-                  setRailOpen(false);
-                  setSaveToast(
-                    watchers > 0
-                      ? `Pinned · notified ${watchers} agent${watchers === 1 ? "" : "s"}`
-                      : "Pinned comment"
-                  );
-                  setTimeout(() => setSaveToast(null), 2200);
-                }}
-                onClose={() => setRailOpen(false)}
-              />
+              {renderInspector()}
             </div>
           </div>
         )}
       </div>
-
-      {/* Non-blocking status toast (visible on phone & side-browser too!) */}
-      {saveToast && (
-        <div
-          style={{ bottom: isPhone ? "calc(env(safe-area-inset-bottom, 0px) + 46px)" : "16px" }}
-          className="fixed left-1/2 -translate-x-1/2 z-40 px-3 py-1.5 bg-[var(--fg)] text-[var(--bg)] mono text-[10.5px] rounded-[2px] shadow-md pointer-events-none"
-        >
-          {saveToast}
-        </div>
-      )}
 
       {/* Zero-Friction Compact Quick Pin Composer (Phone / Side-Browser / Tablet) */}
       {showQuickPinSheet && pendingAnchor && (
@@ -1298,7 +1497,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <div className="mono text-[9.5px] uppercase text-[var(--live)] font-semibold">
+                <div className="mono text-[11px] uppercase text-[var(--live)] font-semibold">
                   Pin Comment · {pendingAnchor.type}
                   {pendingAnchor.line ? ` · L${pendingAnchor.line}` : ""}
                   {pendingAnchor.slideIndex !== undefined
@@ -1357,6 +1556,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       {/* Ultra-Slim Auto-Hiding Phone Bottom Bar (< 520px, never in ?embed=1) — pure GPU overlay slide (0px layout shift) */}
       {isPhone && (
         <nav
+          data-noprint
           className={`${
             floatingChrome
               ? `fixed bottom-0 left-0 right-0 z-20 transition-[transform,opacity] duration-200 ease-out will-change-transform ${
@@ -1397,7 +1597,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                   ? "Rendered"
                   : "Canvas"
             }
-            className={`h-9 flex items-center justify-center gap-1 text-[10px] font-semibold border-r border-[var(--border-subtle)] ${
+            className={`h-9 flex items-center justify-center gap-1 text-[11px] font-semibold border-r border-[var(--border-subtle)] ${
               viewMode === "preview" && !railOpen && !annotateMode
                 ? isMarkdown && markdownEditMode && !isHistorical
                   ? "bg-[var(--accent)] text-[var(--accent-fg)]"
@@ -1427,7 +1627,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               setAnnotateMode((v) => !v);
             }}
             aria-label="Pin comment"
-            className={`h-9 flex items-center justify-center gap-1 text-[10px] font-semibold border-r border-[var(--border-subtle)] ${
+            className={`h-9 flex items-center justify-center gap-1 text-[11px] font-semibold border-r border-[var(--border-subtle)] ${
               annotateMode
                 ? "bg-[var(--accent)] text-[var(--accent-fg)]"
                 : "text-[var(--fg-muted)]"
@@ -1443,12 +1643,12 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               setRailOpen((v) => !v);
             }}
             aria-label="Comments & Inspector"
-            className={`h-9 flex items-center justify-center gap-1 text-[10px] font-semibold border-r border-[var(--border-subtle)] ${
+            className={`h-9 flex items-center justify-center gap-1 text-[11px] font-semibold border-r border-[var(--border-subtle)] ${
               railOpen ? "bg-[var(--bg-subtle)] text-[var(--fg)]" : "text-[var(--fg-muted)]"
             }`}
           >
             <MessageSquare size={14} />
-            {openCommentCount > 0 && <span className="mono text-[9.5px]">{openCommentCount}</span>}
+            {openCommentCount > 0 && <span className="mono text-[11px]">{openCommentCount}</span>}
           </button>
 
           <button
@@ -1459,7 +1659,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               setAnnotateMode(false);
             }}
             aria-label={isMarkdown ? "Raw Markdown" : "Code"}
-            className={`h-9 flex items-center justify-center gap-1 text-[10px] font-semibold border-r border-[var(--border-subtle)] ${
+            className={`h-9 flex items-center justify-center gap-1 text-[11px] font-semibold border-r border-[var(--border-subtle)] ${
               viewMode === "source" && !railOpen
                 ? "bg-[var(--bg-subtle)] text-[var(--fg)]"
                 : "text-[var(--fg-muted)]"
@@ -1491,7 +1691,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             className="fixed right-2 sm:right-3 w-[calc(100vw-16px)] max-w-[300px] bg-[var(--bg)] border border-[var(--border)] shadow-lg flex flex-col"
           >
             <div className="px-3 py-2 border-b border-[var(--border)] flex items-center justify-between">
-              <span className="mono text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+              <span className="mono text-[11px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
                 In this document ({Math.max(1, collab.presence.length)})
               </span>
               <button
@@ -1527,7 +1727,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                   <div key={actor.actorId} className="px-3 py-2 flex items-center gap-2.5">
                     <span
                       style={{ backgroundColor: bg }}
-                      className="w-6 h-6 rounded-full text-white mono text-[9.5px] font-bold flex items-center justify-center shrink-0"
+                      className="w-6 h-6 rounded-full text-white mono text-[11px] font-bold flex items-center justify-center shrink-0"
                     >
                       {actorInitials(actor.label, actor.actorType)}
                     </span>
@@ -1535,12 +1735,12 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                       <div className="text-[11.5px] font-semibold truncate flex items-center gap-1">
                         <span>{actor.label}</span>
                         {isSelf && (
-                          <span className="mono text-[9px] text-[var(--fg-muted)] font-normal">
+                          <span className="mono text-[11px] text-[var(--fg-muted)] font-normal">
                             (you)
                           </span>
                         )}
                       </div>
-                      <div className="mono text-[9.5px] text-[var(--fg-muted)] truncate">
+                      <div className="mono text-[11px] text-[var(--fg-muted)] truncate">
                         {actor.status ||
                           (actor.activeLine
                             ? `Line ${actor.activeLine}`
@@ -1566,7 +1766,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                           }
                           setPresenceOpen(false);
                         }}
-                        className={`sp-btn !py-1 !px-2 !text-[10px] shrink-0 ${
+                        className={`sp-btn !py-1 !px-2 !text-[11px] shrink-0 ${
                           isFollowing ? "sp-btn-solid" : "sp-btn-ghost"
                         }`}
                       >
@@ -1588,7 +1788,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               }}
               className="p-2.5 border-t border-[var(--border)] bg-[var(--bg-subtle)] flex flex-col gap-1.5"
             >
-              <label className="mono text-[9.5px] uppercase tracking-wider text-[var(--fg-muted)]">
+              <label className="mono text-[11px] uppercase tracking-wider text-[var(--fg-muted)]">
                 Your name ({shortActorLabel(collab.localActorLabel)})
               </label>
               <div className="flex gap-1.5">
@@ -1598,12 +1798,12 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                   placeholder="Anonymous Narwhal"
                   className="sp-input !py-1 !px-2 text-[16px] md:text-[11px]"
                 />
-                <button type="submit" className="sp-btn sp-btn-solid !py-1 !px-2.5 !text-[10.5px]">
+                <button type="submit" className="sp-btn sp-btn-solid !py-1 !px-2.5 !text-[11px]">
                   Save
                 </button>
               </div>
             </form>
-            <div className="px-2.5 py-1.5 border-t border-[var(--border)] flex items-center justify-between mono text-[9.5px] text-[var(--fg-muted)]">
+            <div className="px-2.5 py-1.5 border-t border-[var(--border)] flex items-center justify-between mono text-[11px] text-[var(--fg-muted)]">
               <span>Navuln Atelier</span>
               <span>v{appVersion}</span>
             </div>
@@ -1611,110 +1811,49 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         </div>
       )}
 
-      {/* Share Dialog (Visibility + Custom Slug + Safe Clipboard Fallback) */}
       {shareOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setShareOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md bg-[var(--bg)] border border-[var(--border)] p-5 flex flex-col gap-4 pb-safe"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-[14px] font-semibold m-0">Share Artifact</h2>
+        <ShareDialog
+          artifact={artifact}
+          onSaved={(saved) => {
+            setArtifact((prev) => prev && { ...prev, ...saved, files: prev.files });
+            void workspace.refresh();
+            // Same page, new name: keep the address bar and history in step without a reload.
+            if (saved.slug !== artifact.slug) {
+              window.history.replaceState(
+                window.history.state,
+                "",
+                `${studioPath(saved.slug)}${window.location.search}`
+              );
+            }
+          }}
+          onClose={() => setShareOpen(false)}
+        />
+      )}
+      {moving && (
+        <MoveToProjectDialog
+          artifact={artifact}
+          onClose={() => setMoving(false)}
+        />
+      )}
+      {outlineOpen && (
+        <Dialog label="Outline" title="Outline" onClose={() => setOutlineOpen(false)} className="sm:max-w-sm">
+          <div className="px-2 pb-3">
+            {headings.map((h, i) => (
               <button
+                key={i}
                 type="button"
-                onClick={() => setShareOpen(false)}
-                className="p-1 text-[var(--fg-muted)] hover:text-[var(--fg)] cursor-pointer"
+                onClick={() => {
+                  setOutlineOpen(false);
+                  setJumpToHeading({ slug: h.slug, nonce: Date.now() });
+                }}
+                style={{ paddingLeft: h.level * 14 }}
+                className="md-outline-item !text-[13.5px] !py-2"
               >
-                <X size={16} />
+                {h.text}
               </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                [
-                  ["private", "Private", Lock],
-                  ["unlisted", "Unlisted", Globe],
-                  ["public", "Public", Globe],
-                ] as const
-              ).map(([vis, label, Icon]) => (
-                <button
-                  key={vis}
-                  type="button"
-                  onClick={() => handleUpdateShare(vis)}
-                  className={`p-2.5 border text-left cursor-pointer flex items-center gap-2 ${
-                    artifact.visibility === vis
-                      ? "border-[var(--fg)] bg-[var(--bg-subtle)]"
-                      : "border-[var(--border)]"
-                  }`}
-                >
-                  <Icon size={13} />
-                  <span className="text-[12px] font-semibold">{label}</span>
-                </button>
-              ))}
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (shareSlugDraft.trim() && shareSlugDraft.trim() !== artifact.slug) {
-                  handleUpdateShare(artifact.visibility, shareSlugDraft.trim());
-                }
-              }}
-              className="flex flex-col gap-1.5"
-            >
-              <label className="text-[11px] font-semibold text-[var(--fg-muted)]">
-                Custom slug
-              </label>
-              <div className="flex gap-1.5">
-                <input
-                  value={shareSlugDraft}
-                  onChange={(e) => setShareSlugDraft(e.target.value)}
-                  className="sp-input mono text-[16px] md:text-[11.5px]"
-                />
-                <button
-                  type="submit"
-                  disabled={shareSlugDraft.trim() === artifact.slug}
-                  className="sp-btn sp-btn-ghost !px-3"
-                >
-                  Save
-                </button>
-              </div>
-              {shareError && <div className="mono text-[10.5px] text-[var(--danger)]">{shareError}</div>}
-            </form>
-
-            {artifact.visibility !== "private" ? (
-              <div className="flex flex-col gap-2">
-                <div className="text-[11px] text-[var(--fg-muted)]">
-                  Read-only public link (opaque-origin sandboxed):
-                </div>
-                <div className="flex gap-1.5">
-                  <input readOnly value={shareUrl} className="sp-input mono text-[16px] md:text-[11px]" />
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const ok = await copyText(shareUrl);
-                      if (ok) {
-                        setShareCopied(true);
-                        setTimeout(() => setShareCopied(false), 1800);
-                      }
-                    }}
-                    className="sp-btn sp-btn-solid !px-3"
-                  >
-                    {shareCopied ? <Check size={13} /> : <Copy size={13} />}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="text-[11.5px] text-[var(--fg-muted)]">
-                Switch to <strong>Unlisted</strong> or <strong>Public</strong> to enable{" "}
-                <code className="mono">/s/{artifact.slug}</code>.
-              </div>
-            )}
+            ))}
           </div>
-        </div>
+        </Dialog>
       )}
     </div>
   );

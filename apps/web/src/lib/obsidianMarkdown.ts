@@ -15,7 +15,10 @@ import {
 } from "@codemirror/view";
 import katex from "katex";
 import DOMPurify from "dompurify";
-import { renderSafeMarkdown } from "./markdown.js";
+import { renderMermaid } from "./markdownEnhance.js";
+import { provideKatex, renderSafeMarkdown } from "./markdown.js";
+
+provideKatex(katex);
 
 export const obsidianThemeFacet = Facet.define<"light" | "dark", "light" | "dark">({
   combine: (vals) => vals[vals.length - 1] ?? "light",
@@ -357,24 +360,9 @@ class MermaidBlockWidget extends WidgetType {
     wrap.append(bar, canvas);
 
     const code = this.code;
-    const theme = this.theme;
-    import("mermaid")
-      .then(({ default: mermaid }) => {
-        mermaid.initialize({
-          startOnLoad: false,
-          theme: theme === "dark" ? "dark" : "neutral",
-          securityLevel: "strict",
-          htmlLabels: false,
-          flowchart: { htmlLabels: false },
-        });
-        return mermaid.render(`obs-mmd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, code);
-      })
-      .then(({ svg }) => {
-        canvas.innerHTML = DOMPurify.sanitize(svg, {
-          USE_PROFILES: { svg: true, svgFilters: true },
-          FORBID_TAGS: ["script", "foreignObject"],
-          FORBID_ATTR: ["onload", "onerror", "onclick"],
-        });
+    renderMermaid(this.code, this.theme)
+      .then((svg) => {
+        canvas.innerHTML = svg;
       })
       .catch(() => {
         const pre = document.createElement("pre");

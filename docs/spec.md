@@ -127,7 +127,8 @@
 - Ships with `manifest.webmanifest` + Apple mobile web-app meta tags for true home-screen PWA feel over Tailscale or VPS.
 
 #### 4. Library (`/`) & Public Share (`/s/:slug`)
-- **Library (`/`):** Hairline row index grouped/filterable by T3 Code `project`, `threadId`, `kind`, and search—dense architectural table on desktop, single-column touch list on side-browser & phone.
+- **Library (`/`):** Sidebar of projects with Home, All artifacts, Inbox, Starred, and Trash. Artifacts show live thumbnails or compact rows. `⌘K` searches titles and contents. On phones and side-browsers the sidebar becomes a drawer.
+- **Project (`/p/:slug`):** Its artifacts, its shared files (`@project/<path>`), and recent activity.
 - **Public Share (`/s/:slug`):** Edge-to-edge full-viewport artifact stage across all devices with a whisper-quiet floating top-right control (`Fullscreen`, optional `Source`, `Export`) that never obstructs touch controls, slides, or 3D cameras.
 
 ---
@@ -185,6 +186,10 @@ Exposed on the same server:
 | `patch_artifact` | Apply targeted search/replace edits to a specific file (low token overhead for large React/3D/deck files). |
 | `get_artifact` | Read metadata, file tree, file contents (latest or pinned revision), assets, and share status. |
 | `list_artifacts` | List/search artifacts filtered by `project`, `threadId`, `kind`, or query string. |
+| `duplicate_artifact` | Copy an artifact into a new private one. |
+| `delete_artifact` | Move an artifact to Trash for 30 days. |
+| `list_projects` / `manage_project` | List, create, rename, and describe projects. |
+| `project_files` | Manage files shared by every artifact in a project. |
 | `get_diff` | Return unified diff between any two revisions (defaults to latest `agent` revision vs latest `human` revision). |
 | `read_feedback` | Fetch open/resolved pinned annotation threads (selectors, quotes, full human/agent reply history), pending human edits/diffs, and queued feedback dispatches. |
 | `reply_annotation` | Post an agent reply inside an existing comment/annotation thread without modifying artifact content. |
@@ -283,7 +288,7 @@ atelier/
 │       └── src/
 │           ├── design/          # Swiss Pure tokens, theme provider, minimalist primitives
 │           ├── components/      # Studio shell, SandboxHost, AnnotationOverlay, CodeMirror editor, DiffViewer, ReviewRail
-│           └── pages/           # LibraryPage, StudioPage, PublicSharePage, LoginPage
+│           └── pages/           # WorkspacePage, ProjectPage, StudioPage, PublicSharePage, LoginPage
 ├── Dockerfile                   # Multi-stage production container
 ├── docker-compose.yml           # Local & VPS ready single-volume compose setup
 └── package.json                 # Workspace scripts (dev, build, typecheck, test, docker)

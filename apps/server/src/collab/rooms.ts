@@ -142,6 +142,11 @@ export class CollabHub {
   private readonly agentPresence = new Map<string, Map<string, PresenceActor>>();
   private readonly pruneInterval: ReturnType<typeof setInterval>;
 
+  /** Called when an artifact gains or loses its last live agent. */
+  onPresenceChange?: () => void;
+  /** Called after idle/forced checkpoints turn live human edits into a revision. */
+  onHumanRevision?: (artifactId: string, version: number, authorLabel: string, message: string) => void;
+
   constructor(private readonly repo: AtelierRepository) {
     this.pruneInterval = setInterval(() => this.pruneExpiredAgentPresence(), 10_000);
     if (typeof this.pruneInterval.unref === "function") {
@@ -284,6 +289,12 @@ export class CollabHub {
         "revision_created",
         updated.artifact.latestVersion,
         room.lastHumanLabel
+      );
+      this.onHumanRevision?.(
+        artifactId,
+        updated.artifact.latestVersion,
+        room.lastHumanLabel,
+        message ?? "Live collaborative edit"
       );
       return true;
     }
@@ -560,6 +571,8 @@ export class CollabHub {
       activeView?: PresenceActor["activeView"];
     }
   ): void {
+    const isNewAgent = !this.agentPresence.has(artifactId);
+    if (isNewAgent) queueMicrotask(() => this.onPresenceChange?.());
     const actorId = opts.actorId ?? `agent:${opts.label ?? "T3 Agent"}`;
     let map = this.agentPresence.get(artifactId);
     if (!map) {
@@ -588,11 +601,27 @@ export class CollabHub {
   removeAgentPresence(artifactId: string, actorId: string): void {
     const map = this.agentPresence.get(artifactId);
     if (!map || !map.delete(actorId)) return;
-    if (map.size === 0) this.agentPresence.delete(artifactId);
+    if (map.size === 0) {
+      this.agentPresence.delete(artifactId);
+      this.onPresenceChange?.();
+    }
     const room = this.rooms.get(artifactId);
     if (room) {
       this.broadcastPresence(room);
     }
+  }
+
+  /** Artifacts with someone on them right now, for live badges in the library. */
+  getActiveArtifacts(): Record<string, { agents: string[]; humans: number }> {
+    const out: Record<string, { agents: string[]; humans: number }> = {};
+    for (const [id, agents] of this.agentPresence) {
+      out[id] = { agents: Array.from(agents.values(), (a) => a.label), humans: 0 };
+    }
+    for (const [id, room] of this.rooms) {
+      if (room.humanPresence.size === 0) continue;
+      (out[id] ??= { agents: [], humans: 0 }).humans = room.humanPresence.size;
+    }
+    return out;
   }
 
   getPresence(artifactId: string): PresenceActor[] {
@@ -664,6 +693,7 @@ export class CollabHub {
       }
       if (map.size === 0) {
         this.agentPresence.delete(artifactId);
+        this.onPresenceChange?.();
       }
       if (changed) {
         const room = this.rooms.get(artifactId);

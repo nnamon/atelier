@@ -2,15 +2,19 @@ import { zipSync, strToU8 } from "fflate";
 import { normalizeFilePath, type ArtifactDetail } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
 import { bundleReactFiles } from "./bundler.js";
+import { rewriteMarkdownUrls, rewriteProjectUrls, type SandboxResources } from "./resources.js";
 
 export interface SandboxRenderOptions {
   artifact: ArtifactDetail;
+  resources: SandboxResources;
   config: AtelierConfig;
   nonce: string;
   theme: "light" | "dark";
   studioMode: boolean;
   publicOrigin: string;
   standaloneExport?: boolean;
+  /** Library thumbnail: storage is inert and all motion freezes once the first frames are drawn. */
+  previewMode?: boolean;
 }
 
 /**
@@ -57,11 +61,6 @@ function buildCsp(config: AtelierConfig, publicOrigin: string): string {
 }
 
 function buildBridgeScript(opts: SandboxRenderOptions): string {
-  const assetsMap: Record<string, string> = {};
-  for (const a of opts.artifact.assets) {
-    assetsMap[a.filename] = `${opts.publicOrigin}${a.url}`;
-  }
-
   const bootstrapData = safeJsonForScript({
     nonce: opts.nonce,
     theme: opts.theme,
@@ -74,7 +73,9 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
       kind: opts.artifact.kind,
       version: opts.artifact.latestVersion,
     },
-    assets: assetsMap,
+    assets: opts.resources.assets,
+    projectFiles: opts.resources.projectUrls,
+    preview: Boolean(opts.previewMode),
   });
 
   return `
@@ -111,7 +112,22 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
     } catch {}
   }
 
+  if (CFG.preview) {
+    const freeze = () => {
+      window.requestAnimationFrame = () => 0;
+      const last = setTimeout(() => {}, 0);
+      for (let i = 1; i <= last; i++) clearTimeout(i);
+      try { document.getAnimations().forEach((a) => a.pause()); } catch {}
+      document.querySelectorAll("video,audio").forEach((m) => m.pause());
+      const still = document.createElement("style");
+      still.textContent = "*,*::before,*::after{animation-play-state:paused!important;transition:none!important}";
+      document.documentElement.appendChild(still);
+    };
+    window.addEventListener("load", () => setTimeout(freeze, 1800));
+  }
+
   function kvRpc(op, key, value) {
+    if (CFG.preview) return Promise.resolve(op === "list" ? {} : undefined);
     if (CFG.standalone) {
       const prefix = "atelier_export_kv_" + CFG.artifact.id + "_";
       try {
@@ -169,6 +185,13 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
         if (CFG.assets[filename]) return CFG.assets[filename];
         const clean = String(filename).replace(/^\\.?\\//, "");
         return CFG.assets[clean] || filename;
+      }
+    },
+    project: {
+      files: CFG.projectFiles,
+      url(path) {
+        const clean = String(path || "").replace(/^(@project\\/|\\.?\\/)/, "");
+        return CFG.projectFiles[clean] || "";
       }
     },
     storage: {
@@ -670,12 +693,15 @@ export async function renderSandboxHtml(opts: SandboxRenderOptions): Promise<{
   const { artifact, config, publicOrigin } = opts;
   const cspTag = `<meta http-equiv="Content-Security-Policy" content="${buildCsp(config, publicOrigin)}">`;
   const bridge = buildBridgeScript(opts);
+  const { resources } = opts;
   const entry = artifact.files[artifact.entryFile] ?? Object.values(artifact.files)[0] ?? "";
 
   // 1. Direct HTML artifacts (with multi-file sibling CSS/JS inlining)
   if (artifact.kind === "html") {
     const injectHead = `${cspTag}\n${bridge}`;
-    let html = inlineSiblingHtmlAssets(entry, artifact.files);
+    const inlinable = { ...artifact.files };
+    for (const [path, text] of Object.entries(resources.projectTexts)) inlinable[`@project/${path}`] = text;
+    let html = rewriteProjectUrls(inlineSiblingHtmlAssets(entry, inlinable), resources.projectUrls);
     if (/<head[^>]*>/i.test(html)) {
       html = html.replace(/<head([^>]*)>/i, (_m, attrs: string) => `<head${attrs}>\n${injectHead}`);
     } else if (/<html[^>]*>/i.test(html)) {
@@ -692,7 +718,10 @@ export async function renderSandboxHtml(opts: SandboxRenderOptions): Promise<{
     artifact.kind === "3d" ||
     (artifact.kind === "deck" && /\.(tsx|ts|jsx|js)$/i.test(artifact.entryFile))
   ) {
-    const bundle = await bundleReactFiles(artifact.files, artifact.entryFile);
+    const bundle = await bundleReactFiles(artifact.files, artifact.entryFile, {
+      texts: resources.projectTexts,
+      urls: resources.projectUrls,
+    });
     const tailwindCdn = config.sandboxOffline
       ? ""
       : `<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>`;
@@ -723,7 +752,7 @@ ${bridge}
     background: #000000;
     color: #ffffff;
   }
-  ${safeStyleText(bundle.css)}
+  ${safeStyleText(rewriteProjectUrls(bundle.css, resources.projectUrls))}
 </style>
 </head>
 <body>
@@ -791,7 +820,7 @@ ${bridge}
 
   // 5. Markdown & Keynote Slide Deck standalone HTML export (safe JSON escaping + deck nav)
   const isDeck = artifact.kind === "deck";
-  const safeMd = safeJsonForScript(entry);
+  const safeMd = safeJsonForScript(rewriteMarkdownUrls(entry, resources));
   const katexLink = config.sandboxOffline
     ? ""
     : `<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css" />`;
@@ -811,6 +840,9 @@ ${katexLink}
   pre { padding:14px; overflow:auto; }
   code { padding:2px 5px; }
   pre code { background:none; padding:0; }
+  img, svg { max-width:100%; height:auto; }
+  blockquote { margin:16px 0; padding:4px 16px; border-left:2px solid currentColor; opacity:.8; }
+  @media print { .deck-nav { display:none; } }
   table { width:100%; border-collapse:collapse; margin:16px 0; }
   th, td { border-bottom:1px solid rgba(127,127,127,0.28); padding:8px; text-align:left; }
   .deck-nav { position:fixed; bottom:0; left:0; right:0; height:40px; border-top:1px solid rgba(127,127,127,0.25); background:inherit; display:flex; align-items:center; justify-content:space-between; padding:0 16px; font-family:ui-monospace,monospace; font-size:12px; }
@@ -824,13 +856,29 @@ ${isDeck ? `<div class="deck-nav"><button id="prev">← Prev</button><span id="c
 <script type="module">
   import { marked } from "https://esm.sh/marked@15.0.12";
   import DOMPurify from "https://esm.sh/dompurify@3.2.4";
-  const raw = ${safeMd}.replace(/\\r\\n/g, "\\n");
+  import renderMath from "https://esm.sh/katex@0.16.22/dist/contrib/auto-render.mjs";
+  const raw = ${safeMd}.replace(/\\r\\n/g, "\\n").replace(/^---\\n[\\s\\S]*?\\n---\\n/, (m) => /^[\\w-]+:/m.test(m) ? "" : m);
+  const enhance = async (el) => {
+    renderMath(el, { delimiters: [{ left: "$$", right: "$$", display: true }], throwOnError: false });
+    const blocks = el.querySelectorAll("code.language-mermaid");
+    if (blocks.length === 0) return;
+    const { default: mermaid } = await import("https://esm.sh/mermaid@11.6.0");
+    mermaid.initialize({ startOnLoad: false, theme: "${opts.theme === "dark" ? "dark" : "neutral"}", securityLevel: "strict" });
+    let n = 0;
+    for (const code of blocks) {
+      try {
+        const { svg } = await mermaid.render("m" + Date.now() + "-" + n++, code.textContent);
+        code.parentElement.outerHTML = svg;
+      } catch {}
+    }
+  };
   const root = document.getElementById("md-root");
   if (${isDeck ? "true" : "false"}) {
     const slides = raw.split(/\\n---\\s*\\n/g).map((s) => s.trim()).filter(Boolean);
     let idx = 0;
     const render = () => {
-      root.innerHTML = DOMPurify.sanitize(marked.parse(slides[idx] || "", { gfm: true }));
+      root.innerHTML = DOMPurify.sanitize(marked.parse(slides[idx] || "", { gfm: true }), { ADD_DATA_URI_TAGS: ["a"] });
+      enhance(root);
       document.getElementById("ctr").textContent = (idx + 1) + " / " + slides.length;
     };
     document.getElementById("prev").onclick = () => { idx = Math.max(0, idx - 1); render(); };
@@ -841,7 +889,8 @@ ${isDeck ? `<div class="deck-nav"><button id="prev">← Prev</button><span id="c
     });
     render();
   } else {
-    root.innerHTML = DOMPurify.sanitize(marked.parse(raw, { gfm: true }));
+    root.innerHTML = DOMPurify.sanitize(marked.parse(raw, { gfm: true }), { ADD_DATA_URI_TAGS: ["a"] });
+    enhance(root);
   }
 </script>
 </body>
@@ -851,7 +900,8 @@ ${isDeck ? `<div class="deck-nav"><button id="prev">← Prev</button><span id="c
 
 export function exportArtifactZip(
   artifact: ArtifactDetail,
-  binaryAssets: Array<{ filename: string; bytes: Uint8Array }> = []
+  binaryAssets: Array<{ filename: string; bytes: Uint8Array }> = [],
+  sharedFiles: Array<{ path: string; bytes: Uint8Array }> = []
 ): Uint8Array {
   const entries: Record<string, Uint8Array> = {};
   for (const [rawPath, content] of Object.entries(artifact.files)) {
@@ -861,6 +911,9 @@ export function exportArtifactZip(
   for (const asset of binaryAssets) {
     const safeName = normalizeFilePath(asset.filename).replace(/\//g, "_");
     entries[`assets/${safeName}`] = asset.bytes;
+  }
+  for (const file of sharedFiles) {
+    entries[`@project/${normalizeFilePath(file.path)}`] = file.bytes;
   }
   const readme = [
     `# ${artifact.title}`,

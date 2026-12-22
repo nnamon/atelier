@@ -1,13 +1,18 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { ATELIER_VERSION } from "@atelier/shared";
 import { Check, Code2, Copy, Download, Eye, Maximize2, Minimize2, Moon, Sun } from "lucide-react";
 import { api, type PublicArtifact } from "../lib/api.js";
 import { copyText } from "../lib/clipboard.js";
 import { useScrollChrome } from "../lib/useScrollChrome.js";
-import { MarkdownView } from "../components/MarkdownView.js";
-import { DeckView } from "../components/DeckView.js";
-import { DiagramView } from "../components/DiagramView.js";
-import { SandboxView } from "../components/SandboxView.js";
+import { urlResolver } from "../lib/markdown.js";
+import { Centered } from "../components/ui.js";
+
+const MarkdownView = React.lazy(() =>
+  import("../components/MarkdownView.js").then((m) => ({ default: m.MarkdownView }))
+);
+const DeckView = React.lazy(() => import("../components/DeckView.js").then((m) => ({ default: m.DeckView })));
+const DiagramView = React.lazy(() => import("../components/DiagramView.js").then((m) => ({ default: m.DiagramView })));
+const SandboxView = React.lazy(() => import("../components/SandboxView.js").then((m) => ({ default: m.SandboxView })));
 
 interface PublicSharePageProps {
   slug: string;
@@ -63,22 +68,21 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
     }
   };
 
+  const resolveUrl = useMemo(
+    () => urlResolver(artifact?.assets ?? [], artifact?.projectFiles ?? []),
+    [artifact?.assets, artifact?.projectFiles]
+  );
+
   if (error) {
     return (
-      <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center gap-2">
-        <div className="text-base font-semibold">Unavailable</div>
-        <div className="mono text-xs text-[var(--fg-muted)]">{error}</div>
-      </div>
+      <Centered>
+        <div className="text-[15px] font-semibold text-[var(--fg)]">This page isn't available</div>
+        <div>The link may be wrong, or its owner stopped sharing it.</div>
+      </Centered>
     );
   }
 
-  if (!artifact) {
-    return (
-      <div className="w-full h-full flex items-center justify-center mono text-xs text-[var(--fg-muted)]">
-        Loading…
-      </div>
-    );
-  }
+  if (!artifact) return null;
 
   const filePaths = Object.keys(artifact.files).sort();
   const entryContent = artifact.files[artifact.entryFile] ?? Object.values(artifact.files)[0] ?? "";
@@ -95,6 +99,7 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
     <div className="relative w-full h-full flex flex-col bg-[var(--bg)] text-[var(--fg)] overflow-hidden pt-safe pb-safe">
       {/* Whisper-quiet safe-area-aware corner bar — auto-hides on scroll-down */}
       <div
+        data-noprint
         style={{ top: "calc(env(safe-area-inset-top, 0px) + 8px)" }}
         className={`fixed right-2.5 z-30 inline-flex items-center border border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur-sm transition-all duration-200 ease-out ${
           chromeVisible
@@ -111,8 +116,9 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
         <button
           type="button"
           onClick={() => setShowSource((v) => !v)}
-          className="px-2 py-1.5 border-r border-[var(--border)] hover:bg-[var(--bg-subtle)] cursor-pointer inline-flex items-center gap-1 mono text-[10px]"
+          className="px-2 py-1.5 border-r border-[var(--border)] hover:bg-[var(--bg-subtle)] cursor-pointer inline-flex items-center gap-1 mono text-[11px]"
           title={showSource ? "Show rendered" : "View source"}
+          aria-label={showSource ? "Show rendered" : "View source"}
         >
           {showSource ? <Eye size={12} /> : <Code2 size={12} />}
         </button>
@@ -120,6 +126,7 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
           href={exportHref}
           className="px-2 py-1.5 border-r border-[var(--border)] hover:bg-[var(--bg-subtle)] inline-flex items-center"
           title="Download standalone HTML"
+          aria-label="Download standalone HTML"
         >
           <Download size={12} />
         </a>
@@ -128,6 +135,7 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
           onClick={onToggleTheme}
           className="px-2 py-1.5 border-r border-[var(--border)] hover:bg-[var(--bg-subtle)] cursor-pointer"
           title="Toggle theme"
+          aria-label="Toggle theme"
         >
           {theme === "dark" ? <Sun size={12} /> : <Moon size={12} />}
         </button>
@@ -136,6 +144,7 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
           onClick={toggleFullscreen}
           className="px-2 py-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer"
           title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+          aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
         >
           {isFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
         </button>
@@ -180,13 +189,17 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
               {selectedSource}
             </pre>
           </div>
-        ) : isMarkdown ? (
+        ) : (
+          <React.Suspense fallback={null}>
+          {isMarkdown ? (
           <MarkdownView
             content={entryContent}
             theme={theme}
             annotateMode={false}
             annotations={[]}
             onScrollTop={reportScroll}
+            resolveUrl={resolveUrl}
+            publicMode
           />
         ) : isMarkdownDeck ? (
           <DeckView
@@ -196,6 +209,7 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
             annotations={[]}
             slideIndex={slideIndex}
             onSlideChange={setSlideIndex}
+            resolveUrl={resolveUrl}
           />
         ) : isDiagram ? (
           <DiagramView
@@ -214,6 +228,8 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
             publicMode
             onScrollTop={reportScroll}
           />
+        )}
+          </React.Suspense>
         )}
       </div>
     </div>

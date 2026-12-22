@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { Hono, type Context } from "hono";
-import { z, type ZodError } from "zod";
+import { z } from "zod";
 import {
   ATELIER_VERSION,
   ArtifactKindSchema,
@@ -33,13 +33,16 @@ import {
 } from "../db/repository.js";
 import type { CollabHub } from "../collab/rooms.js";
 import {
-  ArtifactEventBus,
   parseEventFilter,
+  type ArtifactEventBus,
   type ArtifactEventRecord,
 } from "../collab/events.js";
 import { exportArtifactZip, renderSandboxHtml } from "../runtime/sandbox.js";
 import { handleMcpHttpRequest } from "../mcp/server.js";
+import { collectResources, rewriteMarkdownUrls } from "../runtime/resources.js";
 import { dispatchToT3Bridge } from "../t3/dispatch.js";
+import { apiError, zodError } from "./http.js";
+import { createProjectRouter } from "./projects.js";
 
 function effectivePublicOrigin(req: Request, config: AtelierConfig): string {
   if (config.mode === "production") {
@@ -50,27 +53,6 @@ function effectivePublicOrigin(req: Request, config: AtelierConfig): string {
   } catch {
     return config.publicUrl;
   }
-}
-
-function apiError(
-  c: Context,
-  status: 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 500,
-  code: string,
-  message: string,
-  details?: unknown
-) {
-  return c.json(details !== undefined ? { error: message, code, details } : { error: message, code }, status);
-}
-
-function zodError(c: Context, err: ZodError) {
-  const flat = err.flatten();
-  const firstMsg =
-    flat.formErrors[0] ??
-    Object.entries(flat.fieldErrors)
-      .map(([k, v]) => `${k}: ${(v as string[] | undefined)?.[0] ?? "invalid"}`)
-      .find(Boolean) ??
-    "Validation failed";
-  return apiError(c, 400, "VALIDATION_ERROR", firstMsg, flat);
 }
 
 const SandboxPostSchema = z.object({
@@ -84,7 +66,7 @@ export function createApiRouter(
   repo: AtelierRepository,
   collab: CollabHub,
   config: AtelierConfig,
-  events: ArtifactEventBus = new ArtifactEventBus()
+  events: ArtifactEventBus
 ): Hono {
   const api = new Hono();
 
@@ -141,10 +123,11 @@ export function createApiRouter(
     const slug = c.req.param("slug");
     const vParam = c.req.query("v");
     const version = vParam ? Number(vParam) : undefined;
-    const artifact = repo.getArtifact(slug, Number.isFinite(version) ? version : undefined);
-    if (!artifact || artifact.visibility === "private") {
+    const artifact = repo.getPublicArtifact(slug, Number.isFinite(version) ? version : undefined);
+    if (!artifact) {
       return c.json({ error: "Artifact not found" }, 404);
     }
+    const used = repo.usedProjectPaths(artifact);
     return c.json({
       id: artifact.id,
       slug: artifact.slug,
@@ -156,6 +139,7 @@ export function createApiRouter(
       viewingVersion: artifact.viewingVersion,
       files: artifact.files,
       assets: artifact.assets,
+      projectFiles: artifact.projectFiles.filter((f) => used.has(f.path)),
       updatedAt: artifact.updatedAt,
     });
   });
@@ -166,14 +150,18 @@ export function createApiRouter(
     const version = vParam ? Number(vParam) : undefined;
     const theme = c.req.query("theme") === "dark" ? "dark" : "light";
     const nonce = c.req.query("nonce") || randomBytes(16).toString("hex");
-    const artifact = repo.getArtifact(slug, Number.isFinite(version) ? version : undefined);
-    if (!artifact || artifact.visibility === "private") {
+    const artifact = repo.getPublicArtifact(slug, Number.isFinite(version) ? version : undefined);
+    if (!artifact) {
       return c.json({ error: "Artifact not found" }, 404);
     }
 
     try {
       const rendered = await renderSandboxHtml({
         artifact,
+        resources: collectResources(repo, artifact, {
+          publicOrigin: effectivePublicOrigin(c.req.raw, config),
+          onlyReferenced: true,
+        }),
         config,
         nonce,
         theme,
@@ -198,14 +186,19 @@ export function createApiRouter(
     const slug = c.req.param("slug");
     const vParam = c.req.query("v");
     const version = vParam ? Number(vParam) : undefined;
-    const artifact = repo.getArtifact(slug, Number.isFinite(version) ? version : undefined);
-    if (!artifact || artifact.visibility === "private") {
+    const artifact = repo.getPublicArtifact(slug, Number.isFinite(version) ? version : undefined);
+    if (!artifact) {
       return c.json({ error: "Artifact not found" }, 404);
     }
     const theme = c.req.query("theme") === "dark" ? "dark" : "light";
     try {
       const rendered = await renderSandboxHtml({
         artifact,
+        resources: collectResources(repo, artifact, {
+          publicOrigin: effectivePublicOrigin(c.req.raw, config),
+          onlyReferenced: true,
+          inline: true,
+        }),
         config,
         nonce: "export",
         theme,
@@ -232,11 +225,30 @@ export function createApiRouter(
     const token = c.req.param("token");
     const filename = c.req.param("filename");
     const payload = repo.getAssetPayloadByToken(token, filename);
-    if (!payload) return c.json({ error: "Asset not found" }, 404);
+    if (!payload) {
+      const shared = repo.projects.getFileByToken(token);
+      if (!shared || shared.filename !== filename) return c.json({ error: "Asset not found" }, 404);
+      const inline = /^(image\/(?!svg)|audio\/|video\/|font\/|model\/)/.test(shared.mimeType);
+      return new Response(new Blob([shared.bytes as BlobPart]), {
+        headers: {
+          "content-type": shared.mimeType,
+          "content-length": String(shared.bytes.byteLength),
+          "access-control-allow-origin": "*",
+          "cross-origin-resource-policy": "cross-origin",
+          "x-content-type-options": "nosniff",
+          "content-security-policy": "default-src 'none'; sandbox",
+          "cache-control": "private, no-store",
+          ...(inline
+            ? {}
+            : { "content-disposition": `attachment; filename="${shared.filename.replace(/[^\w. -]/g, "_")}"` }),
+        },
+      });
+    }
 
     const isPrivate = payload.visibility === "private";
     const forceDownload =
       payload.asset.mime_type === "image/svg+xml" ||
+      payload.asset.mime_type === "text/html" ||
       payload.asset.mime_type === "application/pdf";
 
     const headers: Record<string, string> = {
@@ -260,7 +272,7 @@ export function createApiRouter(
   // -------------------- Authenticated MCP Endpoint --------------------
 
   api.all("/mcp", requireOwnerAuth(config), async (c) => {
-    return handleMcpHttpRequest(c.req.raw, repo, collab, config);
+    return handleMcpHttpRequest(c.req.raw, repo, collab, config, events);
   });
 
   // -------------------- Authenticated Studio API --------------------
@@ -279,8 +291,52 @@ export function createApiRouter(
       kind,
       visibility,
       query: c.req.query("q") || undefined,
+      starred: c.req.query("starred") === "1",
+      trashed: c.req.query("trashed") === "1",
     });
-    return c.json({ artifacts: items });
+    return c.json({ artifacts: items, active: collab.getActiveArtifacts() });
+  });
+
+  authed.route("/projects", createProjectRouter(repo, collab, events, config));
+
+  authed.get("/inbox", (c) => c.json({ threads: repo.listInbox() }));
+
+  authed.get("/activity", (c) =>
+    c.json({
+      items: repo.listActivity({
+        project: c.req.query("project") || undefined,
+        limit: Number(c.req.query("limit")) || undefined,
+      }),
+    })
+  );
+
+  /** Pings (no data) whenever anything in the workspace changes, so open libraries refetch. */
+  authed.get("/stream", (c) => {
+    const encoder = new TextEncoder();
+    let stop = () => {};
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const push = (chunk: string) => {
+          try {
+            controller.enqueue(encoder.encode(chunk));
+          } catch {
+            stop();
+          }
+        };
+        const unsubscribe = events.onWorkspaceChange(() => push("data: change\n\n"));
+        const keepalive = setInterval(() => push(": keepalive\n\n"), 20_000);
+        stop = () => {
+          clearInterval(keepalive);
+          unsubscribe();
+        };
+        c.req.raw.signal.addEventListener("abort", stop, { once: true });
+        push(": connected\n\n");
+      },
+      cancel: () => stop(),
+    });
+    return new Response(stream, {
+      headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform" },
+    });
   });
 
   authed.post("/artifacts", async (c) => {
@@ -289,6 +345,11 @@ export function createApiRouter(
     if (!parsed.success) return zodError(c, parsed.error);
     try {
       const created = repo.createArtifact(parsed.data);
+      events.publish(created.id, {
+        type: "artifact_created",
+        authorType: parsed.data.authorType,
+        authorLabel: parsed.data.authorLabel,
+      });
       return c.json({ artifact: created }, 201);
     } catch (err) {
       if (err instanceof ConflictError) return apiError(c, 409, "CONFLICT", err.message);
@@ -350,6 +411,7 @@ export function createApiRouter(
         });
       } else {
         collab.broadcastEvent(updated.id, "meta_updated", updated.latestVersion, parsed.data.authorLabel);
+        events.pingWorkspace();
       }
       return c.json({ artifact: updated });
     } catch (err) {
@@ -389,6 +451,12 @@ export function createApiRouter(
         res.artifact.latestVersion,
         parsed.data.authorLabel
       );
+      events.publish(res.artifact.id, {
+        type: "revision_created",
+        authorType: parsed.data.authorType,
+        authorLabel: parsed.data.authorLabel,
+        payload: { version: res.artifact.latestVersion, message: parsed.data.message },
+      });
       return c.json({ artifact: res.artifact, filePath: res.filePath });
     } catch (err) {
       if (err instanceof PatchConflictError) {
@@ -401,12 +469,85 @@ export function createApiRouter(
     }
   });
 
+  /** Moves to Trash. `?permanent=1` purges an artifact that is already there. */
   authed.delete("/artifacts/:id", (c) => {
-    const deleted = repo.deleteArtifact(c.req.param("id"));
-    if (!deleted) return c.json({ error: "Artifact not found" }, 404);
-    collab.evictRoom(deleted.id);
-    events.clearArtifact(deleted.id);
-    return c.json({ ok: true });
+    const id = c.req.param("id");
+    if (c.req.query("permanent") === "1") {
+      if (!repo.purgeArtifact(id)) {
+        return apiError(c, 404, "NOT_FOUND", "Only artifacts already in Trash can be deleted permanently");
+      }
+      events.pingWorkspace();
+      return c.json({ ok: true });
+    }
+    const row = repo.findArtifactRow(id);
+    if (!row) return c.json({ error: "Artifact not found" }, 404);
+    // Unsaved live edits must survive a trip through Trash.
+    collab.flushHumanCheckpoint(row.id, "Human edit before moving to Trash");
+    repo.trashArtifact(row.id);
+    collab.broadcastEvent(row.id, "trashed");
+    collab.evictRoom(row.id);
+    events.clearArtifact(row.id);
+    events.pingWorkspace();
+    return c.json({ ok: true, id: row.id });
+  });
+
+  authed.post("/artifacts/:id/untrash", (c) => {
+    const artifact = repo.untrashArtifact(c.req.param("id"));
+    if (!artifact) return apiError(c, 404, "NOT_FOUND", "Artifact is not in Trash");
+    events.pingWorkspace();
+    return c.json({ artifact });
+  });
+
+  authed.post("/artifacts/:id/duplicate", async (c) => {
+    const parsed = z
+      .object({ title: z.string().trim().min(1).max(200).optional(), authorLabel: z.string().max(80).default("You") })
+      .safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return zodError(c, parsed.error);
+    const row = repo.findArtifactRow(c.req.param("id"));
+    const artifact =
+      row &&
+      repo.duplicateArtifact(row.id, {
+        ...parsed.data,
+        authorType: "human",
+        files: collab.getLiveFiles(row.id) ?? undefined,
+      });
+    if (!artifact) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
+    events.publish(artifact.id, {
+      type: "artifact_created",
+      authorType: "human",
+      authorLabel: parsed.data.authorLabel,
+    });
+    return c.json({ artifact }, 201);
+  });
+
+  /** Library thumbnail source: a frozen sandbox page, or the opening of the text for native kinds. */
+  authed.get("/artifacts/:id/preview", async (c) => {
+    const artifact = repo.getArtifact(c.req.param("id"));
+    if (!artifact) return c.json({ error: "Artifact not found" }, 404);
+    const entry = artifact.files[artifact.entryFile] ?? "";
+    const isSandboxed =
+      ["html", "react", "3d"].includes(artifact.kind) || /\.(tsx|ts|jsx|js)$/i.test(artifact.entryFile);
+    if (!isSandboxed) {
+      if (artifact.kind === "svg" || artifact.kind === "mermaid") return c.json({ type: "text", content: entry });
+      const resources = collectResources(repo, artifact, { publicOrigin: "", onlyReferenced: false });
+      return c.json({ type: "text", content: rewriteMarkdownUrls(entry.slice(0, 5000), resources) });
+    }
+    try {
+      const publicOrigin = effectivePublicOrigin(c.req.raw, config);
+      const { html } = await renderSandboxHtml({
+        artifact,
+        resources: collectResources(repo, artifact, { publicOrigin, onlyReferenced: false }),
+        config,
+        nonce: "preview",
+        theme: c.req.query("theme") === "dark" ? "dark" : "light",
+        studioMode: false,
+        previewMode: true,
+        publicOrigin,
+      });
+      return c.json({ type: "html", html });
+    } catch {
+      return c.json({ type: "none" });
+    }
   });
 
   authed.post("/artifacts/:id/revisions/:version/restore", async (c) => {
@@ -417,10 +558,18 @@ export function createApiRouter(
     const row = repo.findArtifactRow(idParam);
     if (!row) return c.json({ error: "Artifact not found" }, 404);
     collab.flushHumanCheckpoint(row.id, "Human edit before restore");
-    const restored = repo.restoreRevision(row.id, version, "human", "Human");
+    const body = await c.req.json().catch(() => ({}));
+    const authorLabel = typeof body?.authorLabel === "string" ? body.authorLabel.slice(0, 80) : "Human";
+    const restored = repo.restoreRevision(row.id, version, "human", authorLabel);
     if (!restored) return c.json({ error: "Revision not found" }, 404);
     collab.syncExternalFilesToRoom(restored.id, restored.files, "restore");
-    collab.broadcastEvent(restored.id, "revision_created", restored.latestVersion, "Human");
+    collab.broadcastEvent(restored.id, "revision_created", restored.latestVersion, authorLabel);
+    events.publish(restored.id, {
+      type: "revision_created",
+      authorType: "human",
+      authorLabel,
+      payload: { version: restored.latestVersion, message: `Restored v${version}` },
+    });
     return c.json({ artifact: restored });
   });
 
@@ -433,14 +582,6 @@ export function createApiRouter(
     if (!row) return c.json({ error: "Artifact not found" }, 404);
     const saved = collab.flushHumanCheckpoint(row.id, message);
     const artifact = repo.getArtifact(row.id);
-    if (saved && artifact) {
-      events.publish(row.id, {
-        type: "revision_created",
-        authorType: "human",
-        authorLabel: "Human",
-        payload: { version: artifact.latestVersion, message },
-      });
-    }
     return c.json({ saved, artifact });
   });
 
@@ -475,6 +616,7 @@ export function createApiRouter(
       const updated = repo.setShare(idParam, parsed.data);
       if (!updated) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
       collab.broadcastEvent(updated.id, "meta_updated");
+      events.pingWorkspace();
       return c.json({
         artifact: updated,
         shareUrl: updated.visibility === "private" ? null : `/s/${updated.slug}`,
@@ -503,6 +645,10 @@ export function createApiRouter(
     try {
       const rendered = await renderSandboxHtml({
         artifact: { ...artifact, files: filesOverride },
+        resources: collectResources(repo, { ...artifact, files: filesOverride }, {
+          publicOrigin: effectivePublicOrigin(c.req.raw, config),
+          onlyReferenced: false,
+        }),
         config,
         nonce,
         theme,
@@ -529,6 +675,11 @@ export function createApiRouter(
     try {
       const rendered = await renderSandboxHtml({
         artifact: { ...artifact, files: liveFiles },
+        resources: collectResources(repo, { ...artifact, files: liveFiles }, {
+          publicOrigin: effectivePublicOrigin(c.req.raw, config),
+          onlyReferenced: true,
+          inline: true,
+        }),
         config,
         nonce: "export",
         theme,
@@ -552,7 +703,14 @@ export function createApiRouter(
     if (!artifact) return c.json({ error: "Artifact not found" }, 404);
     const liveFiles = collab.getLiveFiles(artifact.id) ?? artifact.files;
     const assets = repo.getAssetBytesList(artifact.id);
-    const zipBytes = exportArtifactZip({ ...artifact, files: liveFiles }, assets);
+    const zipBytes = exportArtifactZip(
+      { ...artifact, files: liveFiles },
+      assets,
+      [...repo.usedProjectPaths({ ...artifact, files: liveFiles })].flatMap((path) => {
+        const payload = repo.projects.readFile(artifact.project!, path);
+        return payload ? [{ path, bytes: payload.bytes }] : [];
+      })
+    );
     return new Response(new Blob([zipBytes as BlobPart]), {
       headers: {
         "content-type": "application/zip",
@@ -635,6 +793,7 @@ export function createApiRouter(
     const removed = repo.deleteAnnotation(c.req.param("annotationId"));
     if (!removed) return c.json({ error: "Annotation not found" }, 404);
     collab.broadcastEvent(removed.artifactId, "annotation_updated");
+    events.pingWorkspace();
     return c.json({ ok: true });
   });
 
@@ -752,7 +911,7 @@ export function createApiRouter(
 
   /**
    * One-shot blocking watch endpoint for coding agents (zero polling, zero idle tokens).
-   * Wakes immediately on human comments, replies, or "Inform Agent" dispatches.
+   * Wakes immediately on human comments, replies, or "Send to agent" dispatches.
    */
   authed.get("/artifacts/:id/wait", async (c) => {
     const idParam = c.req.param("id");

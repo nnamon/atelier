@@ -1,7 +1,8 @@
-import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
+import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { Download, Grid2x2, Minus, Plus, RotateCcw } from "lucide-react";
 import type { AnnotationAnchor, AnnotationThread } from "@atelier/shared";
 import { sanitizeSvg } from "../lib/markdown.js";
+import { renderMermaid } from "../lib/markdownEnhance.js";
 import { colorForAuthor, shortActorLabel } from "../lib/actor.js";
 
 export interface DiagramHandle {
@@ -40,12 +41,59 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
     const svgWrapRef = useRef<HTMLDivElement>(null);
     const [svgMarkup, setSvgMarkup] = useState<string>("");
     const [error, setError] = useState<string | null>(null);
-    const [zoom, setZoom] = useState(1);
-    const [pan, setPan] = useState({ x: 0, y: 0 });
+    const stageRef = useRef<HTMLDivElement>(null);
+    const [{ x, y, zoom }, setView] = useState({ x: 0, y: 0, zoom: 1 });
+    const [size, setSize] = useState<{ width: number; height: number } | null>(null);
     const [checkerboard, setCheckerboard] = useState(false);
-    const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
-      null
-    );
+    const pointers = useRef(new Map<number, { x: number; y: number }>());
+    const moved = useRef(false);
+
+    /** Zooms while keeping the point under (clientX, clientY) still; without one, zooms about the center. */
+    const zoomBy = (factor: number, clientX?: number, clientY?: number) => {
+      const stage = stageRef.current!.getBoundingClientRect();
+      const px = (clientX ?? stage.left + stage.width / 2) - (stage.left + stage.width / 2);
+      const py = (clientY ?? stage.top + stage.height / 2) - (stage.top + stage.height / 2);
+      setView((v) => {
+        const next = Math.min(12, Math.max(0.25, v.zoom * factor));
+        const k = next / v.zoom;
+        return { zoom: next, x: px - (px - v.x) * k, y: py - (py - v.y) * k };
+      });
+    };
+
+    // React's wheel listener is passive, so it cannot stop the page itself from zooming.
+    useEffect(() => {
+      const stage = stageRef.current!;
+      const onWheel = (e: WheelEvent) => {
+        e.preventDefault();
+        if (e.ctrlKey || e.metaKey) zoomBy(Math.exp(-e.deltaY * 0.01), e.clientX, e.clientY);
+        else setView((v) => ({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }));
+      };
+      stage.addEventListener("wheel", onWheel, { passive: false });
+      return () => stage.removeEventListener("wheel", onWheel);
+    }, []);
+
+    // Fit to the stage. An SVG with only a viewBox has no size of its own and would collapse to nothing.
+    useLayoutEffect(() => {
+      const stage = stageRef.current!;
+      const measure = () => {
+        const svg = svgWrapRef.current?.querySelector("svg");
+        if (!svg) return setSize(null);
+        const box = svg.viewBox.baseVal;
+        const fixed = (name: string) => {
+          const value = svg.getAttribute(name) ?? "";
+          return /^\s*[\d.]+\s*(px)?\s*$/.test(value) ? parseFloat(value) : 0;
+        };
+        const width = fixed("width") || box?.width || 300;
+        const height = fixed("height") || (box?.width ? (width * box.height) / box.width : 150);
+        const fit = Math.min((stage.clientWidth - 48) / width, (stage.clientHeight - 110) / height);
+        const scale = kind === "svg" && !fixed("width") ? fit : Math.min(1, fit);
+        setSize({ width: width * Math.max(0.01, scale), height: height * Math.max(0.01, scale) });
+      };
+      measure();
+      const observer = new ResizeObserver(measure);
+      observer.observe(stage);
+      return () => observer.disconnect();
+    }, [svgMarkup, kind]);
 
     useEffect(() => {
       if (kind === "svg") {
@@ -55,21 +103,11 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
       }
 
       let cancelled = false;
-      import("mermaid")
-        .then(({ default: mermaid }) => {
+      renderMermaid(content, theme)
+        .then((svg) => {
           if (cancelled) return;
-          mermaid.initialize({
-            startOnLoad: false,
-            theme: theme === "dark" ? "dark" : "neutral",
-            securityLevel: "strict",
-          });
-          return mermaid.render(`atelier-mmd-${Date.now()}`, content);
-        })
-        .then((res) => {
-          if (!cancelled && res) {
-            setSvgMarkup(res.svg);
-            setError(null);
-          }
+          setSvgMarkup(svg);
+          setError(null);
         })
         .catch((err) => {
           if (!cancelled) {
@@ -133,7 +171,7 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
     };
 
     const handleWrapperClick = (e: React.MouseEvent<HTMLDivElement>) => {
-      if (!annotateMode || !onPickAnchor || !svgWrapRef.current) return;
+      if (!annotateMode || !onPickAnchor || !svgWrapRef.current || moved.current) return;
       const rect = svgWrapRef.current.getBoundingClientRect();
       const xPct = Math.round(((e.clientX - rect.left) / Math.max(1, rect.width)) * 1000) / 10;
       const yPct = Math.round(((e.clientY - rect.top) / Math.max(1, rect.height)) * 1000) / 10;
@@ -164,32 +202,32 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
     return (
       <div
         style={checkerboardStyle}
-        onWheel={(e) => {
-          if (e.ctrlKey || e.metaKey) {
-            e.preventDefault();
-            setZoom((z) =>
-              Math.min(3, Math.max(0.35, Math.round((z - e.deltaY * 0.002) * 100) / 100))
-            );
-          }
-        }}
+        ref={stageRef}
         onPointerDown={(e) => {
-          if (annotateMode || (e.target as HTMLElement).closest("[data-atelier-hud]")) return;
-          dragRef.current = { startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y };
+          if ((e.target as HTMLElement).closest("[data-atelier-hud]")) return;
+          moved.current = false;
+          pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
         }}
         onPointerMove={(e) => {
-          if (!dragRef.current) return;
-          setPan({
-            x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
-            y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
-          });
+          const last = pointers.current.get(e.pointerId);
+          if (!last) return;
+          const now = { x: e.clientX, y: e.clientY };
+          const other = [...pointers.current].find(([id]) => id !== e.pointerId)?.[1];
+          if (!moved.current && Math.hypot(now.x - last.x, now.y - last.y) < 4) return;
+          if (!moved.current) e.currentTarget.setPointerCapture(e.pointerId);
+          moved.current = true;
+          pointers.current.set(e.pointerId, now);
+          if (other) {
+            const before = Math.hypot(last.x - other.x, last.y - other.y);
+            const after = Math.hypot(now.x - other.x, now.y - other.y);
+            if (before > 0) zoomBy(after / before, (now.x + other.x) / 2, (now.y + other.y) / 2);
+          } else {
+            setView((v) => ({ ...v, x: v.x + now.x - last.x, y: v.y + now.y - last.y }));
+          }
         }}
-        onPointerUp={() => {
-          dragRef.current = null;
-        }}
-        onPointerLeave={() => {
-          dragRef.current = null;
-        }}
-        className={`relative w-full h-full overflow-hidden bg-[var(--bg)] flex items-center justify-center ${
+        onPointerUp={(e) => pointers.current.delete(e.pointerId)}
+        onPointerCancel={(e) => pointers.current.delete(e.pointerId)}
+        className={`relative w-full h-full overflow-hidden touch-none select-none bg-[var(--bg)] flex items-center justify-center ${
           annotateMode ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"
         }`}
       >
@@ -204,13 +242,14 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
             ref={svgWrapRef}
             onClick={handleWrapperClick}
             style={{
-              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+              transform: `translate(${x}px, ${y}px) scale(${zoom})`,
               transformOrigin: "center center",
             }}
-            className="relative p-4 sm:p-6 inline-flex items-center justify-center max-w-full max-h-full"
+            className="relative p-4 sm:p-6 shrink-0"
           >
             <div
-              className="max-w-full [&_svg]:max-w-full [&_svg]:h-auto [&_svg]:max-h-[calc(100vh-150px)] [&_svg]:block"
+              style={size ?? undefined}
+              className="[&_svg]:!w-full [&_svg]:!h-full [&_svg]:!max-w-none [&_svg]:block"
               dangerouslySetInnerHTML={{ __html: svgMarkup }}
             />
             {openPins.map((pin, idx) => {
@@ -263,18 +302,18 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
           )}
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.max(0.35, Math.round((z - 0.15) * 100) / 100))}
+            onClick={() => zoomBy(1 / 1.25)}
             className="px-2 py-1.5 border-r border-[var(--border)] hover:bg-[var(--bg-subtle)] cursor-pointer"
             aria-label="Zoom out"
           >
             <Minus size={12} />
           </button>
-          <span className="px-2 py-1.5 mono text-[10.5px] border-r border-[var(--border)] text-[var(--fg-muted)]">
+          <span className="px-2 py-1.5 mono text-[11px] border-r border-[var(--border)] text-[var(--fg-muted)]">
             {Math.round(zoom * 100)}%
           </span>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.min(3, Math.round((z + 0.15) * 100) / 100))}
+            onClick={() => zoomBy(1.25)}
             className="px-2 py-1.5 border-r border-[var(--border)] hover:bg-[var(--bg-subtle)] cursor-pointer"
             aria-label="Zoom in"
           >
@@ -282,26 +321,24 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
           </button>
           <button
             type="button"
-            onClick={() => {
-              setZoom(1);
-              setPan({ x: 0, y: 0 });
-            }}
+            onClick={() => setView({ x: 0, y: 0, zoom: 1 })}
             className="px-2 py-1.5 border-r border-[var(--border)] hover:bg-[var(--bg-subtle)] cursor-pointer"
-            title="Reset zoom & pan"
+            title="Fit to view"
+            aria-label="Fit to view"
           >
             <RotateCcw size={12} />
           </button>
           <button
             type="button"
             onClick={downloadSvg}
-            className="px-2 py-1.5 mono text-[10px] border-r border-[var(--border)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+            className="px-2 py-1.5 mono text-[11px] border-r border-[var(--border)] hover:bg-[var(--bg-subtle)] cursor-pointer"
           >
             SVG
           </button>
           <button
             type="button"
             onClick={downloadPng}
-            className="px-2 py-1.5 mono text-[10px] inline-flex items-center gap-1 hover:bg-[var(--bg-subtle)] cursor-pointer"
+            className="px-2 py-1.5 mono text-[11px] inline-flex items-center gap-1 hover:bg-[var(--bg-subtle)] cursor-pointer"
           >
             <Download size={11} />
             PNG

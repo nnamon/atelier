@@ -1,0 +1,31 @@
+import { expect, test } from "bun:test";
+import type { RevisionSummary } from "@atelier/shared";
+import { markdownReference, uniqueFilename } from "../src/lib/fileDrop.js";
+import { groupRevisions } from "../src/lib/revisions.js";
+
+test("groupRevisions folds one author's autosaves and splits on author change or a long pause", () => {
+  const rev = (version: number, authorLabel: string, minute: number) =>
+    ({ version, authorLabel, authorType: "human", createdAt: new Date(minute * 60_000).toISOString() }) as RevisionSummary;
+  const groups = groupRevisions([
+    rev(6, "Ada", 60),
+    rev(5, "Ada", 55),
+    rev(4, "Ada", 20),
+    rev(3, "Lin", 19),
+    rev(2, "Ada", 18),
+    rev(1, "Ada", 17),
+  ]);
+  expect(groups.map((g) => g.map((r) => r.version))).toEqual([[6, 5], [4], [3], [2, 1]]);
+  expect(groupRevisions([])).toEqual([]);
+});
+
+test("uniqueFilename never overwrites an existing asset", () => {
+  const taken = new Set(["image.png", "image-2.png", "LICENSE"]);
+  expect(uniqueFilename("image.png", taken)).toBe("image-3.png");
+  expect(uniqueFilename("LICENSE", taken)).toBe("LICENSE-2");
+  expect(uniqueFilename("new.png", taken)).toBe("new.png");
+});
+
+test("markdownReference escapes characters that would end the link early", () => {
+  expect(markdownReference("my shot (1).png", "image/png")).toBe("![my shot (1).png](my%20shot%20%281%29.png)");
+  expect(markdownReference("data.csv", "text/csv")).toBe("[data.csv](data.csv)");
+});

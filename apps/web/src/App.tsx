@@ -1,38 +1,20 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { ATELIER_VERSION } from "@atelier/shared";
+import { Centered, ConfirmDialog, isDialogOpen, Toaster } from "./components/ui.js";
+import { NewArtifactDialog, NewProjectDialog, ShortcutsDialog } from "./components/workspace/Dialogs.js";
+import { CommandPalette } from "./components/workspace/CommandPalette.js";
 import { api, type SessionInfo } from "./lib/api.js";
-import { LibraryPage } from "./pages/LibraryPage.js";
-import { StudioPage } from "./pages/StudioPage.js";
-import { PublicSharePage } from "./pages/PublicSharePage.js";
+import { useLocation } from "./lib/nav.js";
+import { openOverlay, useOverlay } from "./lib/overlays.js";
+import { WorkspaceProvider } from "./lib/workspace.js";
 import { LoginPage } from "./pages/LoginPage.js";
 
-function safeDecode(raw: string): string {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return raw;
-  }
-}
-
-function parseLocation() {
-  const path = window.location.pathname;
-  const params = new URLSearchParams(window.location.search);
-  const embedMode = params.get("embed") === "1";
-  const vRaw = params.get("v");
-  const version = vRaw && Number.isFinite(Number(vRaw)) ? Number(vRaw) : undefined;
-
-  const shareMatch = path.match(/^\/s\/([^/]+)\/?$/);
-  if (shareMatch) {
-    return { route: "share" as const, slug: safeDecode(shareMatch[1]!), version, embedMode };
-  }
-
-  const studioMatch = path.match(/^\/a\/([^/]+)\/?$/);
-  if (studioMatch) {
-    return { route: "studio" as const, idOrSlug: safeDecode(studioMatch[1]!), embedMode };
-  }
-
-  return { route: "library" as const, embedMode };
-}
+const WorkspacePage = React.lazy(() => import("./pages/WorkspacePage.js").then((m) => ({ default: m.WorkspacePage })));
+const ProjectPage = React.lazy(() => import("./pages/ProjectPage.js").then((m) => ({ default: m.ProjectPage })));
+const StudioPage = React.lazy(() => import("./pages/StudioPage.js").then((m) => ({ default: m.StudioPage })));
+const PublicSharePage = React.lazy(() =>
+  import("./pages/PublicSharePage.js").then((m) => ({ default: m.PublicSharePage }))
+);
 
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -66,27 +48,68 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
-export const App: React.FC = () => {
-  return (
-    <AppErrorBoundary>
-      <AppInner />
-    </AppErrorBoundary>
-  );
+/** Dialogs reachable from every signed-in page, and the keys that open them. */
+const Overlays: React.FC<{ onToggleTheme: () => void }> = ({ onToggleTheme }) => {
+  const overlay = useOverlay();
+  const { route } = useLocation();
+  const close = () => openOverlay(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        e.stopPropagation();
+        openOverlay({ type: "palette" });
+        return;
+      }
+      const el = e.target as HTMLElement | null;
+      if (e.metaKey || e.ctrlKey || e.altKey || isDialogOpen()) return;
+      if (el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable)) return;
+      if (e.key === "?") {
+        e.preventDefault();
+        openOverlay({ type: "shortcuts" });
+      } else if (e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        openOverlay({ type: "new-artifact", project: route.name === "project" ? route.slug : undefined });
+      }
+    };
+    // Capture: the code editors bind Ctrl-K themselves.
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [route]);
+
+  if (!overlay) return null;
+  switch (overlay.type) {
+    case "palette":
+      return <CommandPalette onToggleTheme={onToggleTheme} onClose={close} />;
+    case "shortcuts":
+      return <ShortcutsDialog onClose={close} />;
+    case "new-artifact":
+      return <NewArtifactDialog project={overlay.project} onClose={close} />;
+    case "new-project":
+      return <NewProjectDialog onCreated={overlay.onCreated ?? (() => {})} onClose={close} />;
+    case "confirm":
+      return <ConfirmDialog {...overlay} onClose={close} />;
+  }
 };
 
+export const App: React.FC = () => (
+  <AppErrorBoundary>
+    <React.Suspense fallback={null}>
+      <AppInner />
+    </React.Suspense>
+    <Toaster />
+  </AppErrorBoundary>
+);
+
 const AppInner: React.FC = () => {
-  const [loc, setLoc] = useState(parseLocation);
+  const { route, embedMode } = useLocation();
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [theme, setTheme] = useState<"light" | "dark">(() =>
     document.documentElement.dataset.theme === "dark" ? "dark" : "light"
   );
-
-  useEffect(() => {
-    const onPop = () => setLoc(parseLocation());
-    window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
-  }, []);
+  const isShare = route.name === "share";
 
   const refreshSession = () => {
     setSessionError(null);
@@ -94,92 +117,68 @@ const AppInner: React.FC = () => {
       .session()
       .then(setSession)
       .catch((err) => {
-        setSessionError(err instanceof Error ? err.message : "Unable to reach Atelier server");
+        setSessionError(err instanceof Error ? err.message : "Unable to reach the Atelier server");
       });
   };
 
   useEffect(() => {
-    if (loc.route !== "share") {
-      refreshSession();
-    }
-  }, [loc.route]);
+    if (!isShare) refreshSession();
+  }, [isShare]);
 
-  const toggleTheme = () => {
-    const next = theme === "dark" ? "light" : "dark";
-    setTheme(next);
-    document.documentElement.dataset.theme = next;
-    document.documentElement.classList.toggle("dark", next === "dark");
-    localStorage.setItem("atelier_theme", next);
-  };
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      document.documentElement.classList.toggle("dark", next === "dark");
+      localStorage.setItem("atelier_theme", next);
+      return next;
+    });
+  }, []);
 
-  const navigate = (to: string) => {
-    const suffix = loc.embedMode && !to.includes("embed=") ? (to.includes("?") ? "&embed=1" : "?embed=1") : "";
-    window.history.pushState({}, "", `${to}${suffix}`);
-    setLoc(parseLocation());
-  };
-
-  if (loc.route === "share") {
-    return (
-      <PublicSharePage
-        slug={loc.slug}
-        version={loc.version}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-      />
-    );
+  if (route.name === "share") {
+    return <PublicSharePage slug={route.slug} version={route.version} theme={theme} onToggleTheme={toggleTheme} />;
   }
 
   if (sessionError) {
     return (
-      <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-6">
-        <div className="mono text-xs text-[var(--danger)]">{sessionError}</div>
-        <button type="button" onClick={refreshSession} className="sp-btn sp-btn-ghost">
-          Retry Connection
+      <Centered>
+        <div>{sessionError}</div>
+        <button type="button" onClick={refreshSession} className="sp-btn sp-btn-ghost sp-btn-lg">
+          Try again
         </button>
-      </div>
+      </Centered>
     );
   }
-
-  if (!session) {
-    return (
-      <div className="w-full h-full flex items-center justify-center mono text-xs text-[var(--fg-muted)]">
-        Connecting…
-      </div>
-    );
-  }
+  if (!session) return null;
 
   const appVersion = session.version || ATELIER_VERSION;
-
   if (session.mode === "production" && !session.authenticated) {
     return <LoginPage appVersion={appVersion} onSuccess={refreshSession} />;
   }
 
-  if (loc.route === "studio") {
-    return (
-      <StudioPage
-        idOrSlug={loc.idOrSlug}
-        embedMode={loc.embedMode}
-        theme={theme}
-        appVersion={appVersion}
-        onToggleTheme={toggleTheme}
-        onBack={() => navigate("/")}
-      />
-    );
-  }
+  const chrome = {
+    theme,
+    appVersion,
+    onToggleTheme: toggleTheme,
+    onLogout:
+      session.mode === "production"
+        ? async () => {
+            await api.logout();
+            refreshSession();
+          }
+        : undefined,
+  };
 
   return (
-    <LibraryPage
-      theme={theme}
-      embedMode={loc.embedMode}
-      appVersion={appVersion}
-      serverMode={session.mode}
-      onToggleTheme={toggleTheme}
-      onOpenArtifact={(slug) => navigate(`/a/${encodeURIComponent(slug)}`)}
-      showLogout={session.mode === "production"}
-      onLogout={async () => {
-        await api.logout();
-        refreshSession();
-      }}
-    />
+    <WorkspaceProvider>
+      {route.name === "studio" ? (
+        <StudioPage idOrSlug={route.idOrSlug} threadId={route.threadId} embedMode={embedMode} {...chrome} />
+      ) : route.name === "project" ? (
+        <ProjectPage slug={route.slug} {...chrome} />
+      ) : (
+        <WorkspacePage view={route.view} {...chrome} />
+      )}
+      <Overlays onToggleTheme={toggleTheme} />
+    </WorkspaceProvider>
   );
 };

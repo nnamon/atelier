@@ -12,6 +12,8 @@ import {
   obsidianCollabOverlayExtension,
   setCollabOverlayEffect,
 } from "../lib/obsidianCollabOverlay.js";
+import { fileDropExtension, type FileInserter } from "../lib/fileDrop.js";
+import { captureEditorAnchor, scrollEditorToAnchor } from "../lib/editorAnchor.js";
 import type { ReadingAnchor } from "../lib/readingAnchor.js";
 
 interface ObsidianMarkdownEditorProps {
@@ -32,6 +34,8 @@ interface ObsidianMarkdownEditorProps {
   onRegisterAnchorCapture?: (fn: (() => Omit<ReadingAnchor, "nonce"> | null) | null) => void;
   onLocationChange?: (loc: { line: number; section?: string }) => void;
   onSaveCheckpoint: () => void;
+  /** Uploads pasted or dropped files; resolves to the text to insert. */
+  onInsertFiles?: FileInserter;
   onPickAnchor?: (anchor: AnnotationAnchor) => void;
   onSelectAnnotation?: (id: string) => void;
   onScrollTop?: (scrollTop: number, maxScrollTop?: number, silent?: boolean) => void;
@@ -65,6 +69,7 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
   onRegisterAnchorCapture,
   onLocationChange,
   onSaveCheckpoint,
+  onInsertFiles,
   onPickAnchor,
   onSelectAnnotation,
   onScrollTop,
@@ -77,6 +82,8 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
   const themeComp = useRef(new Compartment());
   const saveRef = useRef(onSaveCheckpoint);
   saveRef.current = onSaveCheckpoint;
+  const insertFilesRef = useRef(onInsertFiles);
+  insertFilesRef.current = onInsertFiles;
   const scrollCbRef = useRef(onScrollTop);
   scrollCbRef.current = onScrollTop;
   const locCbRef = useRef(onLocationChange);
@@ -183,6 +190,7 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
       doc: isHistorical ? readOnlyContent : ytext!.toString(),
       extensions: [
         EditorView.lineWrapping,
+        fileDropExtension(() => insertFilesRef.current),
         drawSelection(),
         dropCursor(),
         markdown(),
@@ -244,14 +252,10 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
     if (anchor && anchor.nonce > 0 && anchor.nonce !== restoredAnchorNonceRef.current) {
       restoredAnchorNonceRef.current = anchor.nonce;
       suppressChromeUntil = Date.now() + 650;
-      const targetLn = Math.min(Math.max(1, anchor.line), view.state.doc.lines);
-      const lineObj = view.state.doc.line(targetLn);
       const jump = () => {
         if (userScrolled || !viewRef.current) return;
         suppressChromeUntil = Date.now() + 450;
-        view.dispatch({
-          effects: EditorView.scrollIntoView(lineObj.from, { y: "start", yMargin: 60 }),
-        });
+        scrollEditorToAnchor(view, anchor, 60);
       };
       restoreRaf = requestAnimationFrame(() => {
         jump();
@@ -303,27 +307,7 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
     onRegisterAnchorCapture(() => {
       const view = viewRef.current;
       if (!view) return null;
-      const scroller = view.scrollDOM;
-      const maxSt = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
-      const ratio = Math.min(1, Math.max(0, scroller.scrollTop / maxSt));
-      const probeY = scroller.scrollTop + 60;
-      const block = view.lineBlockAtHeight(probeY);
-      let lineNum = view.state.doc.lineAt(block.from).number;
-      let snippet = view.state.doc.line(lineNum).text.trim();
-      // If top line is blank or a code fence, peek forward a couple lines for a strong text anchor
-      for (let ln = lineNum; ln <= Math.min(view.state.doc.lines, lineNum + 5); ln++) {
-        const t = view.state.doc.line(ln).text.trim();
-        if (t.length >= 4 && !t.startsWith("```") && !/^\|?[\s:-]+\|?$/.test(t)) {
-          lineNum = ln;
-          snippet = t;
-          break;
-        }
-      }
-      return {
-        line: lineNum,
-        snippet: snippet.slice(0, 80),
-        ratio,
-      };
+      return captureEditorAnchor(view, 60);
     });
     return () => onRegisterAnchorCapture(null);
   }, [onRegisterAnchorCapture]);

@@ -11,7 +11,6 @@ import {
   setCollabOverlayEffect,
 } from "../src/lib/obsidianCollabOverlay.js";
 import { actorInitials, colorForAuthor, shortActorLabel } from "../src/lib/actor.js";
-import { findBestSourceLine, snippetFromSourceLine } from "../src/lib/readingAnchor.js";
 
 const SAMPLE_RFC = `# RFC-01: Repository Sync
 
@@ -196,28 +195,5 @@ describe("Obsidian Live Preview Markdown", () => {
     expect(actorInitials("Anonymous Narwhal")).toBe("NA");
     expect(actorInitials("T3 Agent", "agent")).toBe("AI");
     expect(colorForAuthor("T3 Agent", "agent")).toBe("#16A34A");
-  });
-
-  test("readingAnchor maps rendered snippets and duplicate headings to exact source lines", () => {
-    const doc = [
-      "# Title",
-      "",
-      "## Summary",
-      "Intro paragraph about the architecture.",
-      "",
-      "## Deep Dive",
-      "Unique detailed probe finding `0x53414c54` on host board.",
-      "",
-      "## Summary",
-      "Closing summary paragraph at the end.",
-    ].join("\n");
-
-    // Exact unique match
-    expect(findBestSourceLine(doc, "Unique detailed probe finding 0x53414c54", 0.5)).toBe(7);
-    // Disambiguates duplicate "## Summary" heading by scroll ratio
-    expect(findBestSourceLine(doc, "Summary", 0.2)).toBe(3);
-    expect(findBestSourceLine(doc, "Summary", 0.9)).toBe(9);
-    // Derives clean normalized snippet from source line (skipping blank line)
-    expect(snippetFromSourceLine(doc, 5)).toContain("deep dive");
   });
 });
