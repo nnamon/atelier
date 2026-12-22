@@ -327,13 +327,6 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
 
     return (
       <div className="relative w-full h-full bg-[var(--bg)] overflow-hidden flex flex-col">
-        {annotateMode && !publicMode && (
-          <div className="px-4 py-1.5 text-[11px] mono border-b border-[var(--border)] bg-[var(--bg-subtle)] flex items-center justify-between shrink-0">
-            <span>ANNOTATE MODE — Tap or click any element or 3D point to pin · Esc to cancel</span>
-            <span className="text-[var(--live)]">● Active</span>
-          </div>
-        )}
-
         <div className="relative flex-1 min-h-0 w-full">
           {bundleError ? (
             <div className="p-6 mono text-xs text-[var(--danger)] overflow-auto h-full flex flex-col gap-3">

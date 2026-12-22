@@ -528,14 +528,12 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   );
 
   // Use zero-reflow GPU transform overlays for ALL auto-hiding chrome (Obsidian Markdown + scrollable HTML/React).
-  // Views where chrome stays docked (Raw Code, Split, Deck, Diagram, 3D, Desktop rail open, Annotate) pin chrome
-  // statically in-flow so showing/hiding UI elements NEVER resizes the viewport or shifts reading position!
+  // Annotate mode pins the overlay visible via useScrollChrome without changing layout geometry (0px shift!).
   const floatingChrome =
     (isObsidianReader || isScrollableSandbox) &&
     !followedActor &&
     !isHistorical &&
     !diffRange &&
-    !annotateMode &&
     !(railOpen && isDesktop);
 
   // Auto-hide overlay top & bottom bars when scrolling down to read distraction-free
