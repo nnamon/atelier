@@ -93,7 +93,7 @@ Group related specs, simulators, diagrams, and 3D scenes into a project with a s
 <p align="center">
   <img
     src="docs/screenshots/studio-project.png"
-    alt="Project workspace with live artifact thumbnails, shared files, and activity feed"
+    alt="Project workspace with a picture of every artifact, shared files, and activity feed"
     width="100%"
   />
 </p>
@@ -110,12 +110,12 @@ import { avgWriteAmp } from "@project/lib/stats";
 Interactive numbers live in [[compaction-sim]].
 ```
 
-Press `⌘K` / `Ctrl K` anywhere to search across titles and full document text, or browse from Home with live visual thumbnails, Stars, Inbox, and a 30-day Trash.
+Press `⌘K` / `Ctrl K` anywhere to search across titles and full document text, or browse from Home with a picture of every artifact, Stars, Inbox, and a 30-day Trash.
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/studio-library.png" alt="Atelier home showing projects and live artifact thumbnails" width="100%" />
+      <img src="docs/screenshots/studio-library.png" alt="Atelier home showing projects and a picture of every artifact" width="100%" />
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/studio-search.png" alt="Command-K full-text search matching across titles and document contents" width="100%" />

@@ -312,6 +312,14 @@ export const InboxThreadSchema = AnnotationThreadSchema.extend({
 });
 export type InboxThread = z.infer<typeof InboxThreadSchema>;
 
+/** A picture of an artifact for its library card, taken the last time somebody opened it in that theme. */
+export const ArtifactPreviewSchema = z.object({
+  theme: z.enum(["light", "dark"]),
+  version: z.number().int(),
+  url: z.string(),
+});
+export type ArtifactPreview = z.infer<typeof ArtifactPreviewSchema>;
+
 export const ArtifactSummarySchema = z.object({
   id: z.string(),
   slug: z.string(),
@@ -329,6 +337,7 @@ export const ArtifactSummarySchema = z.object({
   deletedAt: z.string().nullable(),
   lastAuthorType: AuthorTypeSchema.nullable(),
   lastAuthorLabel: z.string().nullable(),
+  previews: z.array(ArtifactPreviewSchema),
   /** Full-text match excerpt; matched runs are wrapped in \u0001 … \u0002. Only present on searches. */
   snippet: z.string().optional(),
   createdAt: z.string(),

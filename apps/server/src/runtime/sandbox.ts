@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
 import { zipSync, strToU8 } from "fflate";
 import { normalizeFilePath, type ArtifactDetail } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
+import type { PreviewWanted } from "../db/previews.js";
 import { bundleReactFiles } from "./bundler.js";
 import { rewriteMarkdownUrls, rewriteHtmlAssetUrls, rewriteProjectUrls, type SandboxResources } from "./resources.js";
 
@@ -13,9 +15,11 @@ export interface SandboxRenderOptions {
   studioMode: boolean;
   publicOrigin: string;
   standaloneExport?: boolean;
-  /** Library thumbnail: storage is inert and all motion freezes once the first frames are drawn. */
-  previewMode?: boolean;
+  /** Has the page send its host one picture of itself, for the library. */
+  picture?: PreviewWanted;
 }
+
+const PICTURE_SCRIPT = readFileSync(new URL("./picture.client.js", import.meta.url), "utf8");
 
 /**
  * Safely neutralizes any closing `</script` sequence (including whitespace/newlines)
@@ -54,7 +58,8 @@ function buildCsp(config: AtelierConfig, publicOrigin: string): string {
     `style-src 'unsafe-inline' ${cdnList} https://fonts.googleapis.com`,
     `font-src 'self' ${publicOrigin} ${cdnList} https://fonts.gstatic.com data: blob:`,
     `img-src 'self' ${publicOrigin} ${cdnList} https: data: blob:`,
-    `connect-src 'self' ${publicOrigin} ${cdnList} data: blob:`,
+    // The font hosts are here so that a picture of the page can embed the fonts it uses.
+    `connect-src 'self' ${publicOrigin} ${cdnList} https://fonts.googleapis.com https://fonts.gstatic.com data: blob:`,
     `media-src 'self' ${publicOrigin} data: blob:`,
     `worker-src blob: data:`,
   ].join("; ");
@@ -75,8 +80,14 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
     },
     assets: opts.resources.assets,
     projectFiles: opts.resources.projectUrls,
-    preview: Boolean(opts.previewMode),
   });
+
+  const picture = opts.picture
+    ? `
+${safeScriptText(PICTURE_SCRIPT)}
+  sendPicture((picture) => postToHost(Object.assign({ type: "picture", theme: currentTheme }, picture)), ${opts.picture === "wide"});
+`
+    : "";
 
   return `
 <script>
@@ -112,22 +123,7 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
     } catch {}
   }
 
-  if (CFG.preview) {
-    const freeze = () => {
-      window.requestAnimationFrame = () => 0;
-      const last = setTimeout(() => {}, 0);
-      for (let i = 1; i <= last; i++) clearTimeout(i);
-      try { document.getAnimations().forEach((a) => a.pause()); } catch {}
-      document.querySelectorAll("video,audio").forEach((m) => m.pause());
-      const still = document.createElement("style");
-      still.textContent = "*,*::before,*::after{animation-play-state:paused!important;transition:none!important}";
-      document.documentElement.appendChild(still);
-    };
-    window.addEventListener("load", () => setTimeout(freeze, 1800));
-  }
-
   function kvRpc(op, key, value) {
-    if (CFG.preview) return Promise.resolve(op === "list" ? {} : undefined);
     if (CFG.standalone) {
       const prefix = "atelier_export_kv_" + CFG.artifact.id + "_";
       try {
@@ -657,7 +653,7 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
 
   window.addEventListener("DOMContentLoaded", () => postToHost({ type: "ready" }));
   if (document.readyState !== "loading") postToHost({ type: "ready" });
-})();
+${picture}})();
 </script>`;
 }
 

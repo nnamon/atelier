@@ -975,6 +975,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       );
     }
     if (isDiagram) {
+      const version = artifact.latestVersion;
+      const isLatest = !isHistorical && currentEntryContent === artifact.files[artifact.entryFile];
+      const wantsPicture = isLatest && !artifact.previews.some((p) => p.theme === theme && p.version === version);
       return (
         <DiagramView
           ref={diagramRef}
@@ -982,6 +985,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           content={currentEntryContent}
           slug={artifact.slug}
           theme={theme}
+          onPicture={
+            wantsPicture
+              ? (image) => void api.savePreview(artifact.id, image, { theme, version, viewportWidth: 960 }).catch(() => {})
+              : undefined
+          }
           annotateMode={annotateMode}
           annotations={annotations}
           pinNumbers={pinNumbers}

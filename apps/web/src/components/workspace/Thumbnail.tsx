@@ -1,140 +1,127 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ArtifactSummary } from "@atelier/shared";
-import { api, type ArtifactPreview } from "../../lib/api.js";
-import { sanitizeSvg, splitFrontmatter, splitMarkdownSlides } from "../../lib/markdown.js";
-import { renderMermaid, useRenderedMarkdown } from "../../lib/markdownEnhance.js";
-import { KIND_LABEL } from "../../lib/format.js";
+import type { ArtifactKind, ArtifactSummary } from "@atelier/shared";
+import { Atom, Box, CodeXml, FileText, Presentation, Shapes, Workflow, type LucideIcon } from "lucide-react";
+import { api } from "../../lib/api.js";
+import { splitFrontmatter, splitMarkdownSlides } from "../../lib/markdown.js";
+import { useRenderedMarkdown } from "../../lib/markdownEnhance.js";
 
-const FRAME_W = 1280;
-const FRAME_H = 800;
+const KIND_ICON: Record<ArtifactKind, LucideIcon> = {
+  markdown: FileText,
+  react: Atom,
+  html: CodeXml,
+  deck: Presentation,
+  mermaid: Workflow,
+  svg: Shapes,
+  "3d": Box,
+};
 
-const cache = new Map<string, ArtifactPreview>();
-let running = 0;
-const waiting: Array<() => void> = [];
+const isMarkdown = ({ kind, entryFile }: ArtifactSummary) =>
+  kind === "markdown" || (kind === "deck" && !/\.(tsx|ts|jsx|js)$/i.test(entryFile));
 
-/** Bundling a preview costs server CPU, so a large library loads a few at a time. */
-async function loadPreview(id: string, theme: "light" | "dark", key: string): Promise<ArtifactPreview> {
-  const hit = cache.get(key);
-  if (hit) return hit;
-  if (running >= 3) await new Promise<void>((go) => waiting.push(go));
-  running++;
-  try {
-    const preview = await api.getPreview(id, theme);
-    if (cache.size > 80) cache.delete(cache.keys().next().value!);
-    cache.set(key, preview);
-    return preview;
-  } finally {
-    running--;
-    waiting.shift()?.();
-  }
+/** The newest version comes first: most artifacts look much the same in either theme. */
+export function pictureUrl({ previews }: Pick<ArtifactSummary, "previews">, theme: "light" | "dark"): string | undefined {
+  const isTheme = (p: { theme: string }) => Number(p.theme === theme);
+  return [...previews].sort((a, b) => b.version - a.version || isTheme(b) - isTheme(a))[0]?.url;
 }
 
-const TextThumb: React.FC<{ markdown: string }> = ({ markdown }) => {
+const excerpts = new Map<string, Promise<string>>();
+function loadExcerpt(id: string, version: number): Promise<string> {
+  const key = `${id}:${version}`;
+  let excerpt = excerpts.get(key);
+  if (!excerpt) {
+    excerpt = api.getExcerpt(id).then((r) => r.content);
+    excerpt.catch(() => excerpts.delete(key));
+    if (excerpts.size > 300) excerpts.delete(excerpts.keys().next().value!);
+    excerpts.set(key, excerpt);
+  }
+  return excerpt;
+}
+
+const Prose: React.FC<{ markdown: string }> = ({ markdown }) => {
   const html = useRenderedMarkdown(markdown);
   return <article className="swiss-prose" dangerouslySetInnerHTML={{ __html: html }} />;
 };
 
-const SvgThumb: React.FC<{ svg: string }> = ({ svg }) => (
-  // As an <img>, the SVG cannot script or reach the page.
-  <img
-    alt=""
-    src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`}
-    className="w-full h-full object-contain p-3"
-  />
-);
-
-const MermaidThumb: React.FC<{ code: string; theme: "light" | "dark" }> = ({ code, theme }) => {
-  const [svg, setSvg] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    renderMermaid(code, theme).then(
-      (out) => live && setSvg(out),
-      () => {}
-    );
-    return () => {
-      live = false;
-    };
-  }, [code, theme]);
-  return svg ? <SvgThumb svg={svg} /> : null;
-};
-
-/** Live miniature of an artifact. Mounted only near the viewport so offscreen cards cost nothing. */
-export const Thumbnail: React.FC<{ artifact: ArtifactSummary; theme: "light" | "dark" }> = ({ artifact, theme }) => {
+/** The opening of a text artifact as a miniature page, fetched when its card first comes near the screen. */
+const TextThumb: React.FC<{ artifact: ArtifactSummary }> = ({ artifact }) => {
+  const { id, kind, latestVersion } = artifact;
   const ref = useRef<HTMLDivElement>(null);
-  const key = `${artifact.id}:${artifact.latestVersion}:${theme}`;
-  const [near, setNear] = useState(false);
   const [width, setWidth] = useState(0);
-  const [preview, setPreview] = useState<ArtifactPreview | null>(() => cache.get(key) ?? null);
-  const [painted, setPainted] = useState(false);
+  const [isNear, setNear] = useState(false);
+  const [markdown, setMarkdown] = useState("");
 
   useLayoutEffect(() => {
     const el = ref.current!;
-    setWidth(el.clientWidth);
     const resize = new ResizeObserver(() => setWidth(el.clientWidth));
     resize.observe(el);
-    const visible = new IntersectionObserver(([entry]) => setNear(entry!.isIntersecting), { rootMargin: "500px" });
-    visible.observe(el);
+    const near = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry!.isIntersecting) return;
+        setNear(true);
+        near.disconnect();
+      },
+      { rootMargin: "500px" }
+    );
+    near.observe(el);
     return () => {
       resize.disconnect();
-      visible.disconnect();
+      near.disconnect();
     };
   }, []);
 
   useEffect(() => {
-    if (!near) return;
+    if (!isNear) return;
     let live = true;
-    // The previous version stays on screen until the new one is ready.
-    loadPreview(artifact.id, theme, key).then(
-      (p) => live && setPreview(p),
+    loadExcerpt(id, latestVersion).then(
+      (text) => live && setMarkdown(kind === "deck" ? splitMarkdownSlides(text)[0]! : splitFrontmatter(text).body),
       () => {}
     );
     return () => {
       live = false;
     };
-  }, [near, key, artifact.id, theme]);
+  }, [isNear, id, kind, latestVersion]);
 
-  const show = near && preview && width > 0;
-  const entryIsDeck = artifact.kind === "deck";
+  return (
+    <div ref={ref} className="absolute inset-0 bg-[var(--bg)] [content-visibility:auto]">
+      <div
+        className={`sp-thumb-prose ${kind === "deck" ? "h-[400px] flex flex-col justify-center" : ""}`}
+        style={{ transform: `scale(${width / 640})` }}
+      >
+        {markdown && <Prose markdown={markdown} />}
+      </div>
+    </div>
+  );
+};
+
+/**
+ * What a library card shows. Never the artifact itself: a page of cards has to stay as light as a page of images,
+ * so artifacts that run code show the picture stored the last time somebody opened them.
+ */
+export const Thumbnail: React.FC<{ artifact: ArtifactSummary; theme: "light" | "dark" }> = ({ artifact, theme }) => {
+  const [brokenUrl, setBrokenUrl] = useState<string>();
+  const url = pictureUrl(artifact, theme);
+  const Icon = KIND_ICON[artifact.kind];
   return (
     <div
-      ref={ref}
       aria-hidden="true"
       className="relative w-full aspect-[16/10] overflow-hidden bg-[var(--bg-subtle)] border-b border-[var(--border)] pointer-events-none select-none"
     >
-      <span className="absolute inset-0 grid place-items-center mono text-[11px] text-[var(--fg-muted)]">
-        {KIND_LABEL[artifact.kind]}
-      </span>
-      {show && preview.type === "html" && (
-        <iframe
-          title=""
-          tabIndex={-1}
-          sandbox="allow-scripts"
-          srcDoc={preview.html}
-          onLoad={() => setPainted(true)}
-          style={{
-            width: FRAME_W,
-            height: FRAME_H,
-            transform: `scale(${width / FRAME_W})`,
-            opacity: painted ? 1 : 0,
-          }}
-          className="absolute top-0 left-0 origin-top-left border-0 bg-[var(--bg)] transition-opacity duration-200"
+      {url && url !== brokenUrl ? (
+        <img
+          src={url}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          onError={() => setBrokenUrl(url)}
+          className="absolute inset-0 w-full h-full object-cover object-top"
         />
-      )}
-      {show && preview.type === "text" && (
-        <div className="absolute inset-0 bg-[var(--bg)]">
-          {artifact.kind === "svg" ? (
-            <SvgThumb svg={sanitizeSvg(preview.content)} />
-          ) : artifact.kind === "mermaid" ? (
-            <MermaidThumb code={preview.content} theme={theme} />
-          ) : (
-            <div
-              className={`sp-thumb-prose ${entryIsDeck ? "h-[400px] flex flex-col justify-center" : ""}`}
-              style={{ transform: `scale(${width / 640})` }}
-            >
-              <TextThumb markdown={entryIsDeck ? splitMarkdownSlides(preview.content)[0]! : splitFrontmatter(preview.content).body} />
-            </div>
-          )}
-        </div>
+      ) : isMarkdown(artifact) ? (
+        <TextThumb artifact={artifact} />
+      ) : (
+        <span className="absolute inset-0 grid place-content-center justify-items-center gap-2 text-[11.5px] text-[var(--fg-muted)]">
+          <Icon size={20} strokeWidth={1.5} />
+          No preview yet
+        </span>
       )}
     </div>
   );

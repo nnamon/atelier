@@ -201,6 +201,8 @@ if (rootEl) {
             if (shared.urls[path]) return { path, namespace: "atelier-project-url" };
             return { errors: [{ text: `Shared project file not found: ${args.path}` }] };
           }
+          // Treated as a package, it would fail to load in the browser and leave the page blank.
+          return { errors: [{ text: `File not found: ${args.path}` }] };
         }
 
         // Bare npm imports -> rewrite to pinned ESM URL & keep external for browser ESM

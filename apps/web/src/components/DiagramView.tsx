@@ -20,7 +20,13 @@ interface DiagramViewProps {
   activeAnnotationId?: string | null;
   onPickAnchor?: (anchor: AnnotationAnchor) => void;
   onSelectAnnotation?: (id: string) => void;
+  /** Receives one picture of the diagram for its library card. Leave out when the library has a current one. */
+  onPicture?: (image: Blob) => void;
 }
+
+const PICTURE_W = 960;
+const PICTURE_H = 600;
+const PICTURE_MARGIN = 36;
 
 export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
   (
@@ -35,6 +41,7 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
       activeAnnotationId,
       onPickAnchor,
       onSelectAnnotation,
+      onPicture,
     },
     ref
   ) => {
@@ -120,8 +127,9 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
       };
     }, [kind, content, theme]);
 
-    const capturePngDataUrl = (): Promise<string> =>
-      new Promise((resolve, reject) => {
+    /** Draws the diagram on a canvas of the size `fit` chooses for it, inside a margin. */
+    const rasterize = (fit: (width: number, height: number) => { width: number; height: number; margin: number }) =>
+      new Promise<HTMLCanvasElement>((resolve, reject) => {
         const svgEl = svgWrapRef.current?.querySelector("svg");
         if (!svgEl) return reject(new Error("No rendered SVG found"));
         const xml = new XMLSerializer().serializeToString(svgEl);
@@ -130,20 +138,44 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
           const rect = svgEl.getBoundingClientRect();
           const baseW = Math.max(1, rect.width / Math.max(0.1, zoom) || 800);
           const baseH = Math.max(1, rect.height / Math.max(0.1, zoom) || 500);
-          const scale = Math.max(2, 1400 / Math.max(baseW, baseH));
+          const { width, height, margin } = fit(baseW, baseH);
           const canvas = document.createElement("canvas");
-          canvas.width = Math.round(baseW * scale);
-          canvas.height = Math.round(baseH * scale);
+          canvas.width = Math.round(width);
+          canvas.height = Math.round(height);
           const ctx = canvas.getContext("2d");
           if (!ctx) return reject(new Error("Canvas unavailable"));
           ctx.fillStyle = theme === "dark" ? "#000000" : "#FFFFFF";
           ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          resolve(canvas.toDataURL("image/png"));
+          const scale = Math.min((canvas.width - 2 * margin) / baseW, (canvas.height - 2 * margin) / baseH);
+          const [w, h] = [baseW * scale, baseH * scale];
+          ctx.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+          resolve(canvas);
         };
         img.onerror = () => reject(new Error("Failed to rasterize SVG"));
         img.src = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(xml)))}`;
       });
+
+    const capturePngDataUrl = async (): Promise<string> => {
+      const canvas = await rasterize((width, height) => {
+        const scale = Math.max(2, 1400 / Math.max(width, height));
+        return { width: width * scale, height: height * scale, margin: 0 };
+      });
+      return canvas.toDataURL("image/png");
+    };
+
+    const onPictureRef = useRef(onPicture);
+    onPictureRef.current = onPicture;
+    const wantsPicture = Boolean(onPicture);
+    useEffect(() => {
+      if (!svgMarkup || !wantsPicture) return;
+      const timer = setTimeout(() => {
+        rasterize(() => ({ width: PICTURE_W, height: PICTURE_H, margin: PICTURE_MARGIN })).then(
+          (canvas) => canvas.toBlob((image) => image && onPictureRef.current?.(image), "image/webp", 0.9),
+          () => {}
+        );
+      }, 1500);
+      return () => clearTimeout(timer);
+    }, [svgMarkup, wantsPicture]);
 
     useImperativeHandle(ref, () => ({
       capturePng: capturePngDataUrl,

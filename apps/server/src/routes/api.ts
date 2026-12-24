@@ -30,9 +30,11 @@ import {
   resetLoginRateLimit,
   verifyOwnerSecret,
 } from "../auth/auth.js";
+import { readImageInfo } from "../db/image.js";
 import {
   ConflictError,
   PatchConflictError,
+  hasSameFiles,
   type AtelierRepository,
 } from "../db/repository.js";
 import type { CollabHub } from "../collab/rooms.js";
@@ -67,6 +69,15 @@ const SandboxPostSchema = z.object({
   theme: z.enum(["light", "dark"]).default("light"),
   nonce: z.string().min(6).max(128).optional(),
   files: z.record(z.string(), z.string()).optional(),
+});
+
+const MAX_PREVIEW_BYTES = 1024 * 1024;
+const MAX_PREVIEW_PX = 1600;
+const PreviewQuerySchema = z.object({
+  theme: z.enum(["light", "dark"]).default("light"),
+  version: z.coerce.number().int().positive().optional(),
+  /** Left out for a picture that was not taken in a browser window, which then counts as wide. */
+  viewportWidth: z.coerce.number().int().positive().default(MAX_PREVIEW_PX),
 });
 
 export function createApiRouter(
@@ -174,6 +185,9 @@ export function createApiRouter(
     if (!artifact) {
       return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     }
+    // Visitors cannot save anything, but the owner opening a share link can.
+    const isOwnersLatest = artifact.viewingVersion === artifact.latestVersion && isRequestAuthenticated(c, config);
+    const picture = isOwnersLatest ? repo.previewWanted(artifact, theme) : null;
 
     try {
       const rendered = await renderSandboxHtml({
@@ -185,6 +199,7 @@ export function createApiRouter(
         config,
         nonce,
         theme,
+        picture,
         studioMode: false,
         publicOrigin: effectivePublicOrigin(c.req.raw, config),
       });
@@ -193,6 +208,7 @@ export function createApiRouter(
         html: rendered.html,
         compileMs: rendered.compileMs,
         cached: rendered.cached,
+        pictureOf: picture && artifact.latestVersion,
       });
     } catch (err) {
       return c.json(
@@ -657,34 +673,53 @@ export function createApiRouter(
     return c.json({ artifact }, 201);
   });
 
-  /** Library thumbnail source: a frozen sandbox page, or the opening of the text for native kinds. */
-  authed.get("/artifacts/:id/preview", async (c) => {
+  /** The picture on a library card. `v` names its contents, so a browser can keep that one forever. */
+  authed.get("/artifacts/:id/preview", (c) => {
+    const row = repo.findArtifactRow(c.req.param("id"));
+    const picture = row && repo.previews.read(row.id, c.req.query("theme") === "dark" ? "dark" : "light");
+    if (!picture) return apiError(c, 404, "NOT_FOUND", "No preview yet. Open the artifact in a browser, or PUT an image here.");
+    const wanted = c.req.query("v");
+    return new Response(new Blob([picture.bytes as BlobPart]), {
+      headers: {
+        "content-type": picture.mimeType,
+        "x-content-type-options": "nosniff",
+        "cache-control": wanted && picture.sha256.startsWith(wanted) ? "private, max-age=31536000, immutable" : "no-cache",
+      },
+    });
+  });
+
+  authed.put("/artifacts/:id/preview", async (c) => {
+    const row = repo.findArtifactRow(c.req.param("id"));
+    if (!row) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
+    const isTooLarge = Number(c.req.header("content-length") ?? 0) > MAX_PREVIEW_BYTES;
+    const bytes = isTooLarge ? new Uint8Array() : new Uint8Array(await c.req.arrayBuffer());
+    const image = bytes.byteLength <= MAX_PREVIEW_BYTES ? readImageInfo(bytes) : null;
+    if (!image || image.width > MAX_PREVIEW_PX || image.height > MAX_PREVIEW_PX) {
+      return apiError(c, 400, "BAD_IMAGE", "Send a PNG, JPEG or WebP of at most 1 MB and 1600 x 1600 pixels as the request body");
+    }
+    const query = PreviewQuerySchema.safeParse(c.req.query());
+    if (!query.success) return zodError(c, query.error);
+    const { theme, version = row.latest_version, viewportWidth } = query.data;
+    if (version > row.latest_version) return apiError(c, 400, "BAD_REQUEST", `There is no version ${version}`);
+    const saved = repo.previews.save(row.id, { theme, version, viewportWidth, mimeType: image.mimeType, bytes });
+    if (saved) events.pingWorkspace();
+    return c.json({ saved });
+  });
+
+  authed.delete("/artifacts/:id/preview", (c) => {
+    const row = repo.findArtifactRow(c.req.param("id"));
+    if (!row) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
+    repo.previews.remove(row.id);
+    events.pingWorkspace();
+    return c.json({ ok: true });
+  });
+
+  /** The opening of a text artifact, for its library card. */
+  authed.get("/artifacts/:id/excerpt", (c) => {
     const artifact = repo.getArtifact(c.req.param("id"));
     if (!artifact) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
-    const entry = artifact.files[artifact.entryFile] ?? "";
-    const isSandboxed =
-      ["html", "react", "3d"].includes(artifact.kind) || /\.(tsx|ts|jsx|js)$/i.test(artifact.entryFile);
-    if (!isSandboxed) {
-      if (artifact.kind === "svg" || artifact.kind === "mermaid") return c.json({ type: "text", content: entry });
-      const resources = collectResources(repo, artifact, { publicOrigin: "", onlyReferenced: false });
-      return c.json({ type: "text", content: rewriteMarkdownUrls(entry.slice(0, 5000), resources) });
-    }
-    try {
-      const publicOrigin = effectivePublicOrigin(c.req.raw, config);
-      const { html } = await renderSandboxHtml({
-        artifact,
-        resources: collectResources(repo, artifact, { publicOrigin, onlyReferenced: false }),
-        config,
-        nonce: "preview",
-        theme: c.req.query("theme") === "dark" ? "dark" : "light",
-        studioMode: false,
-        previewMode: true,
-        publicOrigin,
-      });
-      return c.json({ type: "html", html });
-    } catch {
-      return c.json({ type: "none" });
-    }
+    const resources = collectResources(repo, artifact, { publicOrigin: "", onlyReferenced: false });
+    return c.json({ content: rewriteMarkdownUrls((artifact.files[artifact.entryFile] ?? "").slice(0, 5000), resources) });
   });
 
   authed.post("/artifacts/:id/revisions/:version/restore", async (c) => {
@@ -778,6 +813,9 @@ export function createApiRouter(
 
     const filesOverride =
       files ?? (vParam === undefined ? collab.getLiveFiles(artifact.id) ?? artifact.files : artifact.files);
+    // The library shows the latest saved version, never an older one or an edit in progress.
+    const isLatest = artifact.viewingVersion === artifact.latestVersion && hasSameFiles(filesOverride, artifact.files);
+    const picture = isLatest ? repo.previewWanted(artifact, theme) : null;
 
     try {
       const rendered = await renderSandboxHtml({
@@ -789,6 +827,7 @@ export function createApiRouter(
         config,
         nonce,
         theme,
+        picture,
         studioMode: true,
         publicOrigin: effectivePublicOrigin(c.req.raw, config),
       });
@@ -797,6 +836,7 @@ export function createApiRouter(
         html: rendered.html,
         compileMs: rendered.compileMs,
         cached: rendered.cached,
+        pictureOf: picture && artifact.latestVersion,
       });
     } catch (err) {
       return apiError(c, 422, "BUILD_FAILED", err instanceof Error ? err.message : "Bundle failed");

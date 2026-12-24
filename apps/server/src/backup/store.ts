@@ -118,7 +118,7 @@ function inspectDatabase(path: string): { artifacts: number; blobs: string[] } {
     );
     if (!tables.has("artifacts")) throw new Error("Not an Atelier database");
     const hashes = new Set<string>();
-    for (const table of ["assets", "project_files"]) {
+    for (const table of ["assets", "project_files", "previews"]) {
       if (!tables.has(table)) continue;
       for (const row of db.query<{ sha256: string }, []>(`SELECT DISTINCT sha256 FROM ${table}`).all()) {
         hashes.add(row.sha256);
