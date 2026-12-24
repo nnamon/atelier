@@ -5,6 +5,7 @@ import { NewArtifactDialog, NewProjectDialog, ShortcutsDialog } from "./componen
 import { CommandPalette } from "./components/workspace/CommandPalette.js";
 import { api, type SessionInfo } from "./lib/api.js";
 import { useLocation } from "./lib/nav.js";
+import { isOutdated } from "./lib/outdated.js";
 import { openOverlay, useOverlay } from "./lib/overlays.js";
 import { WorkspaceProvider } from "./lib/workspace.js";
 import { LoginPage } from "./pages/LoginPage.js";
@@ -18,15 +19,23 @@ const PublicSharePage = React.lazy(() =>
 
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
-  { error: Error | null }
+  { error: Error | null; isChecked: boolean }
 > {
-  override state: { error: Error | null } = { error: null };
+  override state: { error: Error | null; isChecked: boolean } = { error: null, isChecked: false };
 
   static getDerivedStateFromError(error: Error) {
     return { error };
   }
 
+  override componentDidCatch() {
+    void isOutdated().then((outdated) => {
+      if (outdated) window.location.reload();
+      else this.setState({ isChecked: true });
+    });
+  }
+
   override render() {
+    if (this.state.error && !this.state.isChecked) return null;
     if (this.state.error) {
       return (
         <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-6 bg-[var(--bg)] text-[var(--fg)]">
