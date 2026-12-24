@@ -154,7 +154,7 @@ Every artifact is modeled uniformly as a **typed file tree** (single file for qu
 
 ### Sandboxed Runtime & `window.atelier` Bridge
 Security is first-class:
-- **Opaque-origin isolation:** Artifact iframes render via `srcdoc` with `sandbox="allow-scripts allow-forms allow-downloads allow-popups"` — **explicitly omitting `allow-same-origin`**. Untrusted artifact JS gets a `null` origin and cannot access studio cookies, owner APIs, localStorage, or parent DOM.
+- **Opaque-origin isolation:** Artifact iframes render via `srcdoc` with `sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox"` — **explicitly omitting `allow-same-origin`**. Untrusted artifact JS gets a `null` origin and cannot access studio cookies, owner APIs, localStorage, or parent DOM, while links opened in new tabs escape the sandbox cleanly.
 - **Strict CSP:** Configurable `<meta http-equiv="Content-Security-Policy">` limiting scripts/styles/connections to allowed ESM CDNs, `data:`/`blob:`, and Atelier's own asset origin.
 - **Typed `postMessage` Bridge (`window.atelier`):** Authenticated with a per-mount random channel nonce between iframe and host:
   - `atelier.storage.get(key)` / `set(key, value)` / `delete(key)` / `list()` — Artifact-scoped KV persistence backed by SQLite (read-only or local-only fallback on public `/s/:slug` views unless explicitly enabled).
