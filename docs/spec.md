@@ -131,6 +131,9 @@
 - **Project (`/p/:slug`):** Its artifacts, its shared files (`@project/<path>`), and recent activity.
 - **Public Share (`/s/:slug`):** Edge-to-edge full-viewport artifact stage across all devices with a whisper-quiet floating top-right control (`Fullscreen`, optional `Source`, `Export`) that never obstructs touch controls, slides, or 3D cameras.
 
+#### 5. Tabs left open during an upgrade
+A tab asks for files of its own version, which are gone after an upgrade. Instead of showing an error it reloads itself, at the address the person was going to. It does so at most once per version, so a page that keeps failing shows its error.
+
 ---
 
 ## 3. Artifact Types, Runtime & Bundling
