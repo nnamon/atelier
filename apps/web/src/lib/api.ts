@@ -104,9 +104,10 @@ export const api = {
   savePreview: (
     idOrSlug: string,
     image: Blob,
-    of: { theme: "light" | "dark"; version: number; viewportWidth: number }
+    of: { theme: "light" | "dark"; version: number; viewportWidth: number; isDraft?: boolean }
   ) => {
     const qs = new URLSearchParams({ theme: of.theme, version: String(of.version), viewportWidth: String(of.viewportWidth) });
+    if (of.isDraft) qs.set("draft", "1");
     return reqJson<{ saved: boolean }>(`/api/artifacts/${encodeURIComponent(idOrSlug)}/preview?${qs}`, {
       method: "PUT",
       headers: { "content-type": image.type },

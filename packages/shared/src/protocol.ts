@@ -129,6 +129,8 @@ export type SandboxToHostMessage =
       bytes: ArrayBuffer;
       mimeType: string;
       viewportWidth: number;
+      /** The page may still have been loading, so another picture may follow. */
+      isDraft: boolean;
     };
 
 export type HostToSandboxMessage =

@@ -166,8 +166,9 @@ Security is first-class:
 ### Library Pictures
 A library page never runs an artifact, however many cards it has. Cards show a picture (960 × 600, WebP or JPEG) stored per artifact and theme:
 - **Who takes it:** The browser of whoever opens the latest saved version, when there is no current picture. The page waits until it has loaded, has stopped moving and is not being used, copies what is on screen into a self-contained SVG, draws that on a canvas, and sends the result to its host. The page itself is not changed, and the work is split up so it keeps responding. Diagrams are drawn by the studio directly.
+- **Loading screens:** A visible element named or labelled as a loader, a large canvas with nothing on it, a page that never comes to rest, or one with little to see makes the picture a *draft*. A draft is shown, but the page is looked at again for up to 40 seconds, and on later visits, until one is certain. A plain loading screen is not stored at all while there is time to look again.
 - **What it cannot show:** Pages inside the page (`<iframe>`), which no script may read.
-- **When it is replaced:** By one of a newer version, or of a file the page uses that has changed since. A phone-sized window only fills an empty card. Visitors of share links never send one.
+- **When it is replaced:** By one of a newer version, by one that is more certain, or when a file the page uses has changed since. A phone-sized window only fills an empty card. Visitors of share links never send one.
 - **Without one:** Markdown shows its opening as a miniature page, anything else its type. Agents can store a picture themselves with `PUT /api/artifacts/:id/preview`.
 
 ### Exports
@@ -244,7 +245,7 @@ Backed by **SQLite (`bun:sqlite` + Drizzle ORM, WAL mode, foreign keys enforced)
 - `blobs` — `hash` (SHA-256 PK), `content` (UTF-8 text for source files), `byte_size`, `created_at`. Content-addressed deduplication keeps revisions tiny.
 - `revisions` — `id`, `artifact_id`, `version` (monotonic integer `1, 2, 3...`), `parent_revision_id`, `author_type` (`agent | human`), `author_label`, `message`, `manifest_json` (`Record<filePath, blobHash>`), `created_at`.
 - `assets` — `id`, `artifact_id`, `filename`, `mime_type`, `byte_size`, `sha256` (stored in `/data/blobs/<sha256>`), `access_token`, `created_at`.
-- `previews` — `artifact_id`, `theme`, `version`, `viewport_width`, `mime_type`, `byte_size`, `sha256` (stored in `/data/blobs/<sha256>`), `created_at` (composite PK `(artifact_id, theme)`).
+- `previews` — `artifact_id`, `theme`, `version`, `viewport_width`, `mime_type`, `byte_size`, `sha256` (stored in `/data/blobs/<sha256>`), `is_draft`, `created_at` (composite PK `(artifact_id, theme)`).
 - `annotations` — `id`, `artifact_id`, `revision_id`, `author_type`, `author_label`, `status` (`open | resolved`), `anchor_type` (`element | text | point | general`), `anchor_json` (`selector`, `quote`, `xPct`, `yPct`, `slideIndex`), `body`, `created_at`, `resolved_at`.
 - `annotation_replies` — `id`, `annotation_id`, `author_type` (`human | agent`), `author_label`, `body`, `created_at`. Full two-way threaded discussion per pin/comment.
 - `feedback_dispatches` — `id`, `artifact_id`, `revision_id`, `thread_id`, `summary`, `payload_markdown`, `annotation_ids_json`, `status` (`pending | delivered | acknowledged`), `created_at`, `delivered_at`.

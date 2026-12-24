@@ -78,6 +78,8 @@ const PreviewQuerySchema = z.object({
   version: z.coerce.number().int().positive().optional(),
   /** Left out for a picture that was not taken in a browser window, which then counts as wide. */
   viewportWidth: z.coerce.number().int().positive().default(MAX_PREVIEW_PX),
+  /** Set by a page that may still have been loading. */
+  draft: z.literal("1").optional(),
 });
 
 export function createApiRouter(
@@ -699,9 +701,10 @@ export function createApiRouter(
     }
     const query = PreviewQuerySchema.safeParse(c.req.query());
     if (!query.success) return zodError(c, query.error);
-    const { theme, version = row.latest_version, viewportWidth } = query.data;
+    const { theme, version = row.latest_version, viewportWidth, draft } = query.data;
     if (version > row.latest_version) return apiError(c, 400, "BAD_REQUEST", `There is no version ${version}`);
-    const saved = repo.previews.save(row.id, { theme, version, viewportWidth, mimeType: image.mimeType, bytes });
+    const isDraft = draft === "1";
+    const saved = repo.previews.save(row.id, { theme, version, viewportWidth, isDraft, mimeType: image.mimeType, bytes });
     if (saved) events.pingWorkspace();
     return c.json({ saved });
   });

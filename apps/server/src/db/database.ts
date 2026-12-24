@@ -181,6 +181,7 @@ const ADDED_COLUMNS: Array<[table: string, column: string, ddl: string]> = [
   ["artifacts", "starred", "INTEGER NOT NULL DEFAULT 0"],
   ["artifacts", "deleted_at", "TEXT"],
   ["artifacts", "share_history", "INTEGER NOT NULL DEFAULT 0"],
+  ["previews", "is_draft", "INTEGER NOT NULL DEFAULT 0"],
 ];
 
 function migrateColumns(db: Database): void {

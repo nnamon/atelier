@@ -122,6 +122,31 @@ describe("library pictures", () => {
     expect((await call(ctx, "GET", `/api/artifacts/${id}/preview?theme=dark`)).bytes).toEqual(png(960, 600, "viewportWidth=1280&version=2"));
   });
 
+  it("may be a draft, which is shown until there is something better", async () => {
+    const ctx = context();
+    const { id } = await makePage(ctx);
+    const saved = async (query: string) => (await put(ctx, id, query)).body.saved;
+    const wantedOf = async (which: string) => (await render(ctx, which)).pictureOf;
+    expect(await saved("draft=1")).toBe(true);
+    expect(await listed(ctx, id)).toMatchObject([{ version: 1 }]);
+    expect(await wantedOf(id)).toBe(1);
+    const copy = (await call(ctx, "POST", `/api/artifacts/${id}/duplicate`, {})).body.artifact;
+    expect(await listed(ctx, copy.id)).toHaveLength(1);
+    expect(await wantedOf(copy.id)).toBe(1);
+
+    expect(await saved("draft=1&viewportWidth=1280")).toBe(true);
+    expect(await saved("viewportWidth=1280")).toBe(true);
+    expect(await wantedOf(id)).toBeNull();
+    expect(await saved("draft=1")).toBe(false);
+
+    await call(ctx, "PATCH", `/api/artifacts/${id}`, { content: `${PAGE}<p>Two</p>` });
+    expect(await saved("draft=1&version=1")).toBe(false);
+    expect(await saved("draft=1&version=2")).toBe(true);
+    expect(await wantedOf(id)).toBe(2);
+    expect(await saved("version=2")).toBe(true);
+    expect(await wantedOf(id)).toBeNull();
+  });
+
   it("are asked of a page that shows the latest saved version, once", async () => {
     const ctx = context();
     const { id } = await makePage(ctx);

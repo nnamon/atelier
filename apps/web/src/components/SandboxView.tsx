@@ -133,7 +133,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
           if (!cancelled) {
             // Commit nonce atomically with srcdoc so in-flight builds don't break active iframe RPCs
             activeNonceRef.current = res.nonce;
-            picturesRef.current = { version: res.pictureOf, left: 3 };
+            picturesRef.current = { version: res.pictureOf, left: 12 };
             setSrcdoc(res.html);
             setBundleError(null);
           }
@@ -250,7 +250,8 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
           if (version === null || picturesRef.current.left-- <= 0 || !(msg.bytes instanceof ArrayBuffer)) return;
           const image = new Blob([msg.bytes], { type: String(msg.mimeType) });
           // The page wrote this message, so the server checks what is in it. Without it, the card stays as it was.
-          api.savePreview(artifactIdOrSlug, image, { theme: msg.theme, version, viewportWidth: msg.viewportWidth }).catch(() => {});
+          const { theme, viewportWidth, isDraft } = msg;
+          api.savePreview(artifactIdOrSlug, image, { theme, version, viewportWidth, isDraft }).catch(() => {});
           return;
         }
 
