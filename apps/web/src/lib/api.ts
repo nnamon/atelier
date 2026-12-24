@@ -51,10 +51,14 @@ export interface PublicArtifact {
 /** Who is in an artifact right now, keyed by artifact id. */
 export type ActiveArtifacts = Record<string, { agents: string[]; humans: number }>;
 
-export type ArtifactPreview =
-  | { type: "html"; html: string }
-  | { type: "text"; content: string }
-  | { type: "none" };
+export interface SandboxPage {
+  nonce: string;
+  html: string;
+  compileMs: number;
+  cached: boolean;
+  /** Set when this page will send back a picture for the library: the version it shows. */
+  pictureOf: number | null;
+}
 
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -95,8 +99,20 @@ export const api = {
     return reqJson<{ artifacts: ArtifactSummary[]; active: ActiveArtifacts }>(`/api/artifacts${suffix}`);
   },
 
-  getPreview: (id: string, theme: "light" | "dark") =>
-    reqJson<ArtifactPreview>(`/api/artifacts/${encodeURIComponent(id)}/preview?theme=${theme}`),
+  getExcerpt: (id: string) => reqJson<{ content: string }>(`/api/artifacts/${encodeURIComponent(id)}/excerpt`),
+
+  savePreview: (
+    idOrSlug: string,
+    image: Blob,
+    of: { theme: "light" | "dark"; version: number; viewportWidth: number }
+  ) => {
+    const qs = new URLSearchParams({ theme: of.theme, version: String(of.version), viewportWidth: String(of.viewportWidth) });
+    return reqJson<{ saved: boolean }>(`/api/artifacts/${encodeURIComponent(idOrSlug)}/preview?${qs}`, {
+      method: "PUT",
+      headers: { "content-type": image.type },
+      body: image,
+    });
+  },
 
   listInbox: () => reqJson<{ threads: InboxThread[] }>("/api/inbox"),
 
@@ -245,10 +261,10 @@ export const api = {
       nonce: string;
     }
   ) =>
-    reqJson<{ nonce: string; html: string; compileMs: number; cached: boolean }>(
-      `/api/artifacts/${encodeURIComponent(idOrSlug)}/sandbox`,
-      { method: "POST", body: JSON.stringify(body) }
-    ),
+    reqJson<SandboxPage>(`/api/artifacts/${encodeURIComponent(idOrSlug)}/sandbox`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 
   createAnnotation: (
     idOrSlug: string,
@@ -364,8 +380,6 @@ export const api = {
   renderPublicSandbox: (slug: string, theme: "light" | "dark", nonce: string, version?: number) => {
     const qs = new URLSearchParams({ theme, nonce });
     if (version !== undefined) qs.set("v", String(version));
-    return reqJson<{ nonce: string; html: string; compileMs: number; cached: boolean }>(
-      `/api/public/artifacts/${encodeURIComponent(slug)}/sandbox?${qs.toString()}`
-    );
+    return reqJson<SandboxPage>(`/api/public/artifacts/${encodeURIComponent(slug)}/sandbox?${qs.toString()}`);
   },
 };

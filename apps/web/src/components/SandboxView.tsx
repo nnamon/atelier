@@ -75,6 +75,8 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
   ) => {
     const iframeRef = useRef<HTMLIFrameElement>(null);
     const activeNonceRef = useRef<string>(makeNonce());
+    /** The version the page on screen may send pictures of, and how many more. */
+    const picturesRef = useRef<{ version: number | null; left: number }>({ version: null, left: 0 });
     const captureResolverRef = useRef<((res: { dataUrl?: string; error?: string }) => void) | null>(
       null
     );
@@ -131,6 +133,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
           if (!cancelled) {
             // Commit nonce atomically with srcdoc so in-flight builds don't break active iframe RPCs
             activeNonceRef.current = res.nonce;
+            picturesRef.current = { version: res.pictureOf, left: 3 };
             setSrcdoc(res.html);
             setBundleError(null);
           }
@@ -239,6 +242,15 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
                 : undefined
             );
           }
+          return;
+        }
+
+        if (msg.type === "picture") {
+          const { version } = picturesRef.current;
+          if (version === null || picturesRef.current.left-- <= 0 || !(msg.bytes instanceof ArrayBuffer)) return;
+          const image = new Blob([msg.bytes], { type: String(msg.mimeType) });
+          // The page wrote this message, so the server checks what is in it. Without it, the card stays as it was.
+          api.savePreview(artifactIdOrSlug, image, { theme: msg.theme, version, viewportWidth: msg.viewportWidth }).catch(() => {});
           return;
         }
 
@@ -352,7 +364,9 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
             <iframe
               ref={iframeRef}
               title="Navuln Atelier Sandbox"
-              srcDoc={srcdoc}
+              // Nothing, rather than "", until the page is here. Chromium can leave a frame that is still loading an
+              // empty page blank for good, and starts a page at a width of 0 in a frame created together with it.
+              srcDoc={srcdoc || undefined}
               sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox"
               className="w-full h-full border-0 block bg-[var(--bg)]"
             />

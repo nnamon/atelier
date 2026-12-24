@@ -130,6 +130,8 @@ describe("telling agents what went wrong", () => {
     const ctx = context();
     const bad = await tool(ctx, "create_artifact", { title: "App", kind: "react", content: "export default function App() { return <div> }" });
     expect(bad.buildError).toContain("App.tsx");
+    const missing = await tool(ctx, "create_artifact", { title: "Lost", kind: "react", content: `import { a } from "./lost";\nexport default () => <p>{a}</p>;` });
+    expect(missing.buildError).toContain("File not found: ./lost");
     const fixed = await tool(ctx, "update_artifact", { idOrSlug: bad.slug, content: "export default () => <div>ok</div>" });
     expect(fixed.buildError).toBeUndefined();
     expect(fixed.warnings).toBeUndefined();

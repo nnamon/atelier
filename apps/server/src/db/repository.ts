@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Database } from "bun:sqlite";
 import {
@@ -34,8 +34,10 @@ import {
   type Visibility,
 } from "@atelier/shared";
 
+import { storeBlob } from "./blobs.js";
 import { ConflictError, PatchConflictError, VersionConflictError } from "./errors.js";
 import { inferMimeFromFilename } from "./mime.js";
+import { PreviewStore, type PreviewWanted, type Theme } from "./previews.js";
 import { ProjectStore } from "./projects.js";
 import { extractArtifactLinks, referencedProjectPaths, searchableText } from "./references.js";
 
@@ -46,11 +48,14 @@ const TRASH_RETENTION_DAYS = 30;
 /** An artifact row plus the derived columns every summary needs (avoids per-row follow-up queries). */
 const SUMMARY_COLUMNS = `a.*,
   (SELECT COUNT(*) FROM annotations n WHERE n.artifact_id = a.id AND n.status = 'open') AS open_count,
+  (SELECT json_group_array(json_object('theme', p.theme, 'version', p.version, 'hash', substr(p.sha256, 1, 16)))
+     FROM previews p WHERE p.artifact_id = a.id) AS previews_json,
   r.author_type AS last_author_type, r.author_label AS last_author_label`;
 const SUMMARY_FROM = `artifacts a LEFT JOIN revisions r ON r.id = a.latest_revision_id`;
 
 interface SummaryRow extends ArtifactRow {
   open_count: number;
+  previews_json: string;
   last_author_type: AuthorType | null;
   last_author_label: string | null;
   snippet?: string;
@@ -166,16 +171,18 @@ function sha256Text(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
-function sha256Bytes(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
-}
-
 function nowIso(): string {
   return new Date().toISOString();
 }
 
+export function hasSameFiles(a: Record<string, string>, b: Record<string, string>): boolean {
+  const paths = Object.keys(a);
+  return paths.length === Object.keys(b).length && paths.every((path) => a[path] === b[path]);
+}
+
 export class AtelierRepository {
   readonly projects: ProjectStore;
+  readonly previews: PreviewStore;
 
   constructor(
     private readonly db: Database,
@@ -184,6 +191,7 @@ export class AtelierRepository {
   ) {
     mkdirSync(this.blobsDir, { recursive: true });
     this.projects = new ProjectStore(db, blobsDir, maxAssetBytes);
+    this.previews = new PreviewStore(db, blobsDir);
     this.purgeExpiredTrash();
     this.backfillIndexes();
   }
@@ -370,6 +378,13 @@ export class AtelierRepository {
       deletedAt: row.deleted_at,
       lastAuthorType: row.last_author_type,
       lastAuthorLabel: row.last_author_label,
+      previews: (JSON.parse(row.previews_json) as Array<{ theme: Theme; version: number; hash: string }>).map(
+        ({ theme, version, hash }) => ({
+          theme,
+          version,
+          url: `/api/artifacts/${row.id}/preview?theme=${theme}&v=${hash}`,
+        })
+      ),
       ...(row.snippet ? { snippet: row.snippet } : {}),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -867,6 +882,16 @@ export class AtelierRepository {
     );
   }
 
+  /** Whether opening this artifact should give the library a new picture of it. */
+  previewWanted(artifact: ArtifactDetail, theme: Theme): PreviewWanted {
+    const used = this.usedProjectPaths(artifact);
+    const changedAt = [
+      ...artifact.assets.map((a) => a.createdAt),
+      ...artifact.projectFiles.filter((f) => used.has(f.path)).map((f) => f.updatedAt),
+    ].reduce((latest, at) => (at > latest ? at : latest), "");
+    return this.previews.wanted(artifact.id, theme, artifact.latestVersion, changedAt);
+  }
+
   /** Copies the latest files and binary assets into a new private artifact (no history or comments). */
   duplicateArtifact(
     idOrSlug: string,
@@ -889,6 +914,9 @@ export class AtelierRepository {
     for (const asset of this.getAssetBytesList(source.id)) {
       this.uploadAsset(copy.id, asset.filename, asset.mimeType, asset.bytes);
     }
+    if (hasSameFiles(copy.files, source.files)) {
+      this.previews.copy(source.id, source.latestVersion, copy.id, copy.latestVersion);
+    }
     return this.getArtifact(copy.id);
   }
 
@@ -910,10 +938,10 @@ export class AtelierRepository {
   /** Irreversible. Only artifacts already in Trash can be purged. */
   purgeArtifact(id: string): boolean {
     return this.db.transaction(() => {
-      const res = this.db
-        .query(`DELETE FROM artifacts WHERE id = ? AND deleted_at IS NOT NULL`)
-        .run(id);
-      if (res.changes === 0) return false;
+      const isTrashed = this.db.query(`SELECT 1 FROM artifacts WHERE id = ? AND deleted_at IS NOT NULL`).get(id);
+      if (!isTrashed) return false;
+      this.previews.remove(id);
+      this.db.query(`DELETE FROM artifacts WHERE id = ?`).run(id);
       this.db.query(`DELETE FROM artifact_fts WHERE artifact_id = ?`).run(id);
       return true;
     })();
@@ -1335,11 +1363,7 @@ export class AtelierRepository {
       throw new Error(`Unsupported asset MIME type: "${safeMime}"`);
     }
 
-    const hash = sha256Bytes(bytes);
-    const blobPath = join(this.blobsDir, hash);
-    if (!existsSync(blobPath)) {
-      writeFileSync(blobPath, bytes);
-    }
+    const hash = storeBlob(this.blobsDir, bytes);
 
     const existing = this.db
       .query<AssetRow, [string, string]>(

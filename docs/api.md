@@ -1,4 +1,4 @@
-# Navuln Atelier — API & Protocol Reference (v0.3.1)
+# Navuln Atelier — API & Protocol Reference (v0.4.0)
 
 This document defines the complete HTTP REST API, Streamable HTTP MCP interface, WebSocket multiplayer protocol, and `window.atelier` sandbox SDK.
 
@@ -37,7 +37,10 @@ This document defines the complete HTTP REST API, Streamable HTTP MCP interface,
 - `DELETE /api/artifacts/:idOrSlug` → moves the artifact to Trash, where it is purged after 30 days. `?permanent=1` purges an artifact that is already in Trash.
 - `POST /api/artifacts/:idOrSlug/untrash` → `{ artifact }`
 - `POST /api/artifacts/:idOrSlug/duplicate` — Body: `{ title? }` → `201 { artifact }`. The copy is private and starts at version 1.
-- `GET /api/artifacts/:idOrSlug/preview` — Small static preview used for library thumbnails.
+- `GET /api/artifacts/:idOrSlug/preview?theme=light|dark` — The picture on its library card, or `404` when there is none yet. Artifact lists name the stored ones as `previews: [{ theme, version, url }]`.
+- `PUT /api/artifacts/:idOrSlug/preview?theme=&version=` — Stores a picture from the raw request body (`curl -T`): PNG, JPEG or WebP, at most 1 MB and 1600 × 1600 px. 960 × 600 fits the card. Opening an artifact in a browser does this by itself, so it is only needed for one nobody has opened, or to choose another picture. → `{ saved }`, which is `false` when a newer version already has one.
+- `DELETE /api/artifacts/:idOrSlug/preview` — Removes its pictures. The next visit makes a new one.
+- `GET /api/artifacts/:idOrSlug/excerpt` → `{ content }`, the first 5,000 characters of a text artifact.
 - `POST /api/artifacts/:idOrSlug/checkpoint` — Flushes live human Yjs buffer into an immutable revision (`{ saved, artifact }`).
 - `POST /api/artifacts/:idOrSlug/revisions/:version/restore` → creates a new revision matching `:version` and syncs live editors.
 - `GET /api/artifacts/:idOrSlug/diff` — Query: `?from=<v>&to=<v>` (defaults to latest `agent` revision → latest live state) → `{ fromVersion, toVersion, diff }`.
@@ -65,7 +68,7 @@ Artifacts in the project refer to a file as `@project/<path>`: as a React/3D imp
 - `GET /api/stream` — Server-Sent Events that say *something changed*, so an open library can refetch
 
 ### Sandboxed Rendering & Exports
-- `POST /api/artifacts/:idOrSlug/sandbox` — Body: `{ files?, version?, theme, nonce? }` → `{ nonce, html, compileMs, cached }`.
+- `POST /api/artifacts/:idOrSlug/sandbox` — Body: `{ files?, version?, theme, nonce? }` → `{ nonce, html, compileMs, cached, pictureOf }`. `pictureOf` is the version this page will send its host a picture of, or `null`.
 - `GET /api/artifacts/:idOrSlug/export/html?theme=light|dark` → downloadable standalone `.html`.
 - `GET /api/artifacts/:idOrSlug/export/zip` → downloadable `.zip` containing normalized source files, all attached binary assets under `assets/`, and `README.md`.
 

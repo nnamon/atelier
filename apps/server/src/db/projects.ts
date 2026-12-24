@@ -1,5 +1,5 @@
-import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import type { Database } from "bun:sqlite";
 import {
@@ -11,6 +11,7 @@ import {
   type UpdateProjectInput,
 } from "@atelier/shared";
 import { ConflictError } from "./errors.js";
+import { storeBlob } from "./blobs.js";
 import { inferMimeFromFilename } from "./mime.js";
 
 interface ProjectRow {
@@ -232,9 +233,7 @@ export class ProjectStore {
     // Browsers report `.ts` as video/mp2t, so known text extensions win over the provided type.
     const inferred = inferMimeFromFilename(cleanPath, isText ? undefined : mimeType);
     const mime = isText && inferred === "application/octet-stream" ? "text/plain" : inferred;
-    const sha = createHash("sha256").update(bytes).digest("hex");
-    const blobPath = join(this.blobsDir, sha);
-    if (!existsSync(blobPath)) writeFileSync(blobPath, bytes);
+    const sha = storeBlob(this.blobsDir, bytes);
 
     const ts = nowIso();
     this.db

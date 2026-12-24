@@ -425,6 +425,7 @@ export function createAtelierMcpServer(
           createdAt,
         })),
         revisionCount: artifact.revisions.length,
+        previews: undefined,
         assets: artifact.assets.map(({ id, filename, mimeType, byteSize }) => ({ id, filename, mimeType, byteSize })),
         projectFiles: artifact.projectFiles.slice(0, MAX_LISTED).map((f) => `@project/${f.path}`),
         projectFileCount: artifact.projectFiles.length,
@@ -492,6 +493,7 @@ export function createAtelierMcpServer(
         count: items.length,
         artifacts: items.map((a) => ({
           ...a,
+          previews: undefined,
           snippet: a.snippet?.replace(/[\u0001\u0002]/g, "**"),
           studioUrl: studioUrlFor(a.slug),
           shareUrl: a.visibility === "private" ? null : shareUrlFor(a.slug),

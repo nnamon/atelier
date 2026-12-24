@@ -62,7 +62,7 @@ Call `create_artifact` with:
 - `buildError`: the React, 3D or TSX deck code does not compile. The user would see an error page, so fix it first.
 - `warnings`: images, assets or `@project/` files that will not load.
 
-These checks do not run the page. Runtime errors, Mermaid syntax and layout still need a look in a browser if you have one.
+These checks do not run the page. Runtime errors, Mermaid syntax and layout still need a look in a browser if you have one. The first visit also makes the picture on the library card. To set one yourself: `curl -fsS -T shot.png $A/api/artifacts/<slug>/preview` (960 × 600 fits).
 
 When sharing a link back to the user in T3 Code:
 - **ALWAYS format every URL as a clickable Markdown link** (e.g., `[Open in Atelier](http://...)` or `[Side-browser view](http://...)`), **NEVER** wrap URLs in inline code backticks (`` `http://...` ``) or bare plain text—this ensures links are one-tap clickable on phone and desktop.

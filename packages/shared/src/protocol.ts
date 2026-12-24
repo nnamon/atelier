@@ -120,6 +120,15 @@ export type SandboxToHostMessage =
       requestId: string;
       dataUrl?: string;
       error?: string;
+    }
+  | {
+      channel: "atelier-sandbox";
+      nonce: string;
+      type: "picture";
+      theme: "light" | "dark";
+      bytes: ArrayBuffer;
+      mimeType: string;
+      viewportWidth: number;
     };
 
 export type HostToSandboxMessage =

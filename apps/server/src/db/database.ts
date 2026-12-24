@@ -133,6 +133,19 @@ CREATE TABLE IF NOT EXISTS project_files (
   UNIQUE(project_id, path)
 );
 
+-- The picture on a library card: per theme, the newest version somebody opened in a browser.
+CREATE TABLE IF NOT EXISTS previews (
+  artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+  theme TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  viewport_width INTEGER NOT NULL,
+  mime_type TEXT NOT NULL,
+  byte_size INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (artifact_id, theme)
+);
+
 -- Old slugs keep resolving inside the studio after a rename (never on public /s/ links).
 CREATE TABLE IF NOT EXISTS slug_aliases (
   slug TEXT PRIMARY KEY,
