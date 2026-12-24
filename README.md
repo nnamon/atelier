@@ -1,19 +1,19 @@
 <div align="center">
 
-<img src="apps/web/public/icon.svg" width="56" height="56" alt="Navuln Atelier">
+<img src="apps/web/public/icon.svg" width="52" height="52" alt="Navuln Atelier">
 
 # Navuln Atelier
 
-**A self-hosted interactive artifact studio for real-time human + AI agent collaboration.**
+**A self-hosted studio for interactive engineering artifacts — built for humans and coding agents.**
 
-Create, co-edit, annotate, diff, version, and share **Markdown RFCs**, **React micro-apps**, **HTML prototypes**, **Keynote slide decks**, **Mermaid/SVG diagrams**, and **3D WebGL scenes**—built for [T3 Code](https://t3.codes), Claude Code, Codex, Antigravity, and any MCP-compatible coding agent.
+Run multi-file React simulators, 3D WebGL scenes, technical specs, diagrams, and slide decks in one workspace with live Yjs co-editing, spatial comments, word-level revision diffs, and an MCP server.
 
 [![CI](https://github.com/nnamon/atelier/actions/workflows/ci.yml/badge.svg)](https://github.com/nnamon/atelier/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/nnamon/atelier?color=16a34a&label=release)](https://github.com/nnamon/atelier/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-000000.svg)](LICENSE)
 [![Runtime: Bun](https://img.shields.io/badge/runtime-Bun-111111.svg)](https://bun.sh)
 
-[Feature Tour](#feature-tour) · [Supported Artifacts](#supported-artifact-types) · [Quick Start](#quick-start) · [Connect Agents (MCP & Watchers)](#connecting-coding-agents) · [Tailscale & VPS](#deployment--security) · [API Reference](docs/api.md)
+[Showcase](#showcase) · [Artifact types](#artifact-types) · [Quick start](#quick-start) · [Agents & MCP](#working-with-coding-agents) · [Deployment](#deployment--backups) · [API](docs/api.md)
 
 </div>
 
@@ -21,167 +21,145 @@ Create, co-edit, annotate, diff, version, and share **Markdown RFCs**, **React m
 
 <p align="center">
   <img
-    src="docs/screenshots/hero-markdown-studio.png"
-    alt="Navuln Atelier — Obsidian Reading View, inline Mermaid diagrams, non-blocking author comment pills, live collaborator presence, and active Agent watcher"
+    src="docs/screenshots/feature-interactive-sim.png"
+    alt="Interactive LSM compaction and SSTable key-range simulator running inside Navuln Atelier with spatial comments"
     width="100%"
   />
 </p>
 
----
-
-## Why Navuln Atelier?
-
-Coding agents are good at producing specs, prototypes, and diagrams. Reviewing them in terminal scrollback or loose local files is the hard part. Atelier gives you and your agents one self-hosted place to work on the same artifact.
-
-| Capability | What you get |
-| :--- | :--- |
-| **Projects with shared files** | Group related artifacts, and keep the images, data, and code they share in one place. Any artifact in the project can use `@project/data/readings.json`. |
-| **A library you can find things in** | Live thumbnails, full-text search across titles and contents, stars, an inbox of open comments, an activity feed, and a 30-day Trash. |
-| **Read, then edit in place** | A clean reading view with an outline, heading links, callouts, footnotes, math, and highlighted code. Press `E` to edit, and you stay on the same line. |
-| **Redline history** | Word-by-word insertions and deletions inside the document, including tables. Compare any two versions. |
-| **Live collaboration** | People and agents edit the same file at once, with presence and cursors. |
-| **Comments that stay put** | Pin a thread to a sentence, a button in a running app, a 3D scene, or a slide. |
-| **Agents that wake up** | An agent waits on one HTTP request and wakes when you comment, reply, or press **Send to agent**. No polling. |
-| **Every screen** | Desktop, a chat side panel (`?embed=1`), and phones. |
+Terminal output is a poor medium for reviewing an architecture spec, poking at a latency model, or inspecting a 3D assembly. Atelier runs locally or on a VPS as a single Bun + SQLite process so you and your coding agents (T3 Code, Claude Code, Codex, Antigravity, or any MCP client) work on the same live artifacts instead of passing static files back and forth.
 
 ---
 
-## Feature Tour
+## Showcase
 
-### Projects
+### Technical specs with live agent review
 
-A project holds related artifacts and the files they share. Update a shared file once and every artifact that uses it follows.
-
-<p align="center">
-  <img src="docs/screenshots/studio-project.png" alt="A project page with artifact thumbnails, shared files, and recent activity" width="100%" />
-</p>
-
-Reference shared files by path:
-
-```tsx
-import readings from "@project/data/readings.json"; // React and 3D: JSON, text, and TypeScript modules
-```
-
-```markdown
-![Harbour at dawn](@project/brand/harbour.svg)
-See the [[harbour-dashboard]] for live numbers.
-```
-
-`[[slug]]` links one artifact to another, and each artifact lists what links back to it.
-
----
-
-### Library, search, and inbox
-
-Press `⌘K` / `Ctrl K` anywhere to search titles and contents or run a command. Press `?` for all shortcuts. Drop files onto the library to import them.
-
-<table>
-  <tr>
-    <td width="50%" valign="top"><img src="docs/screenshots/studio-library.png" alt="Library home with projects and recent artifacts" width="100%" /></td>
-    <td width="50%" valign="top"><img src="docs/screenshots/studio-search.png" alt="Search palette showing matches inside documents" width="100%" /></td>
-  </tr>
-</table>
-
----
-
-### Quip-Style Inline Redline Revision History
-
-Every human checkpoint and agent MCP patch creates an immutable content-addressed SQLite revision (`v1 → vN`) protected by cryptographic `roomEpoch` rollback guards. Click any revision in **History** to inspect word-level deletions and additions directly in place—switch between **Redline** (full document) and **Changes only**, compare any two revisions, step through edits with `↑ / ↓`, or restore in one click.
+Markdown artifacts render with frontmatter, syntax-highlighted code, KaTeX math, Mermaid diagrams, footnotes, `[[wikilinks]]`, and shared project assets. Pin comments directly to a sentence or block without touching the source; press `E` to switch to Obsidian-style inline editing on the exact line you're reading.
 
 <p align="center">
   <img
-    src="docs/screenshots/feature-quip-redline.png"
-    alt="Navuln Atelier — Quip-style inline redline revision diff comparing v2 to v3 with word-level deletions and additions"
+    src="docs/screenshots/hero-markdown-studio.png"
+    alt="LSM compaction spec with embedded SVG pipeline diagram, threaded comments, and active agent listener"
     width="100%"
   />
 </p>
 
----
+### 3D WebGL CAD & interactive slide decks
 
-### Interactive React / TSX Split Studio & Spatial Pins
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/feature-3d-scene.png" alt="Interactive Three.js CNC heatsink thermal CAD inspector" width="100%" />
+      <br />
+      <strong>3D WebGL scenes</strong> — Bundle <code>three</code>, <code>@react-three/fiber</code>, and <code>@react-three/drei</code> with custom HUD controls, <code>.glb</code>/texture uploads, spatial pins, and PNG capture.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/feature-keynote-deck.png" alt="Storage engine v2.4 review slide deck with embedded Mermaid diagram and benchmark table" width="100%" />
+      <br />
+      <strong>Slide decks</strong> — Write slides in Markdown (<code>---</code>) or TSX with embedded diagrams and tables, slide overview grid, slide-level pins, and print-to-PDF support.
+    </td>
+  </tr>
+</table>
 
-Edit multi-file TypeScript/React apps live in CodeMirror CRDT beside an opaque-origin sandboxed canvas bundled on the fly by `esbuild`—with `Tailwind CSS v4`, `lucide-react`, `recharts`, `d3`, `framer-motion`, persistent `window.atelier.storage` KV, and DOM-anchored spatial comment pins that stay locked to elements as you scroll.
+### Live split studio with shared project modules
+
+Multi-file React, HTML, and 3D artifacts compile on the fly with `esbuild` inside an opaque-origin sandbox (`Tailwind CSS v4`, `recharts`, `lucide-react`, `d3`, `three`, and persistent `window.atelier.storage` KV). Artifacts in the same project can import shared JSON, TypeScript, and assets directly via `@project/...`.
 
 <p align="center">
   <img
     src="docs/screenshots/studio-react-split.png"
-    alt="Navuln Atelier — Multi-file React Split Studio with live CRDT CodeMirror editor, Recharts simulator, and scroll-locked spatial pin"
+    alt="Split studio editing App.tsx with @project imports alongside the running LSM compaction simulator"
     width="100%"
   />
 </p>
 
----
+### Word-level redline history
 
-### Interactive 3D WebGL Scenes & Keynote Slide Decks
+Every human save and agent patch writes an immutable SQLite revision (`v1 → vN`). Open **History** to inspect inline insertions and deletions across prose, lists, code, and table cells, compare any two revisions, step between changes with `↑ / ↓`, or restore an earlier snapshot.
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/screenshots/feature-3d-scene.png" alt="Navuln Atelier — Interactive Three.js 3D WebGL artifact" width="100%" />
-      <br />
-      <strong>Interactive 3D Scenes</strong> — <code>three</code>, <code>@react-three/fiber</code>, and <code>@react-three/drei</code> with singleton ESM pinning, binary <code>.glb</code>/texture uploads, and high-DPI PNG capture.
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/screenshots/feature-keynote-deck.png" alt="Navuln Atelier — Keynote Slide Deck with embedded Mermaid diagram" width="100%" />
-      <br />
-      <strong>Keynote Slide Decks</strong> — Author slides in Markdown (<code>---</code>) or TSX with keyboard/swipe navigation, slide overview grid, pure-SVG Mermaid diagrams, and slide-pinned feedback.
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img
+    src="docs/screenshots/feature-quip-redline.png"
+    alt="Inline redline revision diff showing word-level deletions and additions in prose and table cells"
+    width="100%"
+  />
+</p>
 
----
+### Projects, shared files, and full-text search
 
-### On your phone
+Group related specs, simulators, diagrams, and 3D scenes into a project with a shared file store and activity feed. Update a dataset or diagram once and every artifact referencing `@project/...` picks it up.
 
-<table>
-  <tr>
-    <td width="32%" valign="top"><img src="docs/screenshots/studio-mobile-phone.png" alt="Reading a document on a phone" width="100%" /></td>
-    <td valign="top">
-      The header scrolls away while you read, and a five-button bar covers reading, annotating, comments, code, and sharing. Tables scroll sideways, diagrams pan and pinch, and inputs never trigger the iOS zoom. Add it to your home screen to use it like an app.
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img
+    src="docs/screenshots/studio-project.png"
+    alt="Project workspace with live artifact thumbnails, shared files, and activity feed"
+    width="100%"
+  />
+</p>
 
----
-
-## Supported Artifact Types
-
-| Kind | Entry File | Key Capabilities |
-| :--- | :--- | :--- |
-| `markdown` | `index.md` | Obsidian Reading View + 1-tap Live Edit (`E`), GFM tables, callouts, footnotes, task lists, `[[links]]`, KaTeX math, highlighted code, Mermaid, redline diffs, print to PDF |
-| `react` | `App.tsx` | Multi-file TSX/TS bundled via `esbuild`, Tailwind CSS v4, pinned ESM imports (`recharts`, `lucide-react`, `d3`, `framer-motion`), scroll-locked DOM pins, PNG capture |
-| `html` | `index.html` | Single- or multi-file HTML/CSS/JS (sibling local CSS/JS auto-inlined inside opaque `srcdoc` sandbox) + persistent `window.atelier.storage` KV |
-| `deck` | `slides.md` / `Deck.tsx` | Keynote-style slide decks with arrow/swipe navigation, overview grid, embedded Mermaid/KaTeX, slide-pinned comments, and one page per slide when printed |
-| `mermaid` | `index.mmd` | Pure-SVG pan/zoom canvas (`securityLevel: "strict"`), spatial pins, SVG & PNG export |
-| `svg` | `index.svg` | DOMPurify-sanitized vector canvas with mobile viewport auto-fit, checkerboard toggle, zoom/pan, and PNG/SVG export |
-| `3d` | `Scene.tsx` | `three`, `@react-three/fiber`, `@react-three/drei`, plus binary `.glb`/texture assets via `window.atelier.assets.url(...)` |
-
----
-
-## How the Two-Way Loop Works
-
-```mermaid
-flowchart LR
-  Human["Human<br/>(Desktop · Side-Browser · Phone)"]
-  Atelier["Navuln Atelier<br/>(SQLite WAL · Yjs CRDT · /wait & SSE)"]
-  Agent["Coding Agent<br/>(T3 Code · Claude Code · Codex · Antigravity)"]
-
-  Human <-->|"Live Yjs CRDT + Presence + Pins"| Atelier
-  Agent -->|"MCP: create / patch / reply / resolve"| Atelier
-  Atelier -->|"Zero-polling wakeup: GET /wait or SSE"| Agent
+```tsx
+// React / 3D — import shared JSON, text, or TypeScript modules from the project
+import benchmarks from "@project/data/benchmarks.json";
+import { avgWriteAmp } from "@project/lib/stats";
 ```
 
-1. **Agent publishes an artifact** over MCP (`create_artifact`) and shares clickable Studio or `?embed=1` side-browser links.
-2. **Agent arms a zero-polling background watcher** on `/api/artifacts/<slug>/wait`. The Studio displays **`● Agent listening`**.
-3. **Human reads, edits inline, inspects Quip redlines, or pins comments** from desktop, side-browser, or phone.
-4. **Atelier wakes the agent immediately** on any human comment, reply, or **Send to agent** click with the structured diff, open threads, and resume `cursor`.
-5. **Agent applies minimal CRDT patches** (`patch_artifact`), replies (`reply_annotation`), resolves threads (`resolve_annotation`), and re-arms with `&after=<cursor>`.
+```markdown
+<!-- Markdown / Decks — embed shared project files and link sibling artifacts -->
+![Write and compaction pipeline](@project/diagrams/lsm-tiers.svg)
+Interactive numbers live in [[compaction-sim]].
+```
+
+Press `⌘K` / `Ctrl K` anywhere to search across titles and full document text, or browse from Home with live visual thumbnails, Stars, Inbox, and a 30-day Trash.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/studio-library.png" alt="Atelier home showing projects and live artifact thumbnails" width="100%" />
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/studio-search.png" alt="Command-K full-text search matching across titles and document contents" width="100%" />
+    </td>
+  </tr>
+</table>
+
+### Desktop, harness side-panels, and phones
+
+<table>
+  <tr>
+    <td width="30%" valign="top">
+      <img src="docs/screenshots/studio-mobile-phone.png" alt="Reading an engineering spec on mobile" width="100%" />
+    </td>
+    <td valign="top">
+      Atelier adapts across three layouts without shrinking the desktop UI:
+      <ul>
+        <li><strong>Desktop:</strong> Full studio with docked comments/history rail, split code editing, and keyboard shortcuts (<code>?</code> for the list).</li>
+        <li><strong>Side-browser (<code>?embed=1</code>):</strong> Compact header and overlay drawers sized for narrow agent harness panels.</li>
+        <li><strong>Phone / PWA:</strong> Scroll-away chrome, a 5-icon bottom bar, horizontal-scroll tables, pan/pinch diagrams, and 16px inputs so iOS Safari never auto-zooms.</li>
+      </ul>
+    </td>
+  </tr>
+</table>
 
 ---
 
-## Quick Start
+## Artifact types
 
-### Docker (Recommended)
+| Kind | Entry file | Notes |
+| :--- | :--- | :--- |
+| `markdown` | `index.md` | Reading view + 1-tap inline Live Edit (`E`), frontmatter, callouts, footnotes, `[[wikilinks]]`, GFM tables, KaTeX, Mermaid, redline diffs, print to PDF |
+| `react` | `App.tsx` | Multi-file TSX/TS bundled by `esbuild`, Tailwind v4, pinned ESM imports (`recharts`, `lucide-react`, `d3`, `framer-motion`), `@project/*` imports, DOM-anchored pins, PNG capture |
+| `html` | `index.html` | Single- or multi-file HTML/CSS/JS (local CSS/JS inlined inside opaque `srcdoc` sandbox), uploaded assets resolve by filename, persistent `window.atelier.storage` KV |
+| `deck` | `slides.md` / `Deck.tsx` | Slide decks (`---` Markdown or TSX) with arrow/swipe nav, overview grid, embedded Mermaid/KaTeX, slide pins, and one-slide-per-page print |
+| `mermaid` | `index.mmd` | Pan/zoom pure-SVG canvas (`securityLevel: "strict"`), spatial pins, SVG & PNG export |
+| `svg` | `index.svg` | DOMPurify-sanitized vector canvas with viewport fit, checkerboard toggle, zoom/pan, and PNG/SVG export |
+| `3d` | `Scene.tsx` | `three`, `@react-three/fiber`, `@react-three/drei`, `.glb`/texture assets via `window.atelier.assets.url(...)`, PNG capture |
+
+---
+
+## Quick start
+
+### Docker
 
 ```bash
 git clone https://github.com/nnamon/atelier.git
@@ -190,77 +168,87 @@ docker compose up -d --build
 ```
 
 - **Studio:** `http://localhost:4173`
-- **MCP Endpoint:** `http://localhost:4173/mcp`
-- **Persistent Storage:** SQLite (`atelier.db`) + content-addressed blobs (`blobs/`) live in the `atelier_data` Docker volume. [Backups](#backups-optional) are optional.
+- **MCP endpoint:** `http://localhost:4173/mcp`
+- **Data:** SQLite (`atelier.db`) and content-addressed blobs live in the `atelier_data` Docker volume.
 
-### Local Development (Bun)
-
-Requires [Bun](https://bun.sh) `>= 1.2`.
+### Local development (Bun >= 1.2)
 
 ```bash
 bun install
 bun run dev
-# API / WS / MCP: http://127.0.0.1:4173
-# Vite Web UI:    http://127.0.0.1:5173
+# Server / WS / MCP: http://127.0.0.1:4173
+# Vite Web UI:       http://127.0.0.1:5173
 ```
 
-Run verification checks or build the single-process production server:
-
 ```bash
-bun run typecheck
-bun test
-bun run build
-bun run start
+bun run typecheck && bun test && bun run build && bun run start
 ```
 
 ---
 
-## Connecting Coding Agents
+## Working with coding agents
 
-### 1. Register the MCP Server
+### 1. Register the MCP server
 
-Atelier exposes a **Streamable HTTP MCP** server at `/mcp` (plus a thin HTTP-proxying stdio adapter via `bun run mcp` so live WebSocket sync and agent presence stay unified):
+Connect any MCP client to the Streamable HTTP endpoint (or run the HTTP-proxying stdio bridge via `bun run mcp`):
 
 - **Local / Tailscale:** `http://127.0.0.1:4173/mcp`
-- **Production VPS:** `https://atelier.yourdomain.com/mcp` with header `Authorization: Bearer <ATELIER_API_KEY>`
+- **Production VPS:** `https://atelier.yourdomain.com/mcp` with `Authorization: Bearer <ATELIER_API_KEY>`
 
-20 MCP tools are included: `create_artifact`, `update_artifact`, `patch_artifact`, `get_artifact`, `list_artifacts`, `duplicate_artifact`, `delete_artifact`, `undelete_artifact`, `list_projects`, `manage_project`, `project_files`, `restore_revision`, `get_diff`, `read_feedback`, `create_annotation`, `reply_annotation`, `resolve_annotation`, `upload_asset`, `artifact_kv`, and `set_share`.
+20 MCP tools cover artifacts, projects, shared files, diffs, threaded annotations, KV, and sharing (`create_artifact`, `update_artifact`, `patch_artifact`, `get_artifact`, `list_artifacts`, `duplicate_artifact`, `delete_artifact`, `undelete_artifact`, `list_projects`, `manage_project`, `project_files`, `restore_revision`, `get_diff`, `read_feedback`, `create_annotation`, `reply_annotation`, `resolve_annotation`, `upload_asset`, `artifact_kv`, `set_share`). Every save validates compilation and flags broken asset references automatically.
 
-### 2. Install the Portable Agent Skill
+### 2. Upload files or folders straight from disk
 
-Install [skills/navuln-atelier/SKILL.md](skills/navuln-atelier/SKILL.md) so agents know how to publish rich artifacts, format clickable links, and arm zero-polling `/wait` watchers:
+Instead of streaming large files or base64 images through LLM tokens, agents can push local files or entire directories over HTTP in one request:
+
+```bash
+# Publish a local page + images together
+curl -fsS -F 'title=Benchmarks' -F 'kind=html' -F 'project=kv-store' \
+  -F 'file=@index.html' -F 'file=@chart.webp' \
+  http://127.0.0.1:4173/api/artifacts
+
+# Upload a folder of shared assets into a project
+curl -fsS -F 'prefix=renders' -F 'file=@./out/frame1.webp' -F 'file=@./out/frame2.webp' \
+  http://127.0.0.1:4173/api/projects/chassis-v2/files
+```
+
+### 3. Zero-polling agent watchers
+
+Agents can block on a single HTTP request (or SSE stream) and wake up the moment you leave a comment, reply, or click **Send to agent**:
+
+```bash
+# One-shot blocking wait (returns JSON with events, open comments, diff, and resume cursor)
+curl -fsS "http://127.0.0.1:4173/api/artifacts/<slug>/wait?agent=Agent&timeout=600"
+
+# Re-arm using the returned cursor
+curl -fsS "http://127.0.0.1:4173/api/artifacts/<slug>/wait?after=<cursor>&agent=Agent&timeout=600"
+
+# Continuous Server-Sent Events stream
+curl -N "http://127.0.0.1:4173/api/artifacts/<slug>/events?agent=Agent"
+```
+
+### 4. Agent skill & self-hosted docs
+
+The server serves its own up-to-date skill and API reference at `/api/skill` and `/api/docs`. To install [skills/navuln-atelier/SKILL.md](skills/navuln-atelier/SKILL.md) globally on your machine:
 
 ```bash
 mkdir -p ~/.agents/skills/navuln-atelier
 cp skills/navuln-atelier/SKILL.md ~/.agents/skills/navuln-atelier/SKILL.md
 
-# Optional symlinks for Claude Code / Codex / Antigravity
+# Optional symlinks for Claude Code, Codex, or Antigravity
 ln -sfn ~/.agents/skills/navuln-atelier ~/.claude/skills/navuln-atelier
 ln -sfn ~/.agents/skills/navuln-atelier ~/.codex/skills/navuln-atelier
 mkdir -p ~/.gemini/config/skills
 ln -sfn ~/.agents/skills/navuln-atelier ~/.gemini/config/skills/navuln-atelier
 ```
 
-### 3. Zero-Polling Agent Watcher
-
-```bash
-# One-shot blocking watch (exits cleanly with JSON on next human comment, reply, or Send to agent click)
-curl -fsS "http://127.0.0.1:4173/api/artifacts/<slug>/wait?agent=Agent&timeout=600"
-
-# Re-arm with returned `cursor` so events during edits are never missed
-curl -fsS "http://127.0.0.1:4173/api/artifacts/<slug>/wait?after=<cursor>&agent=Agent&timeout=600"
-
-# Or subscribe continuously via Server-Sent Events (SSE)
-curl -N "http://127.0.0.1:4173/api/artifacts/<slug>/events?agent=Agent"
-```
-
 ---
 
-## Deployment & Security
+## Deployment & backups
 
-### Tailscale Access (Phone + Laptop on Your Tailnet)
+### Tailscale (laptop + phone on your tailnet)
 
-Bind strictly to localhost and your Tailscale IP (never `0.0.0.0` in `local` mode) so your phone can open artifacts over MagicDNS:
+Bind strictly to localhost and your Tailscale IP (never `0.0.0.0` in `local` mode):
 
 ```bash
 docker build -t navuln/atelier:latest .
@@ -276,9 +264,9 @@ docker run -d \
   navuln/atelier:latest
 ```
 
-### Production VPS Deployment
+### Production VPS
 
-Copy [.env.example](.env.example) to `.env` and configure production authentication:
+Copy [.env.example](.env.example) to `.env` and enable owner + API authentication behind Caddy, Nginx, or Tailscale Funnel:
 
 ```env
 ATELIER_MODE=production
@@ -287,72 +275,47 @@ ATELIER_OWNER_SECRET=replace-with-long-random-secret
 ATELIER_API_KEY=replace-with-agent-mcp-token
 ```
 
-Run `docker compose up -d --build` behind Caddy, Nginx, or Tailscale Funnel.
+### Security model
 
-### Security Architecture
-
-- **Opaque-Origin Sandboxing:** All HTML, React, 3D, and TSX Deck artifacts execute inside `sandbox="allow-scripts allow-forms allow-downloads allow-popups"` (`null` origin, never `allow-same-origin`) with strict CSP headers and nonce-verified `postMessage` bridges.
-- **Zero Host-Origin XSS:** Markdown, Keynote decks, KaTeX, Mermaid (`securityLevel: "strict"`, pure SVG `htmlLabels: false`), and SVGs are sanitized with `DOMPurify`.
-- **Sandboxed Binary Assets:** Uploaded `.glb`, images, and files are served from `/blob/:token/:filename` with `CSP: default-src 'none'; sandbox`, attachment headers for SVG/PDF, and automatic token rotation when reverting an artifact to `private`.
-- **Public Share Isolation:** Unauthenticated `/s/:slug` routes only expose `unlisted`/`public` artifacts, only the shared files they reference, and only the latest version unless you turn on version history for that share. They strip `project`, `threadId`, annotations, and internal metadata.
-- **Rollback-Immune CRDT Rooms:** Every hydrated Yjs room enforces a cryptographic `roomEpoch`, rejecting stale/sleeping tab updates and self-healing reconnecting clients cleanly.
-
----
-
-### Upgrading
-
-The database upgrades itself on first start. Everything lives in the `/data` volume, so back it up first, or turn on backups and Atelier does that before each upgrade.
+- **Opaque-origin sandboxes:** HTML, React, 3D, and TSX Deck artifacts run inside `sandbox="allow-scripts allow-forms allow-downloads allow-popups"` (`origin: null`, no `allow-same-origin`) with strict CSP and nonce-verified `postMessage` bridges.
+- **Sanitized native views:** Markdown, decks, KaTeX, Mermaid (`securityLevel: "strict"`, pure SVG), and SVGs are sanitized with `DOMPurify`.
+- **Isolated assets & shares:** Binary uploads are served from `/blob/:token/:filename` with `CSP: default-src 'none'; sandbox` and token rotation on private revert. Public `/s/:slug` links expose only `unlisted`/`public` artifacts and the shared files they reference, stripping comments and internal metadata.
+- **Safe concurrent sync:** Yjs CRDT rooms flush live edits on shutdown and periodically while typing, and reject stale/sleeping tab rollbacks via per-room epochs.
 
 ### Backups (optional)
 
-Backups are off by default. To turn them on with Docker, choose a folder outside the volume:
+Automatic backups are off by default. Enable them with a host folder outside the Docker volume:
 
 ```bash
 mkdir -p ./backups
 ATELIER_BACKUP_PATH=./backups docker compose -f docker-compose.yml -f docker-compose.backups.yml up -d
 ```
 
-With `docker run`, add `-v /path/to/backups:/backups -e ATELIER_BACKUP_DIR=/backups`. Without Docker, set `ATELIER_BACKUP_DIR` to an existing folder. On Linux, the folder must be writable by user ID 1000.
-
-- **When:** hourly if something changed (`ATELIER_BACKUP_INTERVAL_MINUTES`), before each upgrade, and on demand from **Backed up …** in the sidebar, which turns red if a backup fails or the disk is almost full.
-- **What:** the whole database plus uploaded files. Each snapshot is read back and checked. They are not encrypted.
-- **Kept:** 24 hourly, 14 daily and 8 weekly snapshots, plus the last 3 taken before an upgrade.
-
-To restore the newest snapshot, or a particular one:
-
-```bash
-scripts/restore.sh                       # Docker: stops Atelier, restores, starts it again
-bun run backup list                      # Without Docker: stop Atelier first
-bun run backup restore 20260102T030405678Z
-```
-
-The replaced database is moved to `replaced-<time>/` in the data folder, not deleted. `bun run backup verify` checks every snapshot.
-
-A backup on the same disk does not survive losing that disk. To keep a copy in iCloud Drive, Dropbox or similar, back up to an ordinary folder and sync it from the host. Do not mount a cloud folder into Docker Desktop: macOS can hold the mount until you answer a permission prompt, and no other container can start meanwhile.
+- Snapshots run hourly when data has changed (`ATELIER_BACKUP_INTERVAL_MINUTES`), before schema upgrades, and on demand from the sidebar.
+- Retention keeps 24 hourly, 14 daily, 8 weekly, and the last 3 pre-upgrade snapshots. Each snapshot is verified after creation (unencrypted).
+- Restore with `scripts/restore.sh` (Docker) or `bun run backup list` / `bun run backup restore <id>` (non-Docker). Replaced databases are kept under `replaced-<timestamp>/`.
+- For off-machine copies (iCloud Drive, Dropbox, rsync), back up to a normal local folder and sync from the host rather than mounting a cloud folder into Docker.
 
 ---
 
-## Documentation & Repository Layout
+## Repository layout
 
 ```text
 atelier/
 ├── apps/
-│   ├── server/          # Hono REST API, SQLite WAL store, Yjs CollabHub, /wait & SSE events, esbuild sandbox, MCP server
-│   └── web/             # React 19 + Vite + Tailwind v4 Swiss Pure UI, Obsidian Reading/Edit & Quip Redline Diff viewer
+│   ├── server/          # Hono REST API, SQLite WAL store, Yjs CollabHub, /wait & SSE, esbuild sandbox, MCP server
+│   └── web/             # React 19 + Vite + Tailwind v4 UI, Reading/Live Edit Markdown, Quip redline diffs
 ├── packages/
-│   └── shared/          # Shared Zod schemas, WS/postMessage protocols, word-level inline diff & prompt formatters
+│   └── shared/          # Shared Zod schemas, WS/postMessage protocols, inline diff engine
 ├── skills/
 │   └── navuln-atelier/  # Portable agent skill (SKILL.md)
+├── scripts/             # Backup and restore helpers
 ├── docs/
-│   ├── api.md           # Complete REST, MCP, WebSocket, /wait & SSE, and window.atelier SDK reference
-│   ├── spec.md          # Product design & architecture specification
-│   └── screenshots/     # Light-mode product screenshots
-├── Dockerfile           # Multi-stage non-root (USER bun) container build
-└── docker-compose.yml   # Single-command persistent self-hosted stack
+│   ├── api.md           # REST, MCP, WebSocket, /wait & SSE, and window.atelier SDK reference
+│   ├── spec.md          # Design & architecture specification
+│   └── screenshots/     # Light-mode screenshots
+├── Dockerfile
+└── docker-compose.yml
 ```
 
-- **API & Protocol Reference:** [docs/api.md](docs/api.md)
-- **Design & Architecture Spec:** [docs/spec.md](docs/spec.md)
-- **Agent Skill:** [skills/navuln-atelier/SKILL.md](skills/navuln-atelier/SKILL.md)
-- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)
-- **License:** [MIT](LICENSE) — built under the **Navuln** indie studio umbrella.
+- [API reference](docs/api.md) · [Architecture spec](docs/spec.md) · [Agent skill](skills/navuln-atelier/SKILL.md) · [Contributing](CONTRIBUTING.md) · [MIT License](LICENSE)
