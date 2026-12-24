@@ -353,7 +353,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>(
               ref={iframeRef}
               title="Navuln Atelier Sandbox"
               srcDoc={srcdoc}
-              sandbox="allow-scripts allow-forms allow-downloads allow-popups"
+              sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox"
               className="w-full h-full border-0 block bg-[var(--bg)]"
             />
           )}

@@ -29,3 +29,16 @@ test("markdownReference escapes characters that would end the link early", () =>
   expect(markdownReference("my shot (1).png", "image/png")).toBe("![my shot (1).png](my%20shot%20%281%29.png)");
   expect(markdownReference("data.csv", "text/csv")).toBe("[data.csv](data.csv)");
 });
+
+test("SandboxView iframe allows popups to escape opaque sandbox without allowing same-origin", async () => {
+  const source = await Bun.file(new URL("../src/components/SandboxView.tsx", import.meta.url)).text();
+  const match = source.match(/<iframe[\s\S]*?sandbox="([^"]+)"/);
+  expect(match).not.toBeNull();
+  const tokens = match![1].split(/\s+/);
+  expect(tokens).toContain("allow-scripts");
+  expect(tokens).toContain("allow-popups");
+  expect(tokens).toContain("allow-popups-to-escape-sandbox");
+  expect(tokens).not.toContain("allow-same-origin");
+  expect(tokens).not.toContain("allow-top-navigation");
+  expect(tokens).not.toContain("allow-top-navigation-by-user-activation");
+});

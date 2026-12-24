@@ -277,7 +277,7 @@ ATELIER_API_KEY=replace-with-agent-mcp-token
 
 ### Security model
 
-- **Opaque-origin sandboxes:** HTML, React, 3D, and TSX Deck artifacts run inside `sandbox="allow-scripts allow-forms allow-downloads allow-popups"` (`origin: null`, no `allow-same-origin`) with strict CSP and nonce-verified `postMessage` bridges.
+- **Opaque-origin sandboxes:** HTML, React, 3D, and TSX Deck artifacts run inside `sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox"` (`origin: null`, no `allow-same-origin`) with strict CSP and nonce-verified `postMessage` bridges.
 - **Sanitized native views:** Markdown, decks, KaTeX, Mermaid (`securityLevel: "strict"`, pure SVG), and SVGs are sanitized with `DOMPurify`.
 - **Isolated assets & shares:** Binary uploads are served from `/blob/:token/:filename` with `CSP: default-src 'none'; sandbox` and token rotation on private revert. Public `/s/:slug` links expose only `unlisted`/`public` artifacts and the shared files they reference, stripping comments and internal metadata.
 - **Safe concurrent sync:** Yjs CRDT rooms flush live edits on shutdown and periodically while typing, and reject stale/sleeping tab rollbacks via per-room epochs.
