@@ -23,6 +23,32 @@ You do **not** need to manage CRDTs, locks, or presence heartbeats:
 
 ## MCP Tool Workflow
 
+### 0. Files on disk: use the shell, never retype or base64 them
+Every byte in a tool call costs you output tokens. If content is already in a file (a page you generated, images, data), send it with `curl`. No subagents or batching needed: hundreds of files take under a second.
+
+```bash
+A=http://127.0.0.1:4173      # this server; in production mode add -H "Authorization: Bearer $ATELIER_API_KEY"
+
+# New artifact from files. Text becomes source, binary becomes assets. `kind` is inferred.
+curl -fsS -F title="Mood board" -F project=<project> -F file=@index.html -F file=@logo.png $A/api/artifacts
+
+# Replace or add one source file, then download it (always the live version)
+curl -fsS -T index.html $A/api/artifacts/<slug>/files/
+curl -fsS -o index.html $A/api/artifacts/<slug>/files/index.html
+
+# Shared project files: several, or a whole folder tree. Creates the project if needed.
+curl -fsS -F prefix=images -F file=@a.png -F file=@b.png $A/api/projects/<project>/files
+(cd ./images && zip -qr - .) | curl -fsS -H "content-type: application/zip" --data-binary @- "$A/api/projects/<project>/files?prefix=images"
+
+# More assets for one artifact
+curl -fsS -F file=@model.glb $A/api/artifacts/<slug>/assets
+```
+
+- Uploading to a path that exists replaces it. If some files are refused, you get HTTP 400 with `failed`; the others are saved. Drop `-f` to see the message.
+- Up to 50 MB a file and about 70 MB a request; a zip may unpack to 200 MB. Split anything larger.
+- Upload images before or after creating the page that uses them. `warnings` lists whatever is still missing.
+- Full HTTP reference: `curl $A/api/docs`. The latest version of this guide: `curl $A/api/skill`.
+
 ### 1. Create an Artifact
 Call `create_artifact` with:
 - `title`: concise human-readable title
@@ -31,6 +57,12 @@ Call `create_artifact` with:
 - `project`: slug or name, created on first use. Group related artifacts in one project, and call `list_projects` first so you reuse an existing one.
 - `threadId`: pass when available
 - `visibility`: `"private"` (default), `"unlisted"`, or `"public"`
+
+**Check the reply before you share the link.** Creating, updating or patching returns:
+- `buildError`: the React, 3D or TSX deck code does not compile. The user would see an error page, so fix it first.
+- `warnings`: images, assets or `@project/` files that will not load.
+
+These checks do not run the page. Runtime errors, Mermaid syntax and layout still need a look in a browser if you have one.
 
 When sharing a link back to the user in T3 Code:
 - **ALWAYS format every URL as a clickable Markdown link** (e.g., `[Open in Atelier](http://...)` or `[Side-browser view](http://...)`), **NEVER** wrap URLs in inline code backticks (`` `http://...` ``) or bare plain text—this ensures links are one-tap clickable on phone and desktop.
@@ -44,29 +76,16 @@ When several artifacts need the same logo, dataset, or helper module, store it o
 - HTML: `<img src="@project/logo.png">` · Markdown: `![Logo](@project/logo.png)`
 - At runtime: `window.atelier.project.url("data/metrics.json")`
 
-**Files already on disk: upload with `curl`, never as base64.** Base64 in a tool call costs output tokens for every byte. One request takes many files, and the images never pass through you:
-
-```bash
-cd ./images
-args=(); for f in *.webp; do args+=(-F "file=@$f"); done
-curl -fsS -F prefix=moodboard -F authorLabel=Agent "${args[@]}" \
-  http://127.0.0.1:4173/api/projects/<project>/files     # -> @project/moodboard/<name>.webp
-```
-
-- The project must exist (`manage_project`). Keep a request under about 60 MB; split larger folders. Uploading again replaces the file.
-- The reply lists `files`, plus `failed` (with HTTP 400) if any were refused; the rest are still saved.
-- For one artifact instead of a project: `-F file=@model.glb http://127.0.0.1:4173/api/artifacts/<slug>/assets`.
-- A server in `production` mode also needs `-H "Authorization: Bearer $ATELIER_API_KEY"`.
-- `window.atelier.project.url(path)` works for both `<img src>` and `fetch()` inside the sandbox. It covers files that existed when the page loaded.
-
 Shared files have no version history: a `put` to an existing path replaces it everywhere. Use `manage_project` to give a project a one-line description.
 
 ### 2. Iterate Cleanly
-- For large documents, call **`get_artifact`** with `outline: true` first, then read the part you need with `lines: { from, to }`.
+- For large documents, call **`get_artifact`** with `outline: true` first, then read the part you need with `lines: { from, to }`. Files too big for one reply come back under `omittedFiles` with a download command.
 - Search earlier work with **`list_artifacts`** `{ query }`; it matches contents, not just titles.
-- Explore a variant with **`duplicate_artifact`**. **`delete_artifact`** moves to Trash, and the user can restore it for 30 days.
+- Explore a variant with **`duplicate_artifact`**. **`delete_artifact`** moves to Trash; **`undelete_artifact`** brings it back within 30 days.
 - Prefer **`patch_artifact`** for targeted edits (low tokens, clean CRDT merge, preserves concurrent human edits).
 - Use **`update_artifact`** to add/replace/delete multiple files or update metadata (`title`, `project`, `threadId`, `tags`).
+- Rewriting a whole file you read earlier? Pass `ifVersion` with the version you read. If the user edited it since, the update is refused instead of overwriting their work.
+- Unknown arguments are rejected by name, so a call that succeeds did everything you asked.
 - Use **`get_diff`** (default args) to inspect direct edits the human made since your last agent revision.
 
 ### 3. Live Event Watcher & Feedback Loop (Auto-Wake on Comments!)
@@ -87,7 +106,9 @@ Do **not** ask the user to manually copy/paste comments back to you or poll in a
 
 ### 4. Assets, Persistent KV & Runtime SDK (`window.atelier`)
 Inside `html`, `react`, `3d`, and TSX `deck` artifacts, `window.atelier` is injected automatically:
-- **Assets:** Upload `.glb`, `.png`, `.json`, etc. via `upload_asset`, then reference them in code with `window.atelier.assets.url("model.glb")`.
+- **Assets:** Files uploaded to one artifact. In HTML and Markdown, use the plain name: `<img src="logo.png">`, `![Logo](logo.png)`. In code, use `window.atelier.assets.url("model.glb")`.
+- **Shared files:** `window.atelier.project.url("images/a.png")` works for `<img src>` and `fetch()`. It knows the files that existed when the page loaded.
+- **Network:** Scripts load from esm.sh, jsDelivr and unpkg, and images from any `https:` site. `fetch()` to other sites is blocked, so upload the data as a shared file.
 - **State persistence:** Persist interactive app state across reloads with `await window.atelier.storage.get(key)` / `.set(key, val)` / `.delete(key)` / `.list()`, or seed/inspect it from MCP via `artifact_kv`.
 - **Theme sync:** Read `window.atelier.theme` (`"light" | "dark"`) and subscribe with `window.atelier.onThemeChange(cb)`.
 

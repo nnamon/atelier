@@ -34,7 +34,7 @@ import {
   type Visibility,
 } from "@atelier/shared";
 
-import { ConflictError, PatchConflictError } from "./errors.js";
+import { ConflictError, PatchConflictError, VersionConflictError } from "./errors.js";
 import { inferMimeFromFilename } from "./mime.js";
 import { ProjectStore } from "./projects.js";
 import { extractArtifactLinks, referencedProjectPaths, searchableText } from "./references.js";
@@ -447,6 +447,10 @@ export class AtelierRepository {
         ? defaultEntry
         : Object.keys(files)[0]!;
 
+    if (files[entryFile] === undefined) {
+      throw new Error(`entryFile "${entryFile}" is not one of the files: ${Object.keys(files).join(", ")}`);
+    }
+
     const ts = nowIso();
     const shareToken = randomBytes(12).toString("hex");
 
@@ -476,7 +480,7 @@ export class AtelierRepository {
           );
       } catch (err) {
         if (err instanceof Error && err.message.includes("UNIQUE constraint failed: artifacts.slug")) {
-          throw new ConflictError(`Slug "${slug}" is already in use.`);
+          throw new ConflictError(`Slug "${slug}" is already in use. Update that artifact instead, or choose another slug.`);
         }
         throw err;
       }
@@ -598,6 +602,9 @@ export class AtelierRepository {
   ): { artifact: ArtifactDetail; createdRevision: boolean } | null {
     const existing = this.getArtifact(idOrSlug);
     if (!existing) return null;
+    if (input.ifVersion !== undefined && input.ifVersion !== existing.latestVersion) {
+      throw new VersionConflictError(input.ifVersion, existing.latestVersion);
+    }
 
     const nextProject =
       input.project === undefined
@@ -651,6 +658,9 @@ export class AtelierRepository {
         : nextFiles[existing.entryFile] !== undefined
           ? existing.entryFile
           : Object.keys(nextFiles)[0] ?? existing.entryFile;
+      if (nextFiles[nextEntry] === undefined) {
+        throw new Error(`entryFile "${nextEntry}" is not one of the files: ${Object.keys(nextFiles).join(", ")}`);
+      }
 
       this.db
         .query(
@@ -890,11 +900,11 @@ export class AtelierRepository {
     return { id: row.id };
   }
 
-  untrashArtifact(id: string): ArtifactDetail | null {
+  untrashArtifact(idOrSlug: string): ArtifactDetail | null {
     const res = this.db
-      .query(`UPDATE artifacts SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL`)
-      .run(id);
-    return res.changes > 0 ? this.getArtifact(id) : null;
+      .query(`UPDATE artifacts SET deleted_at = NULL WHERE (id = ? OR slug = ?) AND deleted_at IS NOT NULL`)
+      .run(idOrSlug, idOrSlug);
+    return res.changes > 0 ? this.getArtifact(idOrSlug) : null;
   }
 
   /** Irreversible. Only artifacts already in Trash can be purged. */

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import {
@@ -15,7 +16,9 @@ import {
   VisibilitySchema,
   formatFeedbackPrompt,
   normalizeFilePath,
+  type ArtifactDetail,
   type AssetItem,
+  type UpdateArtifactInput,
 } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
 import {
@@ -44,6 +47,8 @@ import { collectResources, rewriteMarkdownUrls } from "../runtime/resources.js";
 import type { BackupScheduler } from "../backup/scheduler.js";
 import { dispatchToT3Bridge } from "../t3/dispatch.js";
 import { apiError, uploadBytes, uploadedFiles, zodError } from "./http.js";
+import { artifactReceipt } from "../runtime/check.js";
+import { decodeText, inferEntry, rawFileResponse } from "./uploads.js";
 import { createProjectRouter } from "./projects.js";
 
 function effectivePublicOrigin(req: Request, config: AtelierConfig): string {
@@ -72,6 +77,18 @@ export function createApiRouter(
   backups: BackupScheduler
 ): Hono {
   const api = new Hono();
+
+  // -------------------- Reference for agents --------------------
+
+  /** Served by the running server so an agent never works from an outdated copy. */
+  const reference = (file: string) => (c: Context) => {
+    const text = readFileSync(new URL(`../../../../${file}`, import.meta.url), "utf8");
+    return c.body(text.replaceAll("http://127.0.0.1:4173", effectivePublicOrigin(c.req.raw, config)), 200, {
+      "content-type": "text/markdown; charset=utf-8",
+    });
+  };
+  api.get("/api/docs", reference("docs/api.md"));
+  api.get("/api/skill", reference("skills/navuln-atelier/SKILL.md"));
 
   // -------------------- Health & Auth --------------------
 
@@ -128,7 +145,7 @@ export function createApiRouter(
     const version = vParam ? Number(vParam) : undefined;
     const artifact = repo.getPublicArtifact(slug, Number.isFinite(version) ? version : undefined);
     if (!artifact) {
-      return c.json({ error: "Artifact not found" }, 404);
+      return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     }
     const used = repo.usedProjectPaths(artifact);
     return c.json({
@@ -155,7 +172,7 @@ export function createApiRouter(
     const nonce = c.req.query("nonce") || randomBytes(16).toString("hex");
     const artifact = repo.getPublicArtifact(slug, Number.isFinite(version) ? version : undefined);
     if (!artifact) {
-      return c.json({ error: "Artifact not found" }, 404);
+      return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     }
 
     try {
@@ -191,7 +208,7 @@ export function createApiRouter(
     const version = vParam ? Number(vParam) : undefined;
     const artifact = repo.getPublicArtifact(slug, Number.isFinite(version) ? version : undefined);
     if (!artifact) {
-      return c.json({ error: "Artifact not found" }, 404);
+      return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     }
     const theme = c.req.query("theme") === "dark" ? "dark" : "light";
     try {
@@ -230,7 +247,7 @@ export function createApiRouter(
     const payload = repo.getAssetPayloadByToken(token, filename);
     if (!payload) {
       const shared = repo.projects.getFileByToken(token);
-      if (!shared || shared.filename !== filename) return c.json({ error: "Asset not found" }, 404);
+      if (!shared || shared.filename !== filename) return apiError(c, 404, "NOT_FOUND", "Asset not found");
       const inline = /^(image\/(?!svg)|audio\/|video\/|font\/|model\/)/.test(shared.mimeType);
       return new Response(new Blob([shared.bytes as BlobPart]), {
         headers: {
@@ -294,8 +311,15 @@ export function createApiRouter(
   authed.get("/artifacts", (c) => {
     const kindRaw = c.req.query("kind");
     const visRaw = c.req.query("visibility");
-    const kind = kindRaw ? ArtifactKindSchema.safeParse(kindRaw).data : undefined;
-    const visibility = visRaw ? VisibilitySchema.safeParse(visRaw).data : undefined;
+    const parsed = z
+      .object({
+        kind: ArtifactKindSchema.optional(),
+        visibility: VisibilitySchema.optional(),
+        limit: z.coerce.number().int().min(1).max(1000).optional(),
+      })
+      .safeParse({ kind: kindRaw || undefined, visibility: visRaw || undefined, limit: c.req.query("limit") || undefined });
+    if (!parsed.success) return zodError(c, parsed.error);
+    const { kind, visibility, limit } = parsed.data;
     const items = repo.listArtifacts({
       project: c.req.query("project") || undefined,
       threadId: c.req.query("threadId") || undefined,
@@ -304,6 +328,7 @@ export function createApiRouter(
       query: c.req.query("q") || undefined,
       starred: c.req.query("starred") === "1",
       trashed: c.req.query("trashed") === "1",
+      limit,
     });
     return c.json({ artifacts: items, active: collab.getActiveArtifacts() });
   });
@@ -350,7 +375,61 @@ export function createApiRouter(
     });
   });
 
+  /** Text parts become source files and binary parts become assets, so a page and its images go up together. */
+  const createFromDisk = async (c: Context) => {
+    const form = await c.req.formData();
+    const uploads = uploadedFiles(form);
+    if (uploads.length === 0) return apiError(c, 400, "BAD_REQUEST", "Expected multipart field `file`");
+    const files: Record<string, string> = {};
+    const binaries: Array<{ name: string; mimeType?: string; bytes: Uint8Array }> = [];
+    for (const upload of uploads) {
+      const bytes = await uploadBytes(upload);
+      const text = decodeText(bytes);
+      if (text === null) binaries.push({ name: upload.name, mimeType: upload.type || undefined, bytes });
+      else files[normalizeFilePath(upload.name)] = text;
+    }
+    const fields: Record<string, unknown> = {};
+    form.forEach((value, key) => {
+      if (typeof value === "string" && key !== "file") {
+        fields[key] = key === "tags" ? value.split(",").map((t) => t.trim()).filter(Boolean) : value;
+      }
+    });
+    const kind = fields.kind === undefined ? undefined : ArtifactKindSchema.safeParse(fields.kind).data;
+    const entry = inferEntry(Object.keys(files), kind);
+    const parsed = CreateArtifactInputSchema.safeParse({
+      ...(entry ?? {}),
+      title: uploads[0]!.name,
+      ...fields,
+      files,
+    });
+    if (!parsed.success) return zodError(c, parsed.error);
+    const created = repo.createArtifact(parsed.data);
+    const failed: Array<{ path: string; error: string }> = [];
+    for (const binary of binaries) {
+      try {
+        repo.uploadAsset(created.id, binary.name, binary.mimeType, binary.bytes);
+      } catch (err) {
+        failed.push({ path: binary.name, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    events.publish(created.id, {
+      type: "artifact_created",
+      authorType: parsed.data.authorType,
+      authorLabel: parsed.data.authorLabel,
+    });
+    const receipt = await artifactReceipt(repo, config, repo.getArtifact(created.id)!);
+    return c.json({ ...receipt, ...(failed.length > 0 ? { failed } : {}) }, 201);
+  };
+
   authed.post("/artifacts", async (c) => {
+    if ((c.req.header("content-type") ?? "").includes("multipart/form-data")) {
+      try {
+        return await createFromDisk(c);
+      } catch (err) {
+        if (err instanceof ConflictError) return apiError(c, 409, "CONFLICT", err.message);
+        return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
+      }
+    }
     const raw = await c.req.json().catch(() => null);
     const parsed = CreateArtifactInputSchema.safeParse(raw);
     if (!parsed.success) return zodError(c, parsed.error);
@@ -375,7 +454,7 @@ export function createApiRouter(
       c.req.param("id"),
       Number.isFinite(version) ? version : undefined
     );
-    if (!artifact) return c.json({ error: "Artifact not found" }, 404);
+    if (!artifact) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
 
     const liveFiles = version === undefined ? collab.getLiveFiles(artifact.id) : null;
     const annotations = repo.listAnnotations(artifact.id);
@@ -396,6 +475,67 @@ export function createApiRouter(
     });
   });
 
+  /** Saves an update over any live human edits and tells open editors, watchers and the library. */
+  const applyUpdate = (id: string, input: UpdateArtifactInput): ArtifactDetail | null => {
+    collab.flushHumanCheckpoint(id, "Human edit before update");
+    const result = repo.updateArtifact(id, input);
+    if (!result) return null;
+    const { artifact: updated, createdRevision } = result;
+    if (createdRevision) {
+      collab.syncExternalFilesToRoom(updated.id, updated.files, `rest:${input.authorLabel}`);
+      collab.broadcastEvent(updated.id, "revision_created", updated.latestVersion, input.authorLabel);
+      events.publish(updated.id, {
+        type: "revision_created",
+        authorType: input.authorType,
+        authorLabel: input.authorLabel,
+        payload: { version: updated.latestVersion, message: input.message },
+      });
+    } else {
+      collab.broadcastEvent(updated.id, "meta_updated", updated.latestVersion, input.authorLabel);
+      events.pingWorkspace();
+    }
+    return updated;
+  };
+
+  authed.get("/artifacts/:id/files/:path{.+}", (c) => {
+    const version = z.coerce.number().int().positive().optional().safeParse(c.req.query("v") || undefined);
+    if (!version.success) return apiError(c, 400, "BAD_REQUEST", "Invalid version");
+    const artifact = repo.getArtifact(c.req.param("id"), version.data);
+    if (!artifact) return apiError(c, 404, "NOT_FOUND", "Artifact or version not found");
+    const files = (version.data === undefined && collab.getLiveFiles(artifact.id)) || artifact.files;
+    const path = c.req.param("path");
+    if (!Object.hasOwn(files, path)) {
+      return apiError(c, 404, "NOT_FOUND", `No file "${path}". Files: ${Object.keys(files).join(", ")}`);
+    }
+    return rawFileResponse(path, "text/plain", files[path]!);
+  });
+
+  /** `curl -T page.html …/files/`: replaces or adds one source file from the raw request body. */
+  authed.put("/artifacts/:id/files/:path{.+}", async (c) => {
+    const row = repo.findArtifactRow(c.req.param("id"));
+    if (!row) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
+    if (Number(c.req.header("content-length") ?? 0) > config.maxAssetBytes) {
+      return apiError(c, 413, "TOO_LARGE", "File is too large");
+    }
+    const text = decodeText(new Uint8Array(await c.req.arrayBuffer()));
+    if (text === null) {
+      return apiError(c, 400, "BINARY_FILE", "Source files are UTF-8 text. Send binary files to /assets or /api/projects/<project>/files.");
+    }
+    try {
+      const parsed = UpdateArtifactInputSchema.safeParse({
+        files: { [normalizeFilePath(c.req.param("path"))]: text },
+        message: c.req.query("message"),
+        authorLabel: c.req.query("authorLabel"),
+        ifVersion: c.req.query("ifVersion") ? Number(c.req.query("ifVersion")) : undefined,
+      });
+      if (!parsed.success) return zodError(c, parsed.error);
+      return c.json(await artifactReceipt(repo, config, applyUpdate(row.id, parsed.data)!));
+    } catch (err) {
+      if (err instanceof ConflictError) return apiError(c, 409, "CONFLICT", err.message);
+      return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
+    }
+  });
+
   const handleArtifactUpdate = async (c: Context) => {
     const raw = await c.req.json().catch(() => null);
     const parsed = UpdateArtifactInputSchema.safeParse(raw);
@@ -407,25 +547,11 @@ export function createApiRouter(
     if (!row) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
 
     try {
-      collab.flushHumanCheckpoint(row.id, "Human edit before update");
-      const result = repo.updateArtifact(row.id, parsed.data);
-      if (!result) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
-      const { artifact: updated, createdRevision } = result;
-      if (createdRevision) {
-        collab.syncExternalFilesToRoom(updated.id, updated.files, `rest:${parsed.data.authorLabel}`);
-        collab.broadcastEvent(updated.id, "revision_created", updated.latestVersion, parsed.data.authorLabel);
-        events.publish(updated.id, {
-          type: "revision_created",
-          authorType: parsed.data.authorType,
-          authorLabel: parsed.data.authorLabel,
-          payload: { version: updated.latestVersion, message: parsed.data.message },
-        });
-      } else {
-        collab.broadcastEvent(updated.id, "meta_updated", updated.latestVersion, parsed.data.authorLabel);
-        events.pingWorkspace();
-      }
+      const updated = applyUpdate(row.id, parsed.data);
+      if (!updated) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
       return c.json({ artifact: updated });
     } catch (err) {
+      if (err instanceof ConflictError) return apiError(c, 409, "CONFLICT", err.message);
       return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
     }
   };
@@ -435,12 +561,12 @@ export function createApiRouter(
   authed.post("/artifacts/:id/patch", async (c) => {
     const raw = await c.req.json().catch(() => null);
     const parsed = PatchArtifactInputSchema.safeParse(raw);
-    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    if (!parsed.success) return zodError(c, parsed.error);
 
     const idParam = c.req.param("id");
     if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
     const row = repo.findArtifactRow(idParam);
-    if (!row) return c.json({ error: "Artifact not found" }, 404);
+    if (!row) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
 
     try {
       collab.flushHumanCheckpoint(row.id);
@@ -453,7 +579,7 @@ export function createApiRouter(
         { ...parsed.data, filePath: targetPath },
         liveFiles?.[targetPath]
       );
-      if (!res) return c.json({ error: "Artifact not found" }, 404);
+      if (!res) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
 
       collab.syncExternalFilesToRoom(res.artifact.id, res.artifact.files, `rest:${parsed.data.authorLabel}`);
       collab.broadcastEvent(
@@ -472,11 +598,11 @@ export function createApiRouter(
     } catch (err) {
       if (err instanceof PatchConflictError) {
         return c.json(
-          { error: err.message, filePath: err.filePath, currentContent: err.currentContent },
+          { error: err.message, code: "CONFLICT", filePath: err.filePath, currentContent: err.currentContent },
           409
         );
       }
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+      return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
     }
   });
 
@@ -491,7 +617,7 @@ export function createApiRouter(
       return c.json({ ok: true });
     }
     const row = repo.findArtifactRow(id);
-    if (!row) return c.json({ error: "Artifact not found" }, 404);
+    if (!row) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     // Unsaved live edits must survive a trip through Trash.
     collab.flushHumanCheckpoint(row.id, "Human edit before moving to Trash");
     repo.trashArtifact(row.id);
@@ -534,7 +660,7 @@ export function createApiRouter(
   /** Library thumbnail source: a frozen sandbox page, or the opening of the text for native kinds. */
   authed.get("/artifacts/:id/preview", async (c) => {
     const artifact = repo.getArtifact(c.req.param("id"));
-    if (!artifact) return c.json({ error: "Artifact not found" }, 404);
+    if (!artifact) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     const entry = artifact.files[artifact.entryFile] ?? "";
     const isSandboxed =
       ["html", "react", "3d"].includes(artifact.kind) || /\.(tsx|ts|jsx|js)$/i.test(artifact.entryFile);
@@ -563,16 +689,16 @@ export function createApiRouter(
 
   authed.post("/artifacts/:id/revisions/:version/restore", async (c) => {
     const version = Number(c.req.param("version"));
-    if (!Number.isFinite(version)) return c.json({ error: "Invalid version" }, 400);
+    if (!Number.isFinite(version)) return apiError(c, 400, "BAD_REQUEST", "Invalid version");
     const idParam = c.req.param("id");
     if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
     const row = repo.findArtifactRow(idParam);
-    if (!row) return c.json({ error: "Artifact not found" }, 404);
+    if (!row) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     collab.flushHumanCheckpoint(row.id, "Human edit before restore");
     const body = await c.req.json().catch(() => ({}));
     const authorLabel = typeof body?.authorLabel === "string" ? body.authorLabel.slice(0, 80) : "Human";
     const restored = repo.restoreRevision(row.id, version, "human", authorLabel);
-    if (!restored) return c.json({ error: "Revision not found" }, 404);
+    if (!restored) return apiError(c, 404, "NOT_FOUND", "Revision not found");
     collab.syncExternalFilesToRoom(restored.id, restored.files, "restore");
     collab.broadcastEvent(restored.id, "revision_created", restored.latestVersion, authorLabel);
     events.publish(restored.id, {
@@ -590,7 +716,7 @@ export function createApiRouter(
     const idParam = c.req.param("id");
     if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
     const row = repo.findArtifactRow(idParam);
-    if (!row) return c.json({ error: "Artifact not found" }, 404);
+    if (!row) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     const saved = collab.flushHumanCheckpoint(row.id, message);
     const artifact = repo.getArtifact(row.id);
     return c.json({ saved, artifact });
@@ -610,10 +736,10 @@ export function createApiRouter(
     const idParam = c.req.param("id");
     if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
     const row = repo.findArtifactRow(idParam);
-    if (!row) return c.json({ error: "Artifact not found" }, 404);
+    if (!row) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     const liveFiles = toVersion === undefined ? collab.getLiveFiles(row.id) ?? undefined : undefined;
     const diff = repo.getDiff(row.id, fromVersion, toVersion, liveFiles);
-    if (!diff) return c.json({ error: "Diff unavailable" }, 404);
+    if (!diff) return apiError(c, 404, "NOT_FOUND", "Diff unavailable");
     return c.json(diff);
   });
 
@@ -643,12 +769,12 @@ export function createApiRouter(
   authed.post("/artifacts/:id/sandbox", async (c) => {
     const raw = await c.req.json().catch(() => ({}));
     const parsed = SandboxPostSchema.safeParse(raw);
-    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    if (!parsed.success) return zodError(c, parsed.error);
 
     const { version: vParam, theme, files } = parsed.data;
     const nonce = parsed.data.nonce ?? randomBytes(16).toString("hex");
     const artifact = repo.getArtifact(c.req.param("id"), vParam);
-    if (!artifact) return c.json({ error: "Artifact not found" }, 404);
+    if (!artifact) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
 
     const filesOverride =
       files ?? (vParam === undefined ? collab.getLiveFiles(artifact.id) ?? artifact.files : artifact.files);
@@ -673,14 +799,14 @@ export function createApiRouter(
         cached: rendered.cached,
       });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : "Bundle failed" }, 422);
+      return apiError(c, 422, "BUILD_FAILED", err instanceof Error ? err.message : "Bundle failed");
     }
   });
 
   // Exports
   authed.get("/artifacts/:id/export/html", async (c) => {
     const artifact = repo.getArtifact(c.req.param("id"));
-    if (!artifact) return c.json({ error: "Artifact not found" }, 404);
+    if (!artifact) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     const theme = c.req.query("theme") === "dark" ? "dark" : "light";
     const liveFiles = collab.getLiveFiles(artifact.id) ?? artifact.files;
     try {
@@ -705,13 +831,13 @@ export function createApiRouter(
         },
       });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : "Export failed" }, 422);
+      return apiError(c, 422, "BUILD_FAILED", err instanceof Error ? err.message : "Export failed");
     }
   });
 
   authed.get("/artifacts/:id/export/zip", (c) => {
     const artifact = repo.getArtifact(c.req.param("id"));
-    if (!artifact) return c.json({ error: "Artifact not found" }, 404);
+    if (!artifact) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     const liveFiles = collab.getLiveFiles(artifact.id) ?? artifact.files;
     const assets = repo.getAssetBytesList(artifact.id);
     const zipBytes = exportArtifactZip(
@@ -733,6 +859,7 @@ export function createApiRouter(
   // -------------------- Threaded Annotations & Comments --------------------
 
   authed.get("/artifacts/:id/annotations", (c) => {
+    if (!repo.findArtifactRow(c.req.param("id"))) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     const status = c.req.query("status");
     const validStatus = status === "open" || status === "resolved" ? status : undefined;
     return c.json({ annotations: repo.listAnnotations(c.req.param("id"), validStatus) });
@@ -741,10 +868,10 @@ export function createApiRouter(
   authed.post("/artifacts/:id/annotations", async (c) => {
     const raw = await c.req.json().catch(() => null);
     const parsed = CreateAnnotationInputSchema.safeParse(raw);
-    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    if (!parsed.success) return zodError(c, parsed.error);
 
     const thread = repo.createAnnotation(c.req.param("id"), parsed.data);
-    if (!thread) return c.json({ error: "Artifact not found" }, 404);
+    if (!thread) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     collab.broadcastEvent(thread.artifactId, "annotation_updated", undefined, parsed.data.authorLabel);
     const { notifiedWatchers } = events.publish(thread.artifactId, {
       type: "annotation_created",
@@ -762,10 +889,10 @@ export function createApiRouter(
   authed.post("/annotations/:annotationId/replies", async (c) => {
     const raw = await c.req.json().catch(() => null);
     const parsed = ReplyAnnotationInputSchema.safeParse(raw);
-    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    if (!parsed.success) return zodError(c, parsed.error);
 
     const thread = repo.replyAnnotation(c.req.param("annotationId"), parsed.data);
-    if (!thread) return c.json({ error: "Annotation not found" }, 404);
+    if (!thread) return apiError(c, 404, "NOT_FOUND", "Annotation not found");
     collab.broadcastEvent(thread.artifactId, "annotation_updated", undefined, parsed.data.authorLabel);
     const { notifiedWatchers } = events.publish(thread.artifactId, {
       type: "annotation_replied",
@@ -782,10 +909,10 @@ export function createApiRouter(
   authed.post("/annotations/:annotationId/resolve", async (c) => {
     const raw = await c.req.json().catch(() => ({}));
     const parsed = ResolveAnnotationInputSchema.safeParse(raw);
-    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    if (!parsed.success) return zodError(c, parsed.error);
 
     const thread = repo.resolveAnnotation(c.req.param("annotationId"), parsed.data);
-    if (!thread) return c.json({ error: "Annotation not found" }, 404);
+    if (!thread) return apiError(c, 404, "NOT_FOUND", "Annotation not found");
     collab.broadcastEvent(thread.artifactId, "annotation_updated", undefined, parsed.data.authorLabel);
     events.publish(thread.artifactId, {
       type: "annotation_resolved",
@@ -802,7 +929,7 @@ export function createApiRouter(
 
   authed.delete("/annotations/:annotationId", (c) => {
     const removed = repo.deleteAnnotation(c.req.param("annotationId"));
-    if (!removed) return c.json({ error: "Annotation not found" }, 404);
+    if (!removed) return apiError(c, 404, "NOT_FOUND", "Annotation not found");
     collab.broadcastEvent(removed.artifactId, "annotation_updated");
     events.pingWorkspace();
     return c.json({ ok: true });
@@ -812,7 +939,7 @@ export function createApiRouter(
 
   authed.get("/artifacts/:id/feedback/prompt", (c) => {
     const artifact = repo.getArtifact(c.req.param("id"));
-    if (!artifact) return c.json({ error: "Artifact not found" }, 404);
+    if (!artifact) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     const liveFiles = collab.getLiveFiles(artifact.id) ?? undefined;
     const annotations = repo.listAnnotations(artifact.id, "open");
     const diff = repo.getDiff(artifact.id, undefined, undefined, liveFiles);
@@ -833,12 +960,12 @@ export function createApiRouter(
   authed.post("/artifacts/:id/feedback", async (c) => {
     const raw = await c.req.json().catch(() => ({}));
     const parsed = CreateFeedbackDispatchInputSchema.safeParse(raw);
-    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    if (!parsed.success) return zodError(c, parsed.error);
 
     const idParam = c.req.param("id");
     if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
     const row = repo.findArtifactRow(idParam);
-    if (!row) return c.json({ error: "Artifact not found" }, 404);
+    if (!row) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     collab.flushHumanCheckpoint(row.id, "Human edits included in feedback");
     const liveFiles = collab.getLiveFiles(row.id) ?? undefined;
 
@@ -848,7 +975,7 @@ export function createApiRouter(
       `${effectivePublicOrigin(c.req.raw, config)}/a/${row.slug}`,
       liveFiles
     );
-    if (!dispatch) return c.json({ error: "Artifact not found" }, 404);
+    if (!dispatch) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
 
     const bridge = await dispatchToT3Bridge(dispatch, config);
     const { notifiedWatchers } = events.publish(row.id, {
@@ -870,6 +997,7 @@ export function createApiRouter(
   });
 
   authed.get("/artifacts/:id/feedback", (c) => {
+    if (!repo.findArtifactRow(c.req.param("id"))) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     return c.json({ dispatches: repo.listFeedbackDispatches(c.req.param("id")) });
   });
 
@@ -1117,19 +1245,19 @@ export function createApiRouter(
     const contentType = c.req.header("content-type") ?? "";
     const contentLength = Number(c.req.header("content-length") ?? 0);
     if (contentLength > config.maxAssetBytes * 1.4) {
-      return c.json({ error: "Upload exceeds maxAssetBytes" }, 413);
+      return apiError(c, 413, "TOO_LARGE", "Upload is too large; send fewer files at once");
     }
 
     try {
       if (contentType.includes("multipart/form-data")) {
         const form = await c.req.formData();
         const uploads = uploadedFiles(form);
-        if (uploads.length === 0) return c.json({ error: "Expected multipart field `file`" }, 400);
+        if (uploads.length === 0) return apiError(c, 400, "BAD_REQUEST", "Expected multipart field `file`");
         const assets: AssetItem[] = [];
         for (const file of uploads) {
           const bytes = await uploadBytes(file);
           const asset = repo.uploadAsset(c.req.param("id"), file.name || "asset.bin", file.type || undefined, bytes);
-          if (!asset) return c.json({ error: "Artifact not found" }, 404);
+          if (!asset) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
           collab.broadcastEvent(asset.artifactId, "asset_updated");
           assets.push(asset);
         }
@@ -1144,7 +1272,7 @@ export function createApiRouter(
           base64: z.string().min(1),
         })
         .safeParse(body);
-      if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+      if (!parsed.success) return zodError(c, parsed.error);
       const bytes = new Uint8Array(Buffer.from(parsed.data.base64, "base64"));
       const asset = repo.uploadAsset(
         c.req.param("id"),
@@ -1152,17 +1280,17 @@ export function createApiRouter(
         parsed.data.mimeType,
         bytes
       );
-      if (!asset) return c.json({ error: "Artifact not found" }, 404);
+      if (!asset) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
       collab.broadcastEvent(asset.artifactId, "asset_updated");
       return c.json({ asset }, 201);
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+      return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
     }
   });
 
   authed.delete("/assets/:assetId", (c) => {
     const removed = repo.deleteAsset(c.req.param("assetId"));
-    if (!removed) return c.json({ error: "Asset not found" }, 404);
+    if (!removed) return apiError(c, 404, "NOT_FOUND", "Asset not found");
     collab.broadcastEvent(removed.artifactId, "asset_updated");
     return c.json({ ok: true });
   });
@@ -1170,35 +1298,37 @@ export function createApiRouter(
   // -------------------- Artifact-Scoped KV --------------------
 
   authed.get("/artifacts/:id/kv", (c) => {
+    if (!repo.findArtifactRow(c.req.param("id"))) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     return c.json({ entries: repo.listKv(c.req.param("id")) });
   });
 
   authed.get("/artifacts/:id/kv/:key", (c) => {
+    if (!repo.findArtifactRow(c.req.param("id"))) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     const res = repo.getKv(c.req.param("id"), c.req.param("key"));
     return c.json({ key: c.req.param("key"), found: res.found, value: res.found ? res.value : null });
   });
 
   authed.put("/artifacts/:id/kv/:key", async (c) => {
-    const body = await c.req.json().catch(() => ({}));
+    const row = repo.findArtifactRow(c.req.param("id"));
+    if (!row) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
+    const body = await c.req.json().catch(() => null);
+    if (body === null || typeof body !== "object" || !("value" in body)) {
+      return apiError(c, 400, "VALIDATION_ERROR", 'Send JSON like { "value": ... }');
+    }
     try {
-      const entry = repo.setKv(c.req.param("id"), c.req.param("key"), body?.value);
-      if (!entry) return c.json({ error: "Artifact not found" }, 404);
-      const idParam = c.req.param("id");
-    if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
-    const row = repo.findArtifactRow(idParam);
-      if (row) collab.broadcastEvent(row.id, "kv_updated");
+      const entry = repo.setKv(row.id, c.req.param("key"), body.value);
+      collab.broadcastEvent(row.id, "kv_updated");
       return c.json({ entry });
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+      return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
     }
   });
 
   authed.delete("/artifacts/:id/kv/:key", (c) => {
-    const deleted = repo.deleteKv(c.req.param("id"), c.req.param("key"));
-    const idParam = c.req.param("id");
-    if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
-    const row = repo.findArtifactRow(idParam);
-    if (row) collab.broadcastEvent(row.id, "kv_updated");
+    const row = repo.findArtifactRow(c.req.param("id"));
+    if (!row) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
+    const deleted = repo.deleteKv(row.id, c.req.param("key"));
+    if (deleted) collab.broadcastEvent(row.id, "kv_updated");
     return c.json({ deleted });
   });
 

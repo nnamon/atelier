@@ -81,6 +81,12 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
   const backups = new BackupScheduler(config, () => collab.flushAll());
 
   const app = new Hono();
+  const NOT_FOUND = { error: "No such endpoint. The API reference is at GET /api/docs.", code: "NOT_FOUND" };
+  app.notFound((c) => c.json(NOT_FOUND, 404));
+  app.onError((err, c) => {
+    console.error("[atelier] request failed:", c.req.method, new URL(c.req.url).pathname, err);
+    return c.json({ error: "Internal error", code: "INTERNAL" }, 500);
+  });
 
   // Baseline security headers (Referrer-Policy prevents leaking /s/:slug or /blob/:token URLs to CDNs)
   app.use("*", async (c, next) => {
@@ -147,7 +153,7 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
   app.get("*", (c) => {
     const reqPath = new URL(c.req.url).pathname;
     if (reqPath.startsWith("/api/") || reqPath === "/mcp" || reqPath.startsWith("/blob/")) {
-      return c.json({ error: "Not found" }, 404);
+      return c.json(NOT_FOUND, 404);
     }
 
     if (!existsSync(distRoot)) {

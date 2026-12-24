@@ -71,7 +71,7 @@ export const CreateArtifactInputSchema = z.object({
   authorLabel: z.string().max(80).default("Agent"),
   message: z.string().max(240).optional(),
   status: z.string().max(120).optional(),
-});
+}).strict();
 export type CreateArtifactInput = z.infer<typeof CreateArtifactInputSchema>;
 
 export const UpdateArtifactInputSchema = z.object({
@@ -86,11 +86,13 @@ export const UpdateArtifactInputSchema = z.object({
   content: z.string().optional(),
   deleteFiles: z.array(z.string()).optional(),
   replaceAll: z.boolean().default(false),
+  /** Fail with a conflict unless this is still the latest version. */
+  ifVersion: z.number().int().positive().optional(),
   authorType: AuthorTypeSchema.default("agent"),
   authorLabel: z.string().max(80).default("Agent"),
   message: z.string().max(240).optional(),
   status: z.string().max(120).optional(),
-});
+}).strict();
 export type UpdateArtifactInput = z.infer<typeof UpdateArtifactInputSchema>;
 
 export const PatchEditSchema = z.object({
@@ -106,7 +108,7 @@ export const PatchArtifactInputSchema = z.object({
   authorLabel: z.string().max(80).default("Agent"),
   message: z.string().max(240).optional(),
   status: z.string().max(120).optional(),
-});
+}).strict();
 export type PatchArtifactInput = z.infer<typeof PatchArtifactInputSchema>;
 
 export const SetShareInputSchema = z.object({
