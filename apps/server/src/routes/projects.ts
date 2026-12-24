@@ -1,12 +1,12 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { CreateProjectInputSchema, UpdateProjectInputSchema } from "@atelier/shared";
+import { CreateProjectInputSchema, UpdateProjectInputSchema, type ProjectFile } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
 import { ConflictError } from "../db/errors.js";
 import type { AtelierRepository } from "../db/repository.js";
 import type { ArtifactEventBus } from "../collab/events.js";
 import type { CollabHub } from "../collab/rooms.js";
-import { apiError, zodError } from "./http.js";
+import { apiError, uploadBytes, uploadedFiles, zodError } from "./http.js";
 
 /** `/api/projects/*`. Mounted behind owner auth by the main router. */
 export function createProjectRouter(
@@ -64,25 +64,43 @@ export function createProjectRouter(
     const slug = projects.resolveSlug(c.req.param("slug"));
     if (!slug) return apiError(c, 404, "NOT_FOUND", "Project not found");
     if (Number(c.req.header("content-length") ?? 0) > config.maxAssetBytes * 1.4) {
-      return apiError(c, 413, "TOO_LARGE", "Upload exceeds the maximum file size");
+      return apiError(c, 413, "TOO_LARGE", "Upload is too large; send fewer files at once");
     }
     try {
       if ((c.req.header("content-type") ?? "").includes("multipart/form-data")) {
         const form = await c.req.formData();
-        const upload = form.get("file");
-        if (!(upload instanceof File)) {
-          return apiError(c, 400, "BAD_REQUEST", "Expected multipart field `file`");
+        const text = (name: string) => {
+          const value = form.get(name);
+          return typeof value === "string" ? value.trim() : "";
+        };
+        const uploads = uploadedFiles(form);
+        if (uploads.length === 0) return apiError(c, 400, "BAD_REQUEST", "Expected multipart field `file`");
+        const path = text("path");
+        if (path && uploads.length > 1) {
+          return apiError(c, 400, "BAD_REQUEST", "`path` names a single file; use `prefix` for several");
         }
-        const path = form.get("path");
-        const file = projects.putFile(
-          slug,
-          typeof path === "string" && path ? path : upload.name || "file.bin",
-          new Uint8Array(await upload.arrayBuffer()),
-          "You",
-          upload.type || undefined
-        );
-        notifyFilesChanged(slug);
-        return c.json({ file }, 201);
+        const prefix = text("prefix").replace(/\/+$/, "");
+        const author = text("authorLabel").slice(0, 80) || "You";
+        const files: ProjectFile[] = [];
+        const failed: Array<{ path: string; error: string }> = [];
+        for (const upload of uploads) {
+          const target = path || [prefix, upload.name || "file.bin"].filter(Boolean).join("/");
+          try {
+            const bytes = await uploadBytes(upload);
+            files.push(projects.putFile(slug, target, bytes, author, upload.type || undefined));
+          } catch (err) {
+            failed.push({ path: target, error: err instanceof Error ? err.message : String(err) });
+          }
+        }
+        if (files.length > 0) notifyFilesChanged(slug);
+        if (failed.length > 0) {
+          const [first] = failed;
+          return c.json(
+            { error: `${first!.path}: ${first!.error}`, code: "BAD_REQUEST", files, failed },
+            400
+          );
+        }
+        return c.json({ file: files[0], files }, 201);
       }
       const parsed = z
         .object({

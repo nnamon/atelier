@@ -1,4 +1,4 @@
-# Navuln Atelier — API & Protocol Reference (v0.2.0)
+# Navuln Atelier — API & Protocol Reference (v0.2.1)
 
 This document defines the complete HTTP REST API, Streamable HTTP MCP interface, WebSocket multiplayer protocol, and `window.atelier` sandbox SDK.
 
@@ -45,7 +45,7 @@ Projects are addressed by slug or name. A slug never changes when the project is
 - `POST /api/projects` — Body: `{ name, slug?, description? }`
 - `GET /api/projects/:slug` · `PATCH /api/projects/:slug` (`{ name?, description? }`)
 - `DELETE /api/projects/:slug` — Removes the project and its shared files. Its artifacts stay in the library.
-- `POST /api/projects/:slug/files` — `multipart/form-data` (`file`, `path?`) or JSON `{ path, content | base64, mimeType? }`. Writing to an existing path replaces it; shared files have no version history.
+- `POST /api/projects/:slug/files` — `multipart/form-data` (`file`, repeatable; `path?` for a single file, `prefix?` for a folder, `authorLabel?`) or JSON `{ path, content | base64, mimeType? }`. Writing to an existing path replaces it; shared files have no version history.
 - `DELETE /api/projects/:slug/files/<path>`
 
 Artifacts in the project refer to a file as `@project/<path>`: as a React/3D import, an HTML `src`/`href`, a Markdown image or link, or through `window.atelier.project.url(path)`.
@@ -77,7 +77,7 @@ Artifacts in the project refer to a file as `@project/<path>`: as a React/3D imp
 - `GET /api/artifacts/:idOrSlug/events?after=<seq>&events=...&agent=Agent` — Standard Server-Sent Events (`text/event-stream`) subscription stream emitting `connected`, `annotation_created`, `annotation_replied`, `annotation_resolved`, `feedback_dispatched`, and `revision_created` with `Last-Event-ID` support and 20s keepalives.
 
 ### Binary Assets & Artifact-Scoped KV
-- `POST /api/artifacts/:idOrSlug/assets` — Accepts `multipart/form-data` (`file`) or JSON `{ filename, mimeType?, base64 }` → `201 { asset }`.
+- `POST /api/artifacts/:idOrSlug/assets` — Accepts `multipart/form-data` (`file`, repeatable) or JSON `{ filename, mimeType?, base64 }` → `201 { asset, assets }`.
 - `DELETE /api/assets/:assetId` → `{ ok: true }`
 - `GET /blob/:token/:filename` — Serves binary asset with `Access-Control-Allow-Origin: *`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` (forces `Content-Disposition: attachment` for SVG/PDF).
 - `GET /api/artifacts/:idOrSlug/kv` → `{ entries: KvEntry[] }`
