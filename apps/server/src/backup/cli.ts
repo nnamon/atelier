@@ -5,6 +5,7 @@
 import { ATELIER_VERSION } from "@atelier/shared";
 import { loadConfig } from "../config.js";
 import { statfsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import {
   createSnapshot,
   pruneSnapshots,
@@ -68,7 +69,7 @@ function main(args: string[]): void {
     let bad = unreadable;
     for (const s of snapshots) {
       try {
-        verifySnapshot(dir, s, config.dataDir);
+        verifySnapshot(dir, s, tmpdir());
       } catch (err) {
         bad++;
         console.error(err instanceof Error ? err.message : err);

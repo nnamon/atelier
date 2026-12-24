@@ -381,3 +381,58 @@ describe("durability and upgrades", () => {
     expect(await tool(ctx, "project_files", { project: "nope" })).toHaveProperty("error");
   });
 });
+
+describe("uploads from disk", () => {
+  const post = async (ctx: AtelierAppContext, path: string, form: FormData) => {
+    const res = await ctx.app.request(path, { method: "POST", body: form });
+    return { status: res.status, body: (await res.json()) as any };
+  };
+  const png = (name: string, byte: number) => new File([new Uint8Array([byte])], name, { type: "image/png" });
+
+  it("stores many project files from one request under a prefix", async () => {
+    const ctx = context();
+    ctx.repo.projects.ensure("Board");
+    const form = new FormData();
+    form.set("prefix", "mood/");
+    form.set("authorLabel", "Agent");
+    for (let i = 0; i < 80; i++) form.append("file", png(`${i}.png`, i + 1));
+    const { status, body } = await post(ctx, "/api/projects/board/files", form);
+    expect(status).toBe(201);
+    expect(body.files).toHaveLength(80);
+    expect(body.file).toMatchObject({ path: "mood/0.png", authorLabel: "Agent" });
+    expect([...ctx.repo.projects.readFile("board", "mood/79.png")!.bytes]).toEqual([80]);
+  });
+
+  it("reports refused files and keeps the rest", async () => {
+    const ctx = context({ ATELIER_MAX_ASSET_BYTES: "1000" });
+    ctx.repo.projects.ensure("Board");
+    const form = new FormData();
+    form.append("file", new File([new Uint8Array(1001)], "big.png"));
+    form.append("file", png("ok.png", 1));
+    const { status, body } = await post(ctx, "/api/projects/board/files", form);
+    expect(status).toBe(400);
+    expect(body.failed.map((f: any) => f.path)).toEqual(["big.png"]);
+    expect(ctx.repo.projects.listFiles("board").map((f) => f.path)).toEqual(["ok.png"]);
+    form.set("path", "one.png");
+    expect((await post(ctx, "/api/projects/board/files", form)).body.error).toContain("prefix");
+  });
+
+  it("attaches several assets to an artifact at once", async () => {
+    const ctx = context();
+    const a = make(ctx, "Holder");
+    const form = new FormData();
+    form.append("file", png("a.png", 1));
+    form.append("file", png("b.png", 2));
+    expect((await post(ctx, `/api/artifacts/${a.slug}/assets`, form)).body.assets).toHaveLength(2);
+    expect(ctx.repo.listAssets(a.id)).toHaveLength(2);
+  });
+
+  it("tells agents how to upload from disk when a path or nothing is given", async () => {
+    const ctx = context();
+    const a = make(ctx, "Holder");
+    const byPath = await tool(ctx, "upload_asset", { idOrSlug: a.slug, localPath: "/tmp/x.png" });
+    expect(byPath.error).toContain(`http://localhost:4173/api/artifacts/${a.slug}/assets`);
+    const empty = await tool(ctx, "project_files", { project: "board", op: "put", path: "x.png" });
+    expect(empty.error).toContain("http://localhost:4173/api/projects/board/files");
+  });
+});

@@ -15,6 +15,7 @@ import {
   VisibilitySchema,
   formatFeedbackPrompt,
   normalizeFilePath,
+  type AssetItem,
 } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
 import {
@@ -42,7 +43,7 @@ import { handleMcpHttpRequest } from "../mcp/server.js";
 import { collectResources, rewriteMarkdownUrls } from "../runtime/resources.js";
 import type { BackupScheduler } from "../backup/scheduler.js";
 import { dispatchToT3Bridge } from "../t3/dispatch.js";
-import { apiError, zodError } from "./http.js";
+import { apiError, uploadBytes, uploadedFiles, zodError } from "./http.js";
 import { createProjectRouter } from "./projects.js";
 
 function effectivePublicOrigin(req: Request, config: AtelierConfig): string {
@@ -1122,20 +1123,17 @@ export function createApiRouter(
     try {
       if (contentType.includes("multipart/form-data")) {
         const form = await c.req.formData();
-        const file = form.get("file");
-        if (!(file instanceof File)) {
-          return c.json({ error: "Expected multipart field `file`" }, 400);
+        const uploads = uploadedFiles(form);
+        if (uploads.length === 0) return c.json({ error: "Expected multipart field `file`" }, 400);
+        const assets: AssetItem[] = [];
+        for (const file of uploads) {
+          const bytes = await uploadBytes(file);
+          const asset = repo.uploadAsset(c.req.param("id"), file.name || "asset.bin", file.type || undefined, bytes);
+          if (!asset) return c.json({ error: "Artifact not found" }, 404);
+          collab.broadcastEvent(asset.artifactId, "asset_updated");
+          assets.push(asset);
         }
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const asset = repo.uploadAsset(
-          c.req.param("id"),
-          file.name || "asset.bin",
-          file.type || undefined,
-          bytes
-        );
-        if (!asset) return c.json({ error: "Artifact not found" }, 404);
-        collab.broadcastEvent(asset.artifactId, "asset_updated");
-        return c.json({ asset }, 201);
+        return c.json({ asset: assets[0], assets }, 201);
       }
 
       const body = await c.req.json().catch(() => null);

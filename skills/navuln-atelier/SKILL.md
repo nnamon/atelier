@@ -44,6 +44,21 @@ When several artifacts need the same logo, dataset, or helper module, store it o
 - HTML: `<img src="@project/logo.png">` · Markdown: `![Logo](@project/logo.png)`
 - At runtime: `window.atelier.project.url("data/metrics.json")`
 
+**Files already on disk: upload with `curl`, never as base64.** Base64 in a tool call costs output tokens for every byte. One request takes many files, and the images never pass through you:
+
+```bash
+cd ./images
+args=(); for f in *.webp; do args+=(-F "file=@$f"); done
+curl -fsS -F prefix=moodboard -F authorLabel=Agent "${args[@]}" \
+  http://127.0.0.1:4173/api/projects/<project>/files     # -> @project/moodboard/<name>.webp
+```
+
+- The project must exist (`manage_project`). Keep a request under about 60 MB; split larger folders. Uploading again replaces the file.
+- The reply lists `files`, plus `failed` (with HTTP 400) if any were refused; the rest are still saved.
+- For one artifact instead of a project: `-F file=@model.glb http://127.0.0.1:4173/api/artifacts/<slug>/assets`.
+- A server in `production` mode also needs `-H "Authorization: Bearer $ATELIER_API_KEY"`.
+- `window.atelier.project.url(path)` works for both `<img src>` and `fetch()` inside the sandbox. It covers files that existed when the page loaded.
+
 Shared files have no version history: a `put` to an existing path replaces it everywhere. Use `manage_project` to give a project a one-line description.
 
 ### 2. Iterate Cleanly
