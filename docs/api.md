@@ -1,4 +1,4 @@
-# Navuln Atelier — API & Protocol Reference (v0.2.1)
+# Navuln Atelier — API & Protocol Reference (v0.3.0)
 
 This document defines the complete HTTP REST API, Streamable HTTP MCP interface, WebSocket multiplayer protocol, and `window.atelier` sandbox SDK.
 
@@ -12,7 +12,8 @@ This document defines the complete HTTP REST API, Streamable HTTP MCP interface,
 | `ATELIER_MODE=production` | Requires `HttpOnly; SameSite=Lax` owner cookie (`POST /api/auth/login`) **or** `Authorization: Bearer <ATELIER_API_KEY>` | Unauthenticated read-only access for `visibility in ('unlisted', 'public')` only; strips `project`, `threadId`, annotations | Token-gated; `Cache-Control: private, no-store` for private artifacts; tokens rotate on overwrite and when reverting to `private` |
 
 - **CORS & WebSocket Origin:** Restricted to `ATELIER_PUBLIC_URL` (plus `ATELIER_ALLOWED_ORIGINS` and local dev ports in `local` mode). Arbitrary cross-origin browser requests with credentials are rejected (`403`).
-- **Error Envelope:** All errors return JSON `{ "error": "<human-readable message>", "code"?: "<MACHINE_CODE>", "details"?: ... }`.
+- **Error Envelope:** All `/api` errors return JSON `{ "error": "<human-readable message>", "code": "<MACHINE_CODE>", "details"?: ... }`. Unknown fields in a create, update or patch body are errors, not ignored.
+- **Reference:** `GET /api/docs` returns this document and `GET /api/skill` the agent guide, both matching the running version.
 
 ---
 
@@ -25,10 +26,13 @@ This document defines the complete HTTP REST API, Streamable HTTP MCP interface,
 - `POST /api/auth/logout` → clears session cookie.
 
 ### Artifacts & Revisions (Owner Auth)
-- `GET /api/artifacts` — Query: `q` (full-text over titles, slugs, tags, and contents), `kind`, `project`, `threadId`, `visibility`, `starred=1`, `trashed=1` → `{ artifacts: ArtifactSummary[], active }`
+- `GET /api/artifacts` — Query: `limit` (max 1000), `q` (full-text over titles, slugs, tags, and contents), `kind`, `project`, `threadId`, `visibility`, `starred=1`, `trashed=1` → `{ artifacts: ArtifactSummary[], active }`
 - `POST /api/artifacts` — Body: `CreateArtifactInput` (`title`, `kind`, `content` or `files`, optional `slug`, `project`, `threadId`, `tags`, `visibility`) → `201 { artifact }` (returns `409 CONFLICT` on duplicate slug)
+- `POST /api/artifacts` as `multipart/form-data` — One or more `file` parts plus any of the fields above (`tags` comma-separated). UTF-8 text becomes source files and anything else becomes assets. `title` defaults to the first file name, and `kind` and `entryFile` are inferred. Returns a **receipt**: `201 { id, slug, version, filePaths, studioUrl, shareUrl, filesUrl, …, buildError?, warnings?, failed? }`.
+- `GET /api/artifacts/:idOrSlug/files/<path>?v=<version>` — One source file as plain text (live content unless `v` is given).
+- `PUT /api/artifacts/:idOrSlug/files/<path>?message=&authorLabel=&ifVersion=` — Replaces or adds one source file from the raw request body (`curl -T`) → receipt.
 - `GET /api/artifacts/:idOrSlug` — Query: `?v=<version>` → `{ artifact, annotations, diff, kv, presence, watchers }`. Note `artifact.latestVersion` always reports the head version while `artifact.viewingVersion` reports the inspected revision.
-- `PATCH /api/artifacts/:idOrSlug` (or `PUT`) — Partial metadata or file updates (`content`, `files`, `deleteFiles`, `replaceAll`, `title`, `project`, `threadId`, `tags`, `starred`, `message`). Flushes live human Yjs edits first and syncs deltas live.
+- `PATCH /api/artifacts/:idOrSlug` (or `PUT`) — Partial metadata or file updates (`content`, `files`, `deleteFiles`, `replaceAll`, `title`, `project`, `threadId`, `tags`, `starred`, `message`). With `ifVersion`, returns `409` unless that is still the latest version. Flushes live human Yjs edits first and syncs deltas live.
 - `POST /api/artifacts/:idOrSlug/patch` — Targeted search/replace edits `{ filePath?, edits: [{ oldStr, newStr, replaceAll? }], message? }`. Returns `409` with latest file content on conflict.
 - `DELETE /api/artifacts/:idOrSlug` → moves the artifact to Trash, where it is purged after 30 days. `?permanent=1` purges an artifact that is already in Trash.
 - `POST /api/artifacts/:idOrSlug/untrash` → `{ artifact }`
@@ -46,7 +50,12 @@ Projects are addressed by slug or name. A slug never changes when the project is
 - `GET /api/projects/:slug` · `PATCH /api/projects/:slug` (`{ name?, description? }`)
 - `DELETE /api/projects/:slug` — Removes the project and its shared files. Its artifacts stay in the library.
 - `POST /api/projects/:slug/files` — `multipart/form-data` (`file`, repeatable; `path?` for a single file, `prefix?` for a folder, `authorLabel?`) or JSON `{ path, content | base64, mimeType? }`. Writing to an existing path replaces it; shared files have no version history.
+- `POST /api/projects/:slug/files?prefix=&authorLabel=` with `Content-Type: application/zip` — Unpacks a zip, keeping its folders (2000 files, 200 MB unpacked).
+- `PUT /api/projects/:slug/files/<path>` — Stores one file from the raw request body.
+- `GET /api/projects/:slug/files/<path>` — Downloads one file.
 - `DELETE /api/projects/:slug/files/<path>`
+
+Uploads create the project if it does not exist. If some files are refused, the reply is `400` with `files` (saved) and `failed`.
 
 Artifacts in the project refer to a file as `@project/<path>`: as a React/3D import, an HTML `src`/`href`, a Markdown image or link, or through `window.atelier.project.url(path)`.
 
@@ -112,6 +121,7 @@ Endpoint: `POST /mcp` (Streamable HTTP JSON-RPC 2.0). For stdio-only harnesses, 
 | `list_projects` | List projects with descriptions and counts. |
 | `manage_project` | Create a project, or change its name or description. |
 | `project_files` | `list`, `get`, `put`, or `delete` files shared across a project as `@project/<path>`. |
+| `undelete_artifact` | Take an artifact back out of Trash. |
 | `restore_revision` | Restore a previous version into a new head revision and sync live editors. |
 | `get_diff` | Compact unified diff (`fromVersion`, `toVersion`, `additions`, `deletions`, `changedFiles`, `unified`). Defaults to latest agent revision → latest live state. |
 | `read_feedback` | Compact bundle of open comments/pinned threads, unified human edit diff, recent dispatches, and `formattedMarkdown`. |
@@ -121,6 +131,8 @@ Endpoint: `POST /mcp` (Streamable HTTP JSON-RPC 2.0). For stdio-only harnesses, 
 | `upload_asset` | Attach `.glb`, images, JSON, etc. via `base64` (MIME auto-inferred from extension; `localPath` requires `ATELIER_LOCAL_ASSET_ROOTS`). |
 | `artifact_kv` | `list`, `get`, `set`, or `delete` persisted `window.atelier.storage` keys. |
 | `set_share` | Set `private`, `unlisted`, or `public` visibility (and optional custom `slug`). |
+
+Creating, updating, patching and restoring return a receipt with `buildError` (React, 3D and TSX decks that do not compile) and `warnings` (assets, `@project/` files and relative URLs that will not load). Replies are capped at about 80,000 characters of content; larger files are listed in `omittedFiles` with a download command.
 
 Every read/write/comment tool call automatically updates live agent presence (`● T3 Agent`) with a 45s TTL—zero heartbeat or CRDT ceremony required.
 
@@ -152,7 +164,7 @@ Available automatically inside `html`, `react`, `3d`, and TSX `deck` sandboxes (
 window.atelier.artifact          // { id, slug, title, kind, version }
 window.atelier.theme             // "light" | "dark"
 window.atelier.onThemeChange(cb) // returns unsubscribe()
-window.atelier.assets.url(name)  // resolves uploaded asset filename -> CORS URL
+window.atelier.assets.url(name)  // (in HTML, `src="name"` works too) resolves uploaded asset filename -> CORS URL
 window.atelier.project.files     // { "data/readings.json": url, ... }
 window.atelier.project.url(path) // resolves a shared project file -> CORS URL
 await window.atelier.storage.get(key)

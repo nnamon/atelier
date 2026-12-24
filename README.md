@@ -224,7 +224,7 @@ Atelier exposes a **Streamable HTTP MCP** server at `/mcp` (plus a thin HTTP-pro
 - **Local / Tailscale:** `http://127.0.0.1:4173/mcp`
 - **Production VPS:** `https://atelier.yourdomain.com/mcp` with header `Authorization: Bearer <ATELIER_API_KEY>`
 
-19 MCP tools are included: `create_artifact`, `update_artifact`, `patch_artifact`, `get_artifact`, `list_artifacts`, `duplicate_artifact`, `delete_artifact`, `list_projects`, `manage_project`, `project_files`, `restore_revision`, `get_diff`, `read_feedback`, `create_annotation`, `reply_annotation`, `resolve_annotation`, `upload_asset`, `artifact_kv`, and `set_share`.
+20 MCP tools are included: `create_artifact`, `update_artifact`, `patch_artifact`, `get_artifact`, `list_artifacts`, `duplicate_artifact`, `delete_artifact`, `undelete_artifact`, `list_projects`, `manage_project`, `project_files`, `restore_revision`, `get_diff`, `read_feedback`, `create_annotation`, `reply_annotation`, `resolve_annotation`, `upload_asset`, `artifact_kv`, and `set_share`.
 
 ### 2. Install the Portable Agent Skill
 

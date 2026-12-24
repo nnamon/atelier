@@ -1,1 +1,1 @@
-export const ATELIER_VERSION = "0.2.1";
+export const ATELIER_VERSION = "0.3.0";

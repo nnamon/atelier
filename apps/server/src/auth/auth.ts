@@ -147,12 +147,12 @@ export function requireOwnerAuth(config: AtelierConfig): MiddlewareHandler {
     const origin = c.req.header("origin");
     const host = c.req.header("host");
     if (origin && !isOriginAllowed(origin, config, host)) {
-      return c.json({ error: "Cross-origin request forbidden" }, 403);
+      return c.json({ error: "Cross-origin request forbidden", code: "FORBIDDEN" }, 403);
     }
     if (isRequestAuthenticated(c, config)) {
       await next();
       return;
     }
-    return c.json({ error: "Authentication required" }, 401);
+    return c.json({ error: "Authentication required. Send `Authorization: Bearer <ATELIER_API_KEY>`.", code: "UNAUTHORIZED" }, 401);
   };
 }

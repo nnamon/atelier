@@ -76,6 +76,19 @@ export function rewriteProjectUrls(source: string, projectUrls: Record<string, s
   );
 }
 
+/** Points `src`, `href`, `poster` and CSS `url(...)` at an attached asset of that name, as Markdown does. */
+export function rewriteHtmlAssetUrls(html: string, assets: Record<string, string>): string {
+  if (Object.keys(assets).length === 0) return html;
+  return html.replace(
+    /(\s(?:src|href|poster)\s*=\s*["']|url\(\s*["']?)([^"'()\s]+)/gi,
+    (match, open: string, target: string) => {
+      const name = decode(target.replace(/^\.\//, ""));
+      const url = Object.hasOwn(assets, name) ? assets[name] : assets[name.replace(/^assets\//, "")];
+      return url ? `${open}${url}` : match;
+    }
+  );
+}
+
 /** Rewrites Markdown image/link targets that name an attached asset or a shared project file. */
 export function rewriteMarkdownUrls(source: string, resources: SandboxResources): string {
   return source.replace(/(\]\()(<?)([^)\s>]+)(>?)/g, (match, open: string, lt: string, target: string, gt: string) => {

@@ -2,7 +2,7 @@ import { zipSync, strToU8 } from "fflate";
 import { normalizeFilePath, type ArtifactDetail } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
 import { bundleReactFiles } from "./bundler.js";
-import { rewriteMarkdownUrls, rewriteProjectUrls, type SandboxResources } from "./resources.js";
+import { rewriteMarkdownUrls, rewriteHtmlAssetUrls, rewriteProjectUrls, type SandboxResources } from "./resources.js";
 
 export interface SandboxRenderOptions {
   artifact: ArtifactDetail;
@@ -701,7 +701,10 @@ export async function renderSandboxHtml(opts: SandboxRenderOptions): Promise<{
     const injectHead = `${cspTag}\n${bridge}`;
     const inlinable = { ...artifact.files };
     for (const [path, text] of Object.entries(resources.projectTexts)) inlinable[`@project/${path}`] = text;
-    let html = rewriteProjectUrls(inlineSiblingHtmlAssets(entry, inlinable), resources.projectUrls);
+    let html = rewriteHtmlAssetUrls(
+      rewriteProjectUrls(inlineSiblingHtmlAssets(entry, inlinable), resources.projectUrls),
+      resources.assets
+    );
     if (/<head[^>]*>/i.test(html)) {
       html = html.replace(/<head([^>]*)>/i, (_m, attrs: string) => `<head${attrs}>\n${injectHead}`);
     } else if (/<html[^>]*>/i.test(html)) {

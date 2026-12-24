@@ -27,6 +27,9 @@ RUN bun install --frozen-lockfile --production
 COPY --chown=bun:bun tsconfig.base.json ./
 COPY --chown=bun:bun packages/shared packages/shared
 COPY --chown=bun:bun apps/server apps/server
+# Served at /api/docs and /api/skill
+COPY --chown=bun:bun docs/api.md docs/api.md
+COPY --chown=bun:bun skills skills
 COPY --chown=bun:bun --from=builder /app/apps/web/dist /app/apps/web/dist
 
 RUN mkdir -p /data && chown bun:bun /data
