@@ -15,6 +15,8 @@ interface PreviewRow {
   viewport_width: number;
   mime_type: string;
   sha256: string;
+  /** Taken when the page may still have been loading: shown, until there is a better one. */
+  is_draft: number;
   created_at: string;
 }
 
@@ -51,7 +53,7 @@ export class PreviewStore {
     const row = this.row(artifactId, theme);
     if (!row || !existsSync(join(this.blobsDir, row.sha256))) return "any";
     const isWide = row.viewport_width >= WIDE_PX;
-    const isCurrent = row.version >= latestVersion && row.created_at >= changedAt;
+    const isCurrent = row.version >= latestVersion && row.created_at >= changedAt && !row.is_draft;
     if (isCurrent) return isWide ? null : "wide";
     return isWide ? "wide" : "any";
   }
@@ -59,17 +61,27 @@ export class PreviewStore {
   /** Returns false when the picture it would replace is the better one. */
   save(
     artifactId: string,
-    preview: { theme: Theme; version: number; viewportWidth: number; mimeType: string; bytes: Uint8Array }
+    preview: {
+      theme: Theme;
+      version: number;
+      viewportWidth: number;
+      isDraft?: boolean;
+      mimeType: string;
+      bytes: Uint8Array;
+    }
   ): boolean {
     const old = this.row(artifactId, preview.theme);
-    if (old && (old.version > preview.version || (old.viewport_width >= WIDE_PX && preview.viewportWidth < WIDE_PX))) {
-      return false;
+    if (old) {
+      const isNarrower = old.viewport_width >= WIDE_PX && preview.viewportWidth < WIDE_PX;
+      const isLessSure = old.version === preview.version && !old.is_draft && preview.isDraft;
+      if (old.version > preview.version || isNarrower || isLessSure) return false;
     }
     const sha256 = storeBlob(this.blobsDir, preview.bytes);
     this.db
       .query(
-        `INSERT OR REPLACE INTO previews (artifact_id, theme, version, viewport_width, mime_type, byte_size, sha256, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT OR REPLACE INTO previews
+           (artifact_id, theme, version, viewport_width, mime_type, byte_size, sha256, is_draft, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         artifactId,
@@ -79,6 +91,7 @@ export class PreviewStore {
         preview.mimeType,
         preview.bytes.byteLength,
         sha256,
+        preview.isDraft ? 1 : 0,
         new Date().toISOString()
       );
     if (old && old.sha256 !== sha256) this.dropFileIfUnused(old.sha256);
@@ -89,8 +102,9 @@ export class PreviewStore {
   copy(fromId: string, fromVersion: number, toId: string, toVersion: number): void {
     this.db
       .query(
-        `INSERT INTO previews (artifact_id, theme, version, viewport_width, mime_type, byte_size, sha256, created_at)
-         SELECT ?, theme, ?, viewport_width, mime_type, byte_size, sha256, ? FROM previews
+        `INSERT INTO previews
+           (artifact_id, theme, version, viewport_width, mime_type, byte_size, sha256, is_draft, created_at)
+         SELECT ?, theme, ?, viewport_width, mime_type, byte_size, sha256, is_draft, ? FROM previews
          WHERE artifact_id = ? AND version = ?`
       )
       .run(toId, toVersion, new Date().toISOString(), fromId, fromVersion);

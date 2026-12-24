@@ -7,6 +7,9 @@
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** How many of its downloads a page keeps a list of. Browsers stop at 250 unless told otherwise. */
+const MAX_LISTED = 2000;
+
 /** Remembers what each WebGL canvas drew last, because a browser clears the original once it is on screen. */
 function keepFrames() {
   const kept = new WeakMap();
@@ -63,7 +66,10 @@ function keepFrames() {
   };
 }
 
-/** Resolves once the page has loaded, is on screen, has stopped changing, and is not being used. */
+/**
+ * Waits until the page has loaded, is on screen, has stopped changing, and is not being used.
+ * @returns {Promise<boolean>} false when it was still changing after ten seconds
+ */
 async function whenSettled() {
   const once = (target, type) => new Promise((resolve) => target.addEventListener(type, resolve, { once: true }));
   let lastInput = 0;
@@ -86,45 +92,68 @@ async function whenSettled() {
       Boolean(document.getAnimations?.().some(isMoving))
     );
   };
-  for (const deadline = performance.now() + 8000; performance.now() < deadline; ) {
+  let isSettled = false;
+  for (const deadline = performance.now() + 8000; !isSettled && performance.now() < deadline; ) {
     const asked = performance.now();
     await pause(250);
     // Much later than asked: the page is still working something out.
-    if (performance.now() - asked < 500 && !isBusy()) break;
+    isSettled = performance.now() - asked < 500 && !isBusy();
   }
   while (document.visibilityState !== "visible") await once(document, "visibilitychange");
   inputs.forEach((type) => removeEventListener(type, touched, { capture: true }));
+  return isSettled;
 }
 
-/** Takes a picture of this page and hands it to `send`. With `isWideOnly`, a phone-sized window sends nothing. */
+const isSeen = (el) => {
+  const { left, top, right, bottom } = el.getBoundingClientRect();
+  const isInWindow = right > Math.max(left, 0) && bottom > Math.max(top, 0) && left < innerWidth && top < innerHeight;
+  return isInWindow && el.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) !== false;
+};
+
+/**
+ * Takes a picture of this page and hands it to `send`. With `isWideOnly`, a phone-sized window sends nothing.
+ *
+ * Nothing says for certain that a page has finished loading. When in doubt the picture is only a draft: the page is
+ * looked at again a few times, each time after a longer wait, and so it is on the next visit.
+ */
 async function sendPicture(send, isWideOnly) {
   const frames = keepFrames();
+  performance.setResourceTimingBufferSize?.(MAX_LISTED);
   const started = performance.now();
   let isUsed = false;
   for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => (isUsed = true), { capture: true, once: true });
-  for (let hasSent = false, isLast = false; !isLast; ) {
-    await whenSettled();
+  // Whether a picture was sent of the page as it opens, rather than of it loading.
+  let hasOpening = false;
+  for (let wait = 4000, isLast = false; !isLast; wait *= 2) {
+    const isSettled = await whenSettled();
     if (isWideOnly && window.innerWidth < 720) break;
-    isLast = performance.now() - started > 14000;
-    const taken = await takePicture(frames, !isLast).catch(() => null);
-    if (!taken) continue;
+    isLast = performance.now() - started > 30000;
+    const { picture, loader, isBlank, isSparse } = (await takePicture(frames).catch(() => null)) ?? {};
     // What somebody has made of the page by now does not replace how it opened.
-    if (hasSent && isUsed) break;
-    send(taken.picture);
-    hasSent = true;
-    if (!taken.isSparse) break;
-    // Perhaps this was a loading screen: look again later.
-    await pause(4000);
+    if (hasOpening && isUsed) break;
+    // The library is better off with an older picture, or none, than with a loading screen.
+    const isLoadingScreen = loader && isSparse;
+    if (picture && (!isLoadingScreen || isLast)) {
+      const isOpening = isSettled && !loader && !isBlank;
+      const isDraft = !isOpening || (isSparse && !isLast);
+      send({ ...picture, isDraft });
+      if (!isDraft) break;
+      hasOpening ||= isOpening;
+    }
+    // Look again after a while, or as soon as the loading indicator is gone.
+    const end = performance.now() + wait;
+    while (!isLast && performance.now() < end && (!loader || isSeen(loader))) await pause(250);
   }
   frames.stop();
 }
 
 /**
- * With `isPicky`, a page whose main canvas has not drawn anything yet counts as not ready.
- * @returns {Promise<{ picture: { bytes: ArrayBuffer, mimeType: string, viewportWidth: number }, isSparse: boolean } | null>}
- *   null when there is nothing to show
+ * Besides the picture, says what makes it doubtful: a visible loading indicator, a large canvas without a drawing, or
+ * little to see at all.
+ * @returns {Promise<{ picture: { bytes: ArrayBuffer, mimeType: string, viewportWidth: number }, loader: Element | null,
+ *   isBlank: boolean, isSparse: boolean } | null>} null when there is nothing to show
  */
-async function takePicture(frames, isPicky) {
+async function takePicture(frames) {
   const OUT_W = 960;
   const OUT_H = 600;
   const RATIO = OUT_W / OUT_H;
@@ -264,8 +293,8 @@ async function takePicture(frames, isPicky) {
   };
 
   const fetched = performance.getEntriesByType("resource").map((entry) => entry.name);
-  /** A stylesheet can name many images this page never needed. The browser's own list is cut off at 250. */
-  const isUsed = (url) => fetched.length >= 250 || !/^https?:/i.test(url) || fetched.includes(url.replace(/#.*$/, ""));
+  /** A stylesheet can name many images this page never needed. */
+  const isUsed = (url) => fetched.length >= MAX_LISTED || !/^https?:/i.test(url) || fetched.includes(url.replace(/#.*$/, ""));
 
   /** Replaces every `url(...)` in CSS with its data, or with nothing when it cannot be read. */
   const embedUrls = async (css, base) => {
@@ -322,10 +351,32 @@ async function takePicture(frames, isPicky) {
   await findShown(body);
   if (shown.size === 0) return null;
 
+  // ---------- Loading indicators ----------
+
+  const hasLoaderName = (el) => {
+    const names = `${el.id} ${el.getAttribute("class") ?? ""}`.replace(/([a-z])(?=[A-Z])/g, "$1 ").toLowerCase();
+    const words = names.split(/[^a-z]+/);
+    return words.some((word, i) => /^(?:pre)?load(?!ed|s$)|^spinner$/.test(word) && words[i - 1] !== "lazy");
+  };
+  let loader = null;
+  /** "Preparing the scene…": on a page with little else, that is what it is doing. */
+  let ellipsis = null;
+  for (const el of shown) {
+    if (stepIsOver()) await breathe();
+    const text = el.childElementCount === 0 && el.textContent.length < 80 ? el.textContent.trim() : "";
+    const isLoader =
+      hasLoaderName(el) || el.getAttribute("aria-busy") === "true" || /^loading(?:.*(?:…|\.{3}|%))?$/i.test(text);
+    const isWaiting = /(?:…|\.{3})$/.test(text);
+    if ((!isLoader && !isWaiting) || el.closest("a, button, label, select, textarea") || !isSeen(el)) continue;
+    if (isLoader) loader ??= el;
+    else ellipsis ??= el;
+  }
+
   const isPlain = (canvas) => {
     const { data } = draw(canvas, 16, 16).getContext("2d").getImageData(0, 0, 16, 16);
     return data.every((value, i) => Math.abs(value - data[i % 4]) < 4);
   };
+  let isBlank = false;
   /** @type {Map<Element, Promise<string>>} */
   const stills = new Map();
   for (const el of shown) {
@@ -340,7 +391,9 @@ async function takePicture(frames, isPicky) {
       if (!width || !height) continue;
       const scale = Math.min(1, Math.max(box.width, 1) / width);
       const still = draw(source, width * scale, height * scale);
-      if (isPicky && visibleArea(box) > vw * vh * 0.2 && isPlain(still)) return null;
+      // One that lets clicks through is there for effects, such as confetti.
+      const isMain = visibleArea(box) > vw * vh * 0.2 && getComputedStyle(el).pointerEvents !== "none";
+      if (isMain && isPlain(still)) isBlank = true;
       stills.set(el, encode(still).catch(() => ""));
     } catch {
       // Drawn from another site's images: the browser lets nobody read it.
@@ -804,8 +857,11 @@ async function takePicture(frames, isPicky) {
 
   const blob = await toBlob(out, canWebp ? "image/webp" : "image/jpeg", 0.84);
   if (!blob) return null;
+  const isSparse = edges < (OUT_W * OUT_H) / 100;
   return {
     picture: { bytes: await blob.arrayBuffer(), mimeType: blob.type, viewportWidth: vw },
-    isSparse: edges < (OUT_W * OUT_H) / 100,
+    loader: loader ?? (isSparse ? ellipsis : null),
+    isBlank,
+    isSparse,
   };
 }
