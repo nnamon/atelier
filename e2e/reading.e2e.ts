@@ -156,3 +156,29 @@ test("a half-written comment survives closing the panel and a reload", async ({ 
   await page.reload();
   await expect(comment).toHaveValue("Half a thought");
 });
+
+test("a comment can be about a long passage, and a reply can have several lines", async ({ atelier, page }) => {
+  const slug = await atelier.add("html", longPage());
+  const text = await open(page, `${atelier.url}/a/${slug}`);
+  await page.getByRole("button", { name: "Annotate" }).click();
+  await text.evaluate((body) => {
+    const paragraphs = body.querySelectorAll("p");
+    getSelection()!.setBaseAndExtent(paragraphs[0]!, 0, paragraphs[5]!, 1);
+  });
+  await find(text, { words: "Paragraph 3" }).click();
+  await page.getByPlaceholder("Comment on this spot").fill("Shorten this.");
+  await page.getByRole("button", { name: "Comment", exact: true }).click();
+  await page.getByRole("button", { name: "Reply" }).click();
+  const reply = page.getByPlaceholder("Write a reply");
+  await reply.fill("Two sentences:\n- one\n- two");
+  // For a Japanese word, Enter picks how it is written.
+  await reply.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  await expect(reply).toHaveValue(/- two$/);
+  await page.keyboard.press("Enter");
+  await expect(reply).toBeHidden();
+
+  type Thread = { body: string; anchor: { quote: string }; replies: { body: string }[] };
+  const { annotations } = await atelier.api<{ annotations: Thread[] }>(`/artifacts/${slug}/annotations`);
+  expect(annotations).toMatchObject([{ body: "Shorten this.", replies: [{ body: "Two sentences:\n- one\n- two" }] }]);
+  expect(annotations[0]!.anchor.quote).toMatch(/^Paragraph 1 .*…$/s);
+});

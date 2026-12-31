@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { constants, Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -133,6 +133,12 @@ CREATE TABLE IF NOT EXISTS project_files (
   UNIQUE(project_id, path)
 );
 
+-- Uploads that nothing refers to any more, and when that was noticed.
+CREATE TABLE IF NOT EXISTS unused_files (
+  name TEXT PRIMARY KEY,
+  since INTEGER NOT NULL
+) WITHOUT ROWID;
+
 -- The picture on a library card: per theme, the newest version somebody opened in a browser.
 CREATE TABLE IF NOT EXISTS previews (
   artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
@@ -205,12 +211,25 @@ function migrateColumns(db: Database): void {
   }
 }
 
+/**
+ * Until the result is called, everything written is added to the log. The backup copies the database file and then the log,
+ * and would have to begin again if the log did.
+ */
+export function keepLog(db: Database): () => void {
+  db.exec("PRAGMA wal_autocheckpoint = 0;");
+  return () => db.exec("PRAGMA wal_autocheckpoint = 1000;");
+}
+
 export function openDatabase(dbPath: string): Database {
   if (dbPath !== ":memory:") {
     mkdirSync(dirname(dbPath), { recursive: true });
   }
   const db = new Database(dbPath, { create: true });
+  // The files next to the database stay when Atelier stops. Without them it could not start again on a full disk.
+  if (dbPath !== ":memory:") db.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL, 1);
   db.exec("PRAGMA journal_mode = WAL;");
+  // One huge save should not leave its size behind.
+  db.exec("PRAGMA journal_size_limit = 16777216;");
   db.exec("PRAGMA foreign_keys = ON;");
   // FULL: an edit reported as saved survives a power cut, not only a process crash.
   db.exec("PRAGMA synchronous = FULL;");

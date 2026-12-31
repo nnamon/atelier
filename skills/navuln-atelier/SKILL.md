@@ -5,6 +5,8 @@ description: Create, edit, version, share, and collaborate on interactive artifa
 
 # Navuln Atelier — Agent Skill
 
+For Navuln Atelier 0.8.0. A server of another version has a guide that fits it: `curl -fsS http://127.0.0.1:4173/api/skill`.
+
 Navuln Atelier is a self-hosted collaborative artifact studio with built-in revision control, live Yjs CRDT multiplayer editing, universal pinned annotations/threaded comments, binary asset storage (`.glb`, images, JSON), artifact-scoped KV persistence, and safe public `/s/:slug` sharing.
 
 ## When to Use Atelier
@@ -48,7 +50,7 @@ curl --fail-with-body -sS -F file=@model.glb $A/api/artifacts/<slug>/assets
 - `curl` sends the name of a file without its folder. Pages find it all the same, unless two files share a name. Then send the path as well: `-F 'file=@css/a.css;filename=css/a.css'`.
 - Up to 50 MB a file and about 70 MB a request; a zip may unpack to 200 MB. Split anything larger.
 - Upload images before or after creating the page that uses them. `warnings` lists whatever is still missing.
-- Full HTTP reference: `curl $A/api/docs`. The latest version of this guide: `curl $A/api/skill`.
+- Full HTTP reference: `curl -fsS $A/api/docs`.
 
 ### 1. Create an Artifact
 Call `create_artifact` with:

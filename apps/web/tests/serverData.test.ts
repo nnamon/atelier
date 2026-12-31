@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { artifactLoader } from "../src/lib/artifactLoader.js";
-import { keepLoaded } from "../src/lib/serverData.js";
+import { ApiError } from "../src/lib/api.js";
+import { keepLoaded, SIGNED_OUT } from "../src/lib/serverData.js";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => cleanups.splice(0).forEach((clean) => clean()));
@@ -65,6 +66,24 @@ test("a hidden tab loads its first answer at once, and later ones when somebody 
   expect(requests).toBe(3);
   await loader.reload();
   expect(requests).toBe(4);
+});
+
+test("asks to sign in only when there is nothing to show", async () => {
+  openTab();
+  let asked = 0;
+  window.addEventListener(SIGNED_OUT, () => asked++);
+  const answers = [new ApiError("Who are you?", 401, "UNAUTHORIZED"), "text", new ApiError("Who are you?", 401, "UNAUTHORIZED")];
+  const loader = keepLoaded(async () => {
+    const answer = answers.shift();
+    if (answer instanceof Error) throw answer;
+    return answer;
+  }, () => {});
+  const counts: number[] = [];
+  while (answers.length > 0) {
+    await loader.reload();
+    counts.push(asked);
+  }
+  expect(counts).toEqual([1, 1, 1]);
 });
 
 test("an artifact is loaded again without the texts that are still the same", async () => {

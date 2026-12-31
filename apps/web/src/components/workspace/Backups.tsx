@@ -12,6 +12,7 @@ const POLL_MS = 60_000;
 function problem(s: Enabled): string | null {
   if (s.error) return "Backup failed";
   if (s.lowDisk) return "Disk almost full";
+  if (s.missing.length > 0) return `${plural(s.missing.length, "upload")} missing`;
   return null;
 }
 
@@ -107,6 +108,11 @@ const BackupDialog: React.FC<{
         {status.lowDisk && (
           <p role="alert" className="text-[var(--danger)] leading-relaxed">
             The disk is almost full. Free some space so edits and backups can still be saved.
+          </p>
+        )}
+        {status.missing.length > 0 && (
+          <p role="alert" className="text-[var(--danger)] leading-relaxed break-words">
+            Missing or damaged, and in no backup: {status.missing.join(", ")}. Upload them again.
           </p>
         )}
         <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2">

@@ -1,4 +1,4 @@
-import React, { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   hasSameFiles,
   SANDBOX_STATE_MARK,
@@ -15,10 +15,12 @@ import {
 } from "@atelier/shared";
 import { api, isTemporary, type SandboxPage } from "../lib/api.js";
 import { colorForAuthor, shortActorLabel } from "../lib/actor.js";
+import { MOD } from "../lib/format.js";
 import { stage, takeKeyboard } from "../lib/keyboard.js";
 import { addJump, entryKey, navigate, useLocation } from "../lib/nav.js";
 import { changePageStorage, loadPageStorage } from "../lib/pageStorage.js";
 import { lastPlace, openingPlace, placeOfStep, savePlace } from "../lib/places.js";
+import { usePagePrinter } from "../lib/print.js";
 import { pause, whenSeen } from "../lib/serverData.js";
 import { toast, Unreachable } from "./ui.js";
 
@@ -100,6 +102,7 @@ const PageFrame: React.FC<{ page: OpenPage; isShown: boolean }> = ({ page, isSho
       ref={ref}
       title="Navuln Atelier Sandbox"
       inert={!isShown}
+      data-noprint
       sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox allow-modals allow-pointer-lock"
       allow="fullscreen *; autoplay *; clipboard-write *; gamepad *"
       className={`absolute inset-0 w-full h-full border-0 bg-[var(--bg)] ${isShown ? "z-[1]" : ""}`}
@@ -165,6 +168,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
   const post = (page: OpenPage | undefined, msg: HostToSandboxPayload) =>
     page?.frame?.contentWindow?.postMessage({ channel: "atelier-host", nonce: page.nonce, ...msg }, "*");
   const postToAll = (msg: HostToSandboxPayload) => pagesRef.current.forEach((page) => post(page, msg));
+  const print = useCallback(() => post(pagesRef.current[0], { type: "print" }), []);
 
   // -------------------- Opening pages --------------------
 
@@ -317,6 +321,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
       }),
     highlightAnchor: (anchor) => post(pagesRef.current[0], { type: "highlight_anchor", anchor }),
   }));
+  usePagePrinter(isHidden ? null : print);
 
   // -------------------- What a page tells the studio --------------------
 
@@ -453,6 +458,8 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
       {pages.map((page, i) => (
         <PageFrame key={page.nonce} page={page} isShown={i === 0} />
       ))}
+      {/* Whoever uses the menu of the browser gets to see this. */}
+      <p className="print-only">To print this page in full, close this and press {MOD}P.</p>
 
       {!shown &&
         !problem &&

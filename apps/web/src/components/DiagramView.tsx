@@ -1,8 +1,8 @@
-import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Download, Grid2x2, Minus, Plus, RotateCcw } from "lucide-react";
 import type { AnnotationAnchor, AnnotationThread } from "@atelier/shared";
 import { sanitizeSvg } from "../lib/markdown.js";
-import { renderMermaid } from "../lib/markdownEnhance.js";
+import { drawnMermaid, renderMermaid } from "../lib/markdownEnhance.js";
 import { colorForAuthor, shortActorLabel } from "../lib/actor.js";
 
 export interface DiagramHandle {
@@ -46,7 +46,9 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
     ref
   ) => {
     const svgWrapRef = useRef<HTMLDivElement>(null);
-    const [svgMarkup, setSvgMarkup] = useState<string>("");
+    const [lastDrawn, setLastDrawn] = useState("");
+    const drawing = useMemo(() => (kind === "svg" ? sanitizeSvg(content) : null), [kind, content]);
+    const svgMarkup = drawing ?? drawnMermaid(content, theme) ?? lastDrawn;
     const [error, setError] = useState<string | null>(null);
     const stageRef = useRef<HTMLDivElement>(null);
     const [{ x, y, zoom }, setView] = useState({ x: 0, y: 0, zoom: 1 });
@@ -85,13 +87,19 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
       const measure = () => {
         const svg = svgWrapRef.current?.querySelector("svg");
         if (!svg) return setSize(null);
-        const box = svg.viewBox.baseVal;
         const fixed = (name: string) => {
           const value = svg.getAttribute(name) ?? "";
           return /^\s*[\d.]+\s*(px)?\s*$/.test(value) ? parseFloat(value) : 0;
         };
-        const width = fixed("width") || box?.width || 300;
-        const height = fixed("height") || (box?.width ? (width * box.height) / box.width : 150);
+        if (!svg.hasAttribute("viewBox")) {
+          // It would be cut off instead of getting smaller.
+          const drawn = svg.getBBox();
+          const reach = [fixed("width") || drawn.x + drawn.width || 300, fixed("height") || drawn.y + drawn.height || 150];
+          svg.setAttribute("viewBox", `0 0 ${reach.map(Math.ceil).join(" ")}`);
+        }
+        const box = svg.viewBox.baseVal;
+        const width = fixed("width") || box.width || 300;
+        const height = fixed("height") || (box.width ? (width * box.height) / box.width : 150);
         const fit = Math.min((stage.clientWidth - 48) / width, (stage.clientHeight - 110) / height);
         const scale = kind === "svg" && !fixed("width") ? fit : Math.min(1, fit);
         setSize({ width: width * Math.max(0.01, scale), height: height * Math.max(0.01, scale) });
@@ -103,17 +111,13 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
     }, [svgMarkup, kind]);
 
     useEffect(() => {
-      if (kind === "svg") {
-        setSvgMarkup(sanitizeSvg(content));
-        setError(null);
-        return;
-      }
+      if (kind === "svg") return setError(null);
 
       let cancelled = false;
       renderMermaid(content, theme)
         .then((svg) => {
           if (cancelled) return;
-          setSvgMarkup(svg);
+          setLastDrawn(svg);
           setError(null);
         })
         .catch((err) => {
@@ -272,12 +276,15 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
           /* Pins live inside the same transformed wrapper so zoom & pan never drift */
           <div
             ref={svgWrapRef}
+            data-mermaid={kind === "mermaid" ? encodeURIComponent(content) : undefined}
+            // Until it is drawn for a light theme, it may still be the one for a dark one.
+            data-drawn={kind === "mermaid" && !drawnMermaid(content, theme) ? "dark" : undefined}
             onClick={handleWrapperClick}
             style={{
               transform: `translate(${x}px, ${y}px) scale(${zoom})`,
               transformOrigin: "center center",
             }}
-            className="relative p-4 sm:p-6 shrink-0"
+            className={`diagram-sheet relative p-4 sm:p-6 shrink-0 ${size && size.width > size.height ? "print-wide" : ""}`}
           >
             <div
               style={size ?? undefined}

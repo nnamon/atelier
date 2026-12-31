@@ -1,0 +1,147 @@
+import { afterAll, describe, expect, it } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createAtelierApp } from "../src/app.js";
+import { loadConfig } from "../src/config.js";
+import { storageProblem } from "../src/db/errors.js";
+import { holdDataFolder } from "../src/start.js";
+
+const root = mkdtempSync(join(tmpdir(), "atelier-start-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+const folder = (name: string) => {
+  mkdirSync(join(root, name), { recursive: true });
+  return join(root, name);
+};
+
+describe("settings", () => {
+  it("does not start with less than somebody asked for", () => {
+    const cases: Array<[Record<string, string>, string]> = [
+      // Without this, a typo here means a server that anybody can use.
+      [{ ATELIER_MODE: "prod" }, 'ATELIER_MODE must be local or production, not "prod".'],
+      [{ ATELIER_MODE: "production" }, "ATELIER_MODE=production needs an ATELIER_OWNER_SECRET"],
+      [{ ATELIER_MODE: "production", ATELIER_OWNER_SECRET: "replace-with-long-random-secret" }, "ATELIER_OWNER_SECRET is still the example"],
+      [{ ATELIER_SANDBOX_OFFLINE: "maybe" }, "ATELIER_SANDBOX_OFFLINE must be true or false"],
+      [{ ATELIER_PORT: "abc" }, "ATELIER_PORT must be a number up to 65535"],
+      [{ ATELIER_PUBLIC_URL: "atelier.test:4173" }, "ATELIER_PUBLIC_URL must start with http:// or https://"],
+      [{ ATELIER_PUBLIC_URL: "https://atelier.test/tools/" }, "ATELIER_PUBLIC_URL must be an address without a path"],
+      [{ ATELIER_ALLOWED_ORIGINS: "http://a.test, b.test:4173" }, 'must start with http:// or https://, not "b.test:4173".'],
+      [{ ATELIER_ALLOWED_CDNS: `https://esm.sh "https://b.test"` }, 'must be addresses such as https://esm.sh, separated by spaces, not ""https://b.test"".'],
+      [{ ATELIER_T3_DISPATCH_URL: "bridge.test/hook" }, "ATELIER_T3_DISPATCH_URL must start with http:// or https://"],
+      [{ ATELIER_MAX_ASSET_BYTES: "200MB" }, "ATELIER_MAX_ASSET_BYTES must be a number of bytes"],
+      [{ ATELIER_BACKUP_INTERVAL_MINUTES: "0" }, "ATELIER_BACKUP_INTERVAL_MINUTES must be a number from 1 to 10080"],
+    ];
+    for (const [env, message] of cases) expect(() => loadConfig(env)).toThrow(message);
+  });
+
+  it("understands the usual ways to write them", () => {
+    const secret = { ATELIER_OWNER_SECRET: "s" };
+    expect(loadConfig({ ATELIER_MODE: " Production ", ...secret }).mode).toBe("production");
+    expect(loadConfig({ ATELIER_MODE: "" }).mode).toBe("local");
+    for (const yes of ["true", "TRUE", "1", "yes", "on"]) expect(loadConfig({ ATELIER_SANDBOX_OFFLINE: yes }).sandboxOffline).toBe(true);
+    for (const no of ["", "false", "0", "no", "Off"]) expect(loadConfig({ ATELIER_SANDBOX_OFFLINE: no }).sandboxOffline).toBe(false);
+    for (const url of ["http://Atelier.test/", " http://atelier.test:80 "]) {
+      expect(loadConfig({ ATELIER_PUBLIC_URL: url }).publicUrl).toBe("http://atelier.test");
+    }
+    const { allowedOrigins } = loadConfig({ ATELIER_MODE: "production", ATELIER_ALLOWED_ORIGINS: "http://a.test:4173/,https://b.test/x http://c.test", ...secret });
+    expect(allowedOrigins).toEqual(["http://localhost:4173", "http://a.test:4173", "https://b.test", "http://c.test"]);
+    for (const sites of ["https://esm.sh https://b.test/npm/", "esm.sh, b.test/npm/", "https://esm.sh; b.test/npm/"]) {
+      expect(loadConfig({ ATELIER_ALLOWED_CDNS: sites }).allowedCdns).toEqual(["https://esm.sh", "https://b.test/npm/"]);
+    }
+  });
+});
+
+describe("starting", () => {
+  const run = (env: Record<string, string>) =>
+    Bun.spawn([process.execPath, "run", join(import.meta.dir, "../src/index.ts")], {
+      env: { ...process.env, ATELIER_MODE: "local", ATELIER_BACKUP_DIR: "", ATELIER_PORT: "0", ...env },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  const started = async (server: ReturnType<typeof run>) => {
+    const { value } = await server.stdout.getReader().read();
+    expect(new TextDecoder().decode(value)).toContain("listening on");
+  };
+
+  it("says in one line why it can't", async () => {
+    const taken = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+    writeFileSync(join(root, "a-file"), "");
+    writeFileSync(join(folder("damaged"), "atelier.db"), "This is not a database.".repeat(500));
+    const cases: Array<[Record<string, string>, string]> = [
+      [{ ATELIER_DATA_DIR: join(root, "a-file") }, "a-file is not a folder."],
+      [{ ATELIER_DATA_DIR: folder("damaged") }, `atelier.db is damaged. "Backups" in the README says how to restore one.`],
+      [{ ATELIER_DATA_DIR: folder("port"), ATELIER_PORT: String(taken.port) }, `port ${taken.port} of 127.0.0.1 is in use. ATELIER_PORT sets another one.`],
+    ];
+    const outcomes = await Promise.all(
+      cases.map(async ([env]) => {
+        const server = run(env);
+        return { code: await server.exited, output: await new Response(server.stderr).text() };
+      })
+    );
+    taken.stop();
+    cases.forEach(([, message], i) => {
+      expect(outcomes[i]).toEqual({ code: 1, output: expect.stringMatching(/^\[atelier\] could not start: .*\n$/) });
+      expect(outcomes[i]!.output).toContain(message);
+    });
+  });
+
+  it("keeps a second Atelier off the data folder until the first one is gone, however it goes", async () => {
+    const dir = folder("shared");
+    const server = run({ ATELIER_DATA_DIR: dir });
+    await started(server);
+    expect(() => holdDataFolder(dir, 0)).toThrow(`another Atelier is using ${dir}`);
+    server.kill("SIGKILL");
+    await server.exited;
+    const release = holdDataFolder(dir);
+    expect(() => holdDataFolder(dir, 0)).toThrow();
+    release();
+    holdDataFolder(dir, 0)();
+  });
+
+  it("does so where file locks don't work, as in folders that Docker Desktop shares", async () => {
+    const dir = folder("lockless");
+    const files = () => readdirSync(dir).filter((name) => /^atelier\.(running|question)$/.test(name));
+    const server = run({ ATELIER_DATA_DIR: dir });
+    await started(server);
+    // With a lock of its own, the second one can't see that the first one has one too.
+    const unlock = () => rmSync(join(dir, "atelier.lock"));
+    unlock();
+    const asked = performance.now();
+    expect(() => holdDataFolder(dir, 0)).toThrow(`another Atelier is using ${dir}`);
+    expect(performance.now() - asked).toBeLessThan(2500);
+    expect(files()).toEqual(["atelier.running"]);
+
+    server.kill("SIGKILL");
+    await server.exited;
+    unlock();
+    holdDataFolder(dir, 0)();
+    expect(files()).toEqual([]);
+
+    const next = run({ ATELIER_DATA_DIR: dir });
+    await started(next);
+    next.kill("SIGTERM");
+    await next.exited;
+    expect(files()).toEqual([]);
+  }, 20_000);
+
+  it("lets only one of two in that start at the same time after a crash", async () => {
+    const dir = folder("both");
+    writeFileSync(join(dir, "atelier.running"), "gone 1");
+    const hold = `
+      import { rmSync } from "node:fs";
+      import { holdDataFolder } from ${JSON.stringify(join(import.meta.dir, "../src/start.ts"))};
+      rmSync(${JSON.stringify(join(dir, "atelier.lock"))}, { force: true });
+      try { holdDataFolder(${JSON.stringify(dir)}, 200); console.log("in"); setTimeout(() => {}, 4000); } catch { console.log("out"); }`;
+    const starts = [0, 1, 2].map(() => Bun.spawn([process.execPath, "-e", hold], { stdout: "pipe" }));
+    const outcomes = await Promise.all(starts.map((start) => new Response(start.stdout).text()));
+    expect(outcomes.map((text) => text.trim()).sort()).toEqual(["in", "out", "out"]);
+  }, 20_000);
+
+  it("leaves what it needs to start on a full disk", () => {
+    const dir = folder("full");
+    createAtelierApp(loadConfig({ ATELIER_DATA_DIR: dir })).close();
+    // SQLite makes these when they are missing, and there would be no room for them.
+    for (const suffix of ["-wal", "-shm"]) expect(existsSync(join(dir, `atelier.db${suffix}`))).toBe(true);
+    expect(storageProblem({ code: "SQLITE_IOERR_SHMSIZE" })).toBe("the disk is full");
+  });
+});

@@ -1,25 +1,10 @@
-import type { ArtifactKind } from "@atelier/shared";
+import { ARTIFACT_EXTENSIONS, decodeText, kindOfFile, type ArtifactKind } from "@atelier/shared";
 import { toast } from "../components/ui.js";
 import { getOrCreateSessionActor } from "./actor.js";
 import { api } from "./api.js";
 import { errorMessage, plural } from "./format.js";
 
-const KIND_BY_EXT: Record<string, ArtifactKind> = {
-  md: "markdown",
-  markdown: "markdown",
-  txt: "markdown",
-  html: "html",
-  htm: "html",
-  tsx: "react",
-  jsx: "react",
-  svg: "svg",
-  mmd: "mermaid",
-  mermaid: "mermaid",
-};
-
-export const IMPORT_ACCEPT = Object.keys(KIND_BY_EXT)
-  .map((e) => `.${e}`)
-  .join(",");
+export const IMPORT_ACCEPT = ARTIFACT_EXTENSIONS.join(",");
 
 function titleFor(name: string, content: string, kind: ArtifactKind): string {
   const inner =
@@ -37,13 +22,13 @@ export async function importFiles(files: File[], project?: string): Promise<stri
   const created: string[] = [];
   const skipped: string[] = [];
   for (const file of files) {
-    const kind = KIND_BY_EXT[file.name.split(".").pop()?.toLowerCase() ?? ""];
+    const kind = kindOfFile(file.name);
     if (!kind) {
       skipped.push(file.name);
       continue;
     }
     try {
-      const content = await file.text();
+      const content = decodeText(new Uint8Array(await file.arrayBuffer())) ?? (await file.text());
       const { artifact } = await api.createArtifact({
         title: titleFor(file.name, content, kind),
         kind,

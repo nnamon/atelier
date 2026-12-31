@@ -71,6 +71,9 @@ export class ApiError extends Error {
   }
 }
 
+/** The server doesn't know this browser, or no longer does. */
+export const isSignedOut = (err: unknown): boolean => err instanceof ApiError && err.code === "UNAUTHORIZED";
+
 /** Whether the same request may work in a moment: there is no connection, or the server is just starting. */
 export const isTemporary = (err: unknown): boolean =>
   err instanceof ApiError && (err.status === null || [502, 503, 504].includes(err.status));
@@ -103,6 +106,8 @@ async function send(url: string, init: RequestInit): Promise<{ res: Response; te
   return { res, text: await res.text() };
 }
 
+const LOGIN = "/api/auth/login";
+
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   const options: RequestInit = {
     credentials: "include",
@@ -125,7 +130,10 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     const error = data?.error;
     const message = typeof error === "string" ? error : error ? JSON.stringify(error) : `HTTP ${res.status}`;
-    throw new ApiError(message, res.status, data?.code);
+    const failure = new ApiError(message, res.status, data?.code);
+    // The server's own words are for agents.
+    if (isSignedOut(failure) && url !== LOGIN) failure.message = "You're signed out. Sign in from another tab, then try again.";
+    throw failure;
   }
   return data as T;
 }
@@ -150,7 +158,7 @@ export const api = {
     return session;
   },
   login: (secret: string) =>
-    reqJson<{ ok: boolean; authenticated: boolean }>("/api/auth/login", {
+    reqJson<{ ok: boolean; authenticated: boolean }>(LOGIN, {
       method: "POST",
       body: JSON.stringify({ secret }),
     }),

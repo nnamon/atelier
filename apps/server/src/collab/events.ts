@@ -48,7 +48,6 @@ interface Subscriber {
   onEvent: (event: ArtifactEventRecord) => void;
 }
 
-const MAX_CATCH_UP = 100;
 const EVENT_RETENTION_DAYS = 90;
 
 interface EventRow {
@@ -97,7 +96,9 @@ export class ArtifactEventBus {
   private readonly subscribers = new Map<string, Set<Subscriber>>();
   private readonly workspaceListeners = new Set<() => void>();
 
-  constructor(private readonly db: Database) {
+  constructor(private readonly db: Database) {}
+
+  cleanUp(): void {
     const cutoff = new Date(Date.now() - EVENT_RETENTION_DAYS * 86_400_000).toISOString();
     this.db.query(`DELETE FROM events WHERE created_at < ?`).run(cutoff);
   }
@@ -118,23 +119,26 @@ export class ArtifactEventBus {
     return last ?? this.maxSeq();
   }
 
+  /** Where a watcher goes on: after the event that it says it saw last, or else from now on. */
+  positionOf(artifactId: string, after: string | undefined): number {
+    if (after === undefined || !/^\d+$/.test(after)) return this.getCursor(artifactId);
+    // A cursor from another database can be higher than any here. That watcher would never hear anything again.
+    return Math.min(Number(after), this.maxSeq());
+  }
+
   getSince(
     artifactId: string,
-    afterSeq: number,
+    after: number,
     types: ReadonlySet<ArtifactEventType>,
     includeAgent: boolean
   ): ArtifactEventRecord[] {
-    // A cursor from another database (or from before events were durable) can exceed every known
-    // sequence number; without the clamp that watcher would never catch up again.
-    const after = Math.min(afterSeq, this.maxSeq());
     return this.db
       .query<EventRow, [string, number]>(
         `SELECT * FROM events WHERE artifact_id = ? AND seq > ? ORDER BY seq`
       )
       .all(artifactId, after)
       .map(mapEvent)
-      .filter((ev) => types.has(ev.type) && (includeAgent || ev.authorType !== "agent"))
-      .slice(-MAX_CATCH_UP);
+      .filter((ev) => types.has(ev.type) && (includeAgent || ev.authorType !== "agent"));
   }
 
   /** Workspace views refetch on this ping; it carries no data and is never persisted. */

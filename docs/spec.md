@@ -265,8 +265,9 @@ Backed by **SQLite (`bun:sqlite` + Drizzle ORM, WAL mode, foreign keys enforced)
 
 ### Single-Container Docker Architecture
 - **Image:** Multi-stage `Dockerfile` on `oven/bun` (builds React/Vite static UI into `dist/web`, runs unified Bun server serving UI + REST + WS + `/mcp` + `/assets`).
-- **Persistence:** Single mounted volume `/data` containing `atelier.db` and `/data/blobs/`. Live edits are saved after 4 s idle, every 15 s while typing, and on shutdown.
-- **Backups (optional, off by default):** `ATELIER_BACKUP_DIR` turns on verified, pruned snapshots (`apps/server/src/backup/`), taken in a separate process.
+- **Persistence:** Single mounted volume `/data` containing `atelier.db` and `/data/blobs/`. Live edits are saved after 4 s idle, every 15 s while typing, and on shutdown. Only one Atelier at a time can use a data folder. The second one is kept out by a lock (`atelier.lock`), or, where file locks don't work, by the first one's answer (`atelier.running`).
+- **Clean-up:** Hourly. What was in Trash for 30 days is purged, and so are texts that no version has. An uploaded file goes a week after the last thing that used it.
+- **Backups (optional, off by default):** `ATELIER_BACKUP_DIR` turns on verified, pruned snapshots (`apps/server/src/backup/`), taken in a separate process, which copies the database without opening it. A snapshot is the database without its texts. Those and the uploads are stored once for all snapshots, under their hash in `blobs/`.
 - **Local Dev Speed:** Runs identically via `docker compose up` OR native `bun run dev` on macOS (sub-second startup, zero native compilation).
 
 ### Two Clean Operating Modes

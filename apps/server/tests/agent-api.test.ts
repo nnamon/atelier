@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zipSync, strToU8 } from "fflate";
+import { ATELIER_VERSION } from "@atelier/shared";
 import { createAtelierApp, type AtelierAppContext } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 
@@ -85,6 +86,13 @@ describe("files on disk", () => {
     expect(await make(["data.json", "notes.md"])).toMatchObject({ kind: "markdown", entryFile: "notes.md", title: "data.json" });
     expect(await make(["util.ts", "Chart.tsx", "App.tsx"])).toMatchObject({ kind: "react", entryFile: "App.tsx" });
     expect(await make(["talk.md"], { kind: "deck" })).toMatchObject({ kind: "deck", entryFile: "talk.md" });
+    // The same names as when they are dropped on the library.
+    for (const name of ["notes.txt", "NOTES.MARKDOWN"]) expect(await make([name])).toMatchObject({ kind: "markdown", entryFile: name });
+    expect(await make(["flow.mermaid"])).toMatchObject({ kind: "mermaid", entryFile: "flow.mermaid" });
+    // A `.txt` that comes with a page is not the page.
+    expect(await make(["robots.txt", "page.html"])).toMatchObject({ kind: "html", entryFile: "page.html" });
+    expect(await make(["constructor", "md"])).toMatchObject({ kind: "html", entryFile: "constructor" });
+    expect(await make(["requirements.txt", "main.py"])).toMatchObject({ kind: "markdown", entryFile: "requirements.txt" });
     expect((await make(["a.html"], { kind: "nope" })).error).toContain("kind");
     expect((await make(["a.html"], { titel: "x" })).error).toContain("titel");
   });
@@ -189,9 +197,26 @@ describe("telling agents what went wrong", () => {
   });
 
   it("names the very value it refuses", async () => {
-    const reply = await call(context(), "POST", "/api/artifacts", { title: "A", content: "x", tags: ["fine", "x".repeat(41)] });
+    const reply = await call(context(), "POST", "/api/artifacts", { title: "A", content: "x", tags: ["fine", ""] });
     expect(reply.status).toBe(400);
     expect(reply.body.error).toStartWith("tags.1: ");
+  });
+
+  it("shortens what only describes the rest, and keeps comments whole", async () => {
+    const ctx = context();
+    const long = `${"word ".repeat(1000)}end`;
+    const cut = (chars: number) => `${long.slice(0, chars - 1)}…`;
+    const { id } = await tool(ctx, "create_artifact", { title: long, content: "<p>x</p>", tags: [long], message: long, authorLabel: long });
+    expect(ctx.repo.getArtifact(id)).toMatchObject({ title: cut(200), tags: [cut(40)] });
+    expect(ctx.repo.getArtifact(id)!.revisions[0]).toMatchObject({ message: cut(2000), authorLabel: cut(80) });
+    // An emoji is never cut in half.
+    const { body } = await call(ctx, "PATCH", `/api/artifacts/${id}`, { title: `${"x".repeat(198)}🎨🎨` });
+    expect(body.artifact.title).toBe(`${"x".repeat(198)}…`);
+
+    const comment = (words: string) =>
+      call(ctx, "POST", `/api/artifacts/${id}/annotations`, { body: words, anchor: { type: "element", selector: "p", quote: long } });
+    expect((await comment(long)).body.annotation).toMatchObject({ body: long, anchor: { quote: cut(500) } });
+    expect(await comment("x".repeat(100_001))).toMatchObject({ status: 400, body: { error: "body: Can have up to 100,000 characters" } });
   });
 
   it("answers every failure with a message and a code", async () => {
@@ -298,6 +323,8 @@ describe("trash and reference", () => {
     const skill = await ctx.app.request("http://my.host:9/api/skill");
     const text = await skill.text();
     expect(text).toContain("A=http://my.host:9 ");
+    // Agents have copies of it, and need to see when one is out of date.
+    expect(text).toContain(`For Navuln Atelier ${ATELIER_VERSION}.`);
     expect(text).not.toContain("127.0.0.1:4173");
     expect((await call(ctx, "GET", "/api/docs")).text).toContain("REST API");
   });

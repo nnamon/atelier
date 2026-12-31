@@ -14,6 +14,8 @@ export { expect };
  */
 const HOST = { chromium: "atelier.test", firefox: "atelier.test", webkit: "127.0.0.1" };
 
+export const OWNER_SECRET = "owner-secret";
+
 /** A server with a library of its own, which a test can fill, stop, and start again. */
 class Atelier {
   readonly url: string;
@@ -29,13 +31,15 @@ class Atelier {
     this.url = `http://${host}:${port}`;
   }
 
-  async start(): Promise<void> {
+  /** In production mode people have to sign in. */
+  async start(mode: "local" | "production" = "local"): Promise<void> {
     this.server = spawn("bun", ["run", "apps/server/src/index.ts"], {
       cwd: this.root,
       stdio: ["ignore", "ignore", "inherit"],
       env: {
         ...process.env,
-        ATELIER_MODE: "local",
+        ATELIER_MODE: mode,
+        ATELIER_OWNER_SECRET: OWNER_SECRET,
         ATELIER_HOST: "127.0.0.1",
         ATELIER_PORT: String(this.port),
         ATELIER_PUBLIC_URL: this.url,
@@ -57,7 +61,7 @@ class Atelier {
   async api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
     const response = await fetch(`http://127.0.0.1:${this.port}/api${path}`, {
       method,
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", authorization: `Bearer ${OWNER_SECRET}` },
       body: JSON.stringify(body),
     });
     if (!response.ok) throw new Error(`${method} ${path}: ${await response.text()}`);
@@ -65,7 +69,7 @@ class Atelier {
   }
 
   /** Adds an artifact that anyone with the link can see, and returns its slug. */
-  async add(kind: "markdown" | "html" | "deck", content: string, more: Record<string, unknown> = {}): Promise<string> {
+  async add(kind: "markdown" | "html" | "deck" | "svg", content: string, more: Record<string, unknown> = {}): Promise<string> {
     const slug = `${kind}-${++this.count}`;
     await this.api("/artifacts", "POST", { slug, title: slug, kind, content, visibility: "unlisted", ...more });
     return slug;

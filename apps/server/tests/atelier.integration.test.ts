@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -607,6 +607,47 @@ describe("Navuln Atelier Production Integration Suite", () => {
       { authorization: "Bearer agent-bearer-token-999" }
     );
     expect(blockedLocal.result?.isError).toBe(true);
+  });
+
+  it("keeps people signed in who come back within 30 days", async () => {
+    const { app } = createTestContext({ ATELIER_MODE: "production", ATELIER_OWNER_SECRET: "owner-secret" });
+    const start = Date.now();
+    const clock = spyOn(Date, "now");
+    const onDay = (day: number) => clock.mockImplementation(() => start + day * 86_400_000);
+    const visit = async (cookie: string) => {
+      const res = await app.request("/api/auth/session", { headers: { cookie } });
+      const { authenticated } = (await res.json()) as { authenticated: boolean };
+      return { authenticated, cookie: res.headers.get("set-cookie")?.split(";")[0] };
+    };
+    try {
+      onDay(0);
+      const login = await app.request("/api/auth/login", { method: "POST", body: JSON.stringify({ secret: "owner-secret" }) });
+      const first = login.headers.get("set-cookie")!.split(";")[0]!;
+      onDay(20);
+      const second = await visit(first);
+      expect(second.authenticated).toBe(true);
+      onDay(40);
+      expect(await visit(first)).toEqual({ authenticated: false, cookie: undefined });
+      expect((await visit(second.cookie!)).authenticated).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("limits login attempts per address that the proxy saw, whatever the caller claims", async () => {
+    const { app } = createTestContext({ ATELIER_MODE: "production", ATELIER_OWNER_SECRET: "owner-secret" });
+    const attempt = async (address: string, claimed: number) =>
+      (
+        await app.request("/api/auth/login", {
+          method: "POST",
+          headers: { "x-forwarded-for": `10.9.9.${claimed}, ${address}` },
+          body: JSON.stringify({ secret: "guess" }),
+        })
+      ).status;
+    const statuses = [];
+    for (let i = 0; i < 12; i++) statuses.push(await attempt("203.0.113.7", i));
+    expect(statuses).toEqual([...Array(10).fill(401), 429, 429]);
+    expect(await attempt("203.0.113.8", 1)).toBe(401);
   });
 
   it("supports agent event subscriptions (/wait long-poll + /events SSE + cursor catch-up + Inform Agent)", async () => {

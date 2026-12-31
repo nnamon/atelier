@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  decodeText,
   diffInlineTokens,
   diffLines,
   mergeFiles,
@@ -24,6 +25,26 @@ const apply = (text: string, splices: Splice[]) =>
 
 const longDocument = (lines: number) =>
   Array.from({ length: lines }, (_, i) => `Line ${i} has some words in it.`).join("\n") + "\n";
+
+test("text files are read in the encodings that programs on Windows still use", () => {
+  const latin = (text: string) => new Uint8Array(Buffer.from(text, "latin1"));
+  const utf16 = (text: string) => new Uint8Array(Buffer.from(`\ufeff${text}`, "utf16le"));
+  const cases: Array<[Uint8Array, string | null]> = [
+    [new TextEncoder().encode("naïve “text” 😀"), "naïve “text” 😀"],
+    [new TextEncoder().encode("\ufeffa,b\r\n"), "a,b\r\n"],
+    [new Uint8Array(), ""],
+    [utf16("Größe 😀"), "Größe 😀"],
+    [utf16("Größe").map((_, i, all) => all[i ^ 1]!), "Größe"],
+    [latin("Gr\xf6\xdfe; 5\x80; \x93quoted\x94; caf\xe9"), "Größe; 5€; “quoted”; café"],
+    [latin('<meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1"><p>caf\xe9'), '<meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1"><p>café'],
+    [latin('<meta charset="no-such-thing"><p>caf\xe9'), '<meta charset="no-such-thing"><p>café'],
+    // The start of a PNG, of a JPEG without its zero bytes, and UTF-8 that was cut off.
+    [latin("\x89PNG\r\n\x1a\n\0\0\0\rIHDR"), null],
+    [latin("\xff\xd8\xff\xe0\x10JFIF\x01\x02"), null],
+    [new TextEncoder().encode("naïve “text” 😀").subarray(0, -2), null],
+  ];
+  for (const [bytes, text] of cases) expect(decodeText(bytes)).toBe(text);
+});
 
 describe("small replacements", () => {
   test("two changes far apart in a long document leave everything between them alone", () => {

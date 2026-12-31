@@ -15,6 +15,17 @@ for (const type of ["dragover", "drop"] as const) {
   });
 }
 
+// While somebody picks a word with an input method, as for Japanese, Enter and Escape are part of that and must not send or
+// close anything. Safari only says so by the number of the key. The editor takes care of it by itself.
+window.addEventListener(
+  "keydown",
+  (e) => {
+    const isPicking = e.isComposing || e.keyCode === 229;
+    if (isPicking && !(e.target as Element).closest?.(".cm-editor")) e.stopImmediatePropagation();
+  },
+  true
+);
+
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <App />

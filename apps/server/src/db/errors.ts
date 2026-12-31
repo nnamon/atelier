@@ -43,13 +43,24 @@ export class PatchConflictError extends Error {
   }
 }
 
+export const codeOf = (err: unknown) => String((err as { code?: unknown } | null)?.code ?? "");
+
 /** Why the data folder could not be written, for people to read. Null when that is not what went wrong. */
 export function storageProblem(err: unknown): string | null {
-  const code = String((err as { code?: unknown } | null)?.code ?? "");
-  if (/^(ENOSPC|EDQUOT|SQLITE_FULL)/.test(code)) return "the disk is full";
+  const code = codeOf(err);
+  // The last one is a file that SQLite needs while a database is open.
+  if (/^(ENOSPC|EDQUOT|SQLITE_FULL|SQLITE_IOERR_SHMSIZE)/.test(code)) return "the disk is full";
   if (/^(EROFS|EACCES|EPERM|SQLITE_READONLY|SQLITE_CANTOPEN)/.test(code)) return "the data folder is read-only";
   if (/^(EIO|SQLITE_IOERR|SQLITE_CORRUPT)/.test(code)) return "the disk reported an error";
   return null;
+}
+
+/** The same for whoever looks after the server, who needs to know where, and which user was kept out. */
+export function folderProblem(err: unknown, folder: string): string | null {
+  const isForbidden = /^(EACCES|EPERM|SQLITE_CANTOPEN)/.test(codeOf(err));
+  if (isForbidden) return `user ${process.getuid?.() ?? ""} may not write to ${folder}`;
+  const problem = storageProblem(err);
+  return problem && `${problem}: ${folder}`;
 }
 
 /** What to tell whoever wanted something saved. A disk error's own text names internal files and explains nothing. */

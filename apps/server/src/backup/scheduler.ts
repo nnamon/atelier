@@ -1,13 +1,13 @@
-import { existsSync, statfsSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import type { BackupStatus } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
 import type { RunSummary } from "./cli.js";
 import type { SnapshotKind } from "./store.js";
 
-const CLI = new URL("./cli.ts", import.meta.url).pathname;
+const CLI = fileURLToPath(new URL("./cli.ts", import.meta.url));
 const RUN_TIMEOUT_MS = 10 * 60_000;
 const UPGRADE_TIMEOUT_MS = 2 * 60_000;
-const LOW_DISK_BYTES = 1024 ** 3;
 
 function command(config: AtelierConfig, kind: SnapshotKind) {
   return {
@@ -23,12 +23,13 @@ function command(config: AtelierConfig, kind: SnapshotKind) {
   };
 }
 
-/** Saves the database as the previous version left it. Must run before migrations touch it. */
-export function backupBeforeUpgrade(config: AtelierConfig): void {
+/** Saves the database as the previous version left it. Must run before the app opens it, which changes its tables. */
+export async function backupBeforeUpgrade(config: AtelierConfig): Promise<void> {
   if (!config.backupDir || !existsSync(config.dbPath)) return;
   try {
-    const run = Bun.spawnSync({ ...command(config, "upgrade"), timeout: UPGRADE_TIMEOUT_MS });
-    if (!run.success) throw new Error(run.stderr.toString().trim() || "timed out");
+    const child = Bun.spawn({ ...command(config, "upgrade"), timeout: UPGRADE_TIMEOUT_MS });
+    const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    if (code !== 0) throw new Error(stderr.trim() || "timed out");
   } catch (err) {
     // A broken backup folder must not keep Atelier from starting; the app shows the failure.
     console.error("[atelier] backup before upgrade failed:", err instanceof Error ? err.message : err);
@@ -37,16 +38,18 @@ export function backupBeforeUpgrade(config: AtelierConfig): void {
 
 export class BackupScheduler {
   private running: Promise<void> | null = null;
+  private next: Promise<void> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private child: ReturnType<typeof Bun.spawn> | null = null;
   private summary: RunSummary | null = null;
   private lastSuccessAt: string | null = null;
   private lastError: string | null = null;
+  private isStopped = false;
 
   constructor(
     private readonly config: AtelierConfig,
-    /** Writes unsaved live edits to the database first. */
-    private readonly beforeRun: () => void
+    /** Gets the database ready to be copied, with what is typed but not saved yet. The result is called afterwards. */
+    private readonly prepare: () => () => void
   ) {}
 
   start(): void {
@@ -56,20 +59,29 @@ export class BackupScheduler {
     void this.run("scheduled");
   }
 
+  /** After this the database may be closed. */
   stop(): void {
+    this.isStopped = true;
     if (this.timer) clearInterval(this.timer);
     this.child?.kill();
   }
 
-  /** Joins a run already in progress. Failures are kept for `status`, never thrown. */
+  /** Failures are kept for `status`, never thrown. */
   run(kind: SnapshotKind): Promise<void> {
-    this.running ??= this.execute(kind).finally(() => (this.running = null));
-    return this.running;
+    if (!this.running) return (this.running = this.execute(kind).finally(() => (this.running = null)));
+    if (kind === "scheduled") return this.running;
+    // The one in progress may have missed the latest changes.
+    this.next ??= this.running.then(() => {
+      this.next = null;
+      return this.run(kind);
+    });
+    return this.next;
   }
 
   private async execute(kind: SnapshotKind): Promise<void> {
+    let finish: (() => void) | null = null;
     try {
-      this.beforeRun();
+      finish = this.prepare();
       const child = Bun.spawn({ ...command(this.config, kind), timeout: RUN_TIMEOUT_MS });
       this.child = child;
       const [code, stdout, stderr] = await Promise.all([
@@ -86,16 +98,16 @@ export class BackupScheduler {
       console.error("[atelier] backup failed:", this.lastError);
     } finally {
       this.child = null;
+      if (!this.isStopped) finish?.();
     }
   }
 
   status(): BackupStatus {
     const dir = this.config.backupDir;
     if (!dir) return { enabled: false };
-    const freeBytes = Math.min(freeSpace(this.config.dataDir), this.summary?.freeBytes ?? Infinity);
     return {
       enabled: true,
-      running: this.running !== null,
+      running: (this.running ?? this.next) !== null,
       // Includes runs that found nothing new: they prove the newest snapshot is current.
       lastBackupAt: this.lastSuccessAt,
       error: this.lastError,
@@ -103,17 +115,9 @@ export class BackupScheduler {
       oldestAt: this.summary?.oldestAt ?? null,
       folder: dir,
       intervalMinutes: this.config.backupIntervalMinutes,
-      freeBytes: Number.isFinite(freeBytes) ? freeBytes : null,
-      lowDisk: freeBytes < LOW_DISK_BYTES,
+      freeBytes: this.summary?.freeBytes ?? null,
+      lowDisk: this.summary?.lowDisk ?? false,
+      missing: this.summary?.missing ?? [],
     };
-  }
-}
-
-function freeSpace(path: string): number {
-  try {
-    const fs = statfsSync(path);
-    return fs.bavail * fs.bsize;
-  } catch {
-    return Infinity;
   }
 }

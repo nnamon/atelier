@@ -13,8 +13,9 @@ const LOGIN_MAX_ATTEMPTS = 10;
 
 export function checkLoginRateLimit(key: string): { allowed: boolean; retryAfterSec?: number } {
   const now = Date.now();
+  for (const [other, { resetAt }] of loginAttempts) if (now > resetAt) loginAttempts.delete(other);
   const entry = loginAttempts.get(key);
-  if (!entry || now > entry.resetAt) {
+  if (!entry) {
     loginAttempts.set(key, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
     return { allowed: true };
   }
@@ -136,6 +137,11 @@ export function issueOwnerSession(c: Context, config: AtelierConfig): void {
     path: "/",
     maxAge: SESSION_TTL_SECONDS,
   });
+}
+
+/** Whoever comes back before their sign-in runs out never has to sign in again. */
+export function renewOwnerSession(c: Context, config: AtelierConfig): void {
+  if (config.ownerSecret && verifySessionCookie(config.ownerSecret, getCookie(c, SESSION_COOKIE))) issueOwnerSession(c, config);
 }
 
 export function clearOwnerSession(c: Context): void {

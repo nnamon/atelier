@@ -169,7 +169,7 @@ docker compose up -d --build
 
 - **Studio:** `http://localhost:4173`
 - **MCP endpoint:** `http://localhost:4173/mcp`
-- **Data:** SQLite (`atelier.db`) and content-addressed blobs live in the `atelier_data` Docker volume.
+- **Data:** SQLite (`atelier.db`) and content-addressed blobs live in the `atelier_data` Docker volume. A folder of your Mac or Windows PC works too, but is much slower, and file locks don't work there: another program that opens `atelier.db` while Atelier runs can lose you changes.
 
 ### Local development (Bun >= 1.2)
 
@@ -183,6 +183,8 @@ bun run dev
 ```bash
 bun run typecheck && bun test && bun run build && bun run start
 ```
+
+Both ways read `.env`, if there is one, and keep their data in `./data`.
 
 ---
 
@@ -229,11 +231,11 @@ curl -N "http://127.0.0.1:4173/api/artifacts/<slug>/events?agent=Agent"
 
 ### 4. Agent skill & self-hosted docs
 
-The server serves its own up-to-date skill and API reference at `/api/skill` and `/api/docs`. To install [skills/navuln-atelier/SKILL.md](skills/navuln-atelier/SKILL.md) globally on your machine:
+The server serves its own up-to-date skill and API reference at `/api/skill` and `/api/docs`. Install the skill from there, and again after an upgrade, so that it fits the version and the address of your server:
 
 ```bash
 mkdir -p ~/.agents/skills/navuln-atelier
-cp skills/navuln-atelier/SKILL.md ~/.agents/skills/navuln-atelier/SKILL.md
+curl -fsS http://127.0.0.1:4173/api/skill -o ~/.agents/skills/navuln-atelier/SKILL.md
 
 # Optional symlinks for Claude Code, Codex, or Antigravity
 ln -sfn ~/.agents/skills/navuln-atelier ~/.claude/skills/navuln-atelier
@@ -264,6 +266,20 @@ docker run -d \
   navuln/atelier:latest
 ```
 
+### Home network (other computers, phone, tablet)
+
+Atelier only answers on the computer it runs on, because `local` mode has no sign-in: whoever can reach it can read and change everything. To open it to your network, turn the sign-in on in `.env`:
+
+```env
+ATELIER_MODE=production
+ATELIER_BIND_IP=0.0.0.0
+ATELIER_PUBLIC_URL=http://<your-computer>.local:4173
+ATELIER_OWNER_SECRET=<what you sign in with>
+ATELIER_API_KEY=<what agents send as a Bearer token>
+```
+
+Then run `docker compose up -d` and open that address on the other device. Without Docker, set `ATELIER_HOST=0.0.0.0` instead of `ATELIER_BIND_IP`. Plain `http` is not encrypted, so do this only in a network you trust.
+
 ### Production VPS
 
 Copy [.env.example](.env.example) to `.env` and enable owner + API authentication behind Caddy, Nginx, or Tailscale Funnel:
@@ -290,12 +306,13 @@ Automatic backups are off by default. Enable them with a host folder outside the
 
 ```bash
 mkdir -p ./backups
+sudo chown 1000 ./backups   # Linux only: Atelier runs as this user in its container
 ATELIER_BACKUP_PATH=./backups docker compose -f docker-compose.yml -f docker-compose.backups.yml up -d
 ```
 
-- Snapshots run hourly when data has changed (`ATELIER_BACKUP_INTERVAL_MINUTES`), before schema upgrades, and on demand from the sidebar.
-- Retention keeps 24 hourly, 14 daily, 8 weekly, and the last 3 pre-upgrade snapshots. Each snapshot is verified after creation (unencrypted).
-- Restore with `scripts/restore.sh` (Docker) or `bun run backup list` / `bun run backup restore <id>` (non-Docker). Replaced databases are kept under `replaced-<timestamp>/`.
+- Snapshots run hourly when data has changed (`ATELIER_BACKUP_INTERVAL_MINUTES`), before schema upgrades, and on demand from the sidebar. Texts and uploads are stored once for all of them, so each takes little room.
+- Retention keeps 24 hourly, 14 daily and 8 weekly snapshots, the last 5 made by hand, and the last 3 from before an upgrade. Each snapshot is verified after creation (unencrypted).
+- Restore with `scripts/restore.sh` (Docker) or `bun run backup list` / `bun run backup restore <id>` (non-Docker), using the version of Atelier that made the snapshot or a newer one. What was there before is kept under `replaced-<timestamp>/`.
 - For off-machine copies (iCloud Drive, Dropbox, rsync), back up to a normal local folder and sync from the host rather than mounting a cloud folder into Docker.
 
 ---

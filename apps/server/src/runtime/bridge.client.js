@@ -204,7 +204,8 @@ function buildSelector(el) {
   return parts.join(" > ");
 }
 
-function ensurePinLayers() {
+/** For what the studio draws on a page. */
+function ensureStyles() {
   if (!pinStyleTag) {
     pinStyleTag = document.createElement("style");
     pinStyleTag.setAttribute("data-atelier-ui", "1");
@@ -214,10 +215,15 @@ function ensurePinLayers() {
       ".atelier-pin-btn:hover,.atelier-pin-btn.is-active{opacity:1;z-index:20;padding:2px 7px 2px 3px;gap:4px;transform:translate(-50%,-50%) scale(1.06);}",
       ".atelier-pin-dot{width:16px;height:16px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center;}",
       ".atelier-pin-who{display:none;font-weight:600;white-space:nowrap;}",
-      ".atelier-pin-btn:hover .atelier-pin-who,.atelier-pin-btn.is-active .atelier-pin-who{display:inline;}"
+      ".atelier-pin-btn:hover .atelier-pin-who,.atelier-pin-btn.is-active .atelier-pin-who{display:inline;}",
+      "@media print{[data-atelier-ui]{display:none!important;}}"
     ].join("");
     (document.head || document.documentElement).appendChild(pinStyleTag);
   }
+}
+
+function ensurePinLayers() {
+  ensureStyles();
   if (!docPinLayer) {
     docPinLayer = document.createElement("div");
     docPinLayer.setAttribute("data-atelier-ui", "1");
@@ -382,6 +388,7 @@ function renderPins(pins) {
 }
 
 function ensureOverlayBoxes() {
+  ensureStyles();
   if (!hoverBox) {
     hoverBox = document.createElement("div");
     hoverBox.setAttribute("data-atelier-ui", "1");
@@ -537,6 +544,11 @@ window.addEventListener("message", (ev) => {
 
   if (msg.type === "go_to") {
     goTo(msg);
+    return;
+  }
+
+  if (msg.type === "print") {
+    window.print();
     return;
   }
 

@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
   ATELIER_VERSION,
   ArtifactKindSchema,
+  AuthorLabelSchema,
   CreateAnnotationInputSchema,
   CreateArtifactInputSchema,
   CreateFeedbackDispatchInputSchema,
@@ -13,9 +14,11 @@ import {
   ReplyAnnotationInputSchema,
   ResolveAnnotationInputSchema,
   SetShareInputSchema,
+  TitleSchema,
   UpdateArtifactInputSchema,
   VisibilitySchema,
   MAX_FEEDBACK_DIFF_CHARS,
+  decodeText,
   firstLines,
   formatFeedbackPrompt,
   hasSameFiles,
@@ -31,10 +34,12 @@ import {
   clearOwnerSession,
   isRequestAuthenticated,
   issueOwnerSession,
+  renewOwnerSession,
   requireOwnerAuth,
   resetLoginRateLimit,
   verifyOwnerSecret,
 } from "../auth/auth.js";
+import { syncBlobs } from "../db/blobs.js";
 import { describeError } from "../db/errors.js";
 import { readImageInfo } from "../db/image.js";
 import {
@@ -57,7 +62,7 @@ import { dispatchToT3Bridge } from "../t3/dispatch.js";
 import { apiError, saveError, zodError } from "./http.js";
 import { artifactReceipt, checkArtifact } from "../runtime/check.js";
 import { serveFile, serveText } from "./serve.js";
-import { decodeText, readForm, type UploadedFile } from "./uploads.js";
+import { readForm, type UploadedFile } from "./uploads.js";
 import { createProjectRouter } from "./projects.js";
 
 function effectivePublicOrigin(req: Request, config: AtelierConfig): string {
@@ -81,6 +86,8 @@ const SandboxPostSchema = z.object({
   files: z.record(z.string(), z.string()).optional(),
 });
 
+/** An agent that was away for long gets the latest. What is open is in the same answer anyway. */
+const MAX_WATCH_EVENTS = 100;
 const MAX_PREVIEW_BYTES = 1024 * 1024;
 const MAX_PREVIEW_PX = 1600;
 const PreviewQuerySchema = z.object({
@@ -129,20 +136,22 @@ export function createApiRouter(
     })
   );
 
-  api.get("/api/auth/session", (c) =>
-    c.json({
+  api.get("/api/auth/session", (c) => {
+    renewOwnerSession(c, config);
+    return c.json({
       mode: config.mode,
       authenticated: isRequestAuthenticated(c, config),
       publicUrl: config.publicUrl,
       t3DispatchConfigured: Boolean(config.t3DispatchUrl),
       maxFileBytes: config.maxAssetBytes,
       version: ATELIER_VERSION,
-    })
-  );
+    });
+  });
 
   api.post("/api/auth/login", async (c) => {
+    // A proxy adds the address it sees at the end. What stands before that is up to the caller.
     const clientKey =
-      c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
+      c.req.header("x-forwarded-for")?.split(",").at(-1)?.trim() ||
       c.req.header("x-real-ip") ||
       "local";
     const rate = checkLoginRateLimit(clientKey);
@@ -380,6 +389,7 @@ export function createApiRouter(
         failed.push({ path: binary.name, error: describeError(err) });
       }
     }
+    await syncBlobs();
     events.publish(created.id, {
       type: "artifact_created",
       authorType: parsed.data.authorType,
@@ -603,7 +613,7 @@ export function createApiRouter(
 
   authed.post("/artifacts/:id/duplicate", async (c) => {
     const parsed = z
-      .object({ title: z.string().trim().min(1).max(200).optional(), authorLabel: z.string().max(80).default("You") })
+      .object({ title: TitleSchema.optional(), authorLabel: AuthorLabelSchema.default("You") })
       .safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) return zodError(c, parsed.error);
     const row = repo.findArtifactRow(c.req.param("id"));
@@ -653,6 +663,7 @@ export function createApiRouter(
     if (version > row.latest_version) return apiError(c, 400, "BAD_REQUEST", `There is no version ${version}`);
     const isDraft = draft === "1";
     const saved = repo.previews.save(row.id, { theme, version, viewportWidth, isDraft, mimeType: image.mimeType, bytes });
+    await syncBlobs();
     if (saved) events.pingWorkspace();
     return c.json({ saved });
   });
@@ -1013,10 +1024,7 @@ export function createApiRouter(
       title,
       version: artifact?.latestVersion ?? 1,
       studioUrl: `${effectivePublicOrigin(req, config)}/a/${slug}`,
-      summary:
-        matchedEvents.find((e) => e.type === "feedback_dispatched")?.payload?.summary as
-          | string
-          | undefined,
+      summary: matchedEvents.flatMap((e) => (e.type === "feedback_dispatched" && e.payload?.summary) || []).join("\n\n"),
       annotations: openAnnotations,
       edits,
     });
@@ -1025,7 +1033,8 @@ export function createApiRouter(
       artifactId,
       slug,
       cursor: events.getCursor(artifactId),
-      events: matchedEvents,
+      events: matchedEvents.slice(-MAX_WATCH_EVENTS),
+      earlierEvents: Math.max(0, matchedEvents.length - MAX_WATCH_EVENTS) || undefined,
       openAnnotations,
       diff: edits?.diff.files.length
         ? {
@@ -1052,11 +1061,7 @@ export function createApiRouter(
 
     const types = parseEventFilter(c.req.query("events"));
     const includeAgent = c.req.query("includeAgent") === "1" || c.req.query("includeAgent") === "true";
-    const afterParam = c.req.query("after") ?? c.req.header("last-event-id");
-    const afterSeq =
-      afterParam !== undefined && /^\d+$/.test(afterParam)
-        ? Number(afterParam)
-        : events.getCursor(row.id);
+    const position = events.positionOf(row.id, c.req.query("after") ?? c.req.header("last-event-id"));
     const timeoutSec = Math.min(
       600,
       Math.max(1, Number(c.req.query("timeout") ?? 300) || 300)
@@ -1064,12 +1069,13 @@ export function createApiRouter(
     const agentLabel = (c.req.query("agent") ?? "Agent").trim().slice(0, 60) || "Agent";
 
     // Immediate catch-up if matching events occurred since `after`
-    const missed = events.getSince(row.id, afterSeq, types, includeAgent);
+    const news = () => events.getSince(row.id, position, types, includeAgent);
+    const missed = news();
     if (missed.length > 0) {
       return c.json(buildWatchSnapshot(row.id, row.slug, row.title, c.req.raw, missed, false));
     }
 
-    const result = await new Promise<{ events: ArtifactEventRecord[]; timedOut: boolean }>(
+    const timedOut = await new Promise<boolean>(
       (resolve) => {
         let settled = false;
         let timer: ReturnType<typeof setTimeout> | null = null;
@@ -1079,9 +1085,7 @@ export function createApiRouter(
           agentLabel,
           types,
           includeAgent,
-          onEvent: (ev) => {
-            finish([ev], false);
-          },
+          onEvent: () => finish(false),
         });
         const actorId = `watcher:${watcherId}`;
 
@@ -1104,28 +1108,26 @@ export function createApiRouter(
           c.req.raw.signal.removeEventListener("abort", onAbort);
         };
 
-        const finish = (matched: ArtifactEventRecord[], timedOut: boolean) => {
+        const finish = (timedOut: boolean) => {
           if (settled) return;
           settled = true;
           cleanup();
-          resolve({ events: matched, timedOut });
+          resolve(timedOut);
         };
 
-        const onAbort = () => finish([], true);
+        const onAbort = () => finish(true);
         c.req.raw.signal.addEventListener("abort", onAbort, { once: true });
         if (c.req.raw.signal.aborted) {
-          finish([], true);
+          finish(true);
           return;
         }
 
-        timer = setTimeout(() => finish([], true), timeoutSec * 1000);
+        timer = setTimeout(() => finish(true), timeoutSec * 1000);
         if (typeof timer.unref === "function") timer.unref();
       }
     );
 
-    return c.json(
-      buildWatchSnapshot(row.id, row.slug, row.title, c.req.raw, result.events, result.timedOut)
-    );
+    return c.json(buildWatchSnapshot(row.id, row.slug, row.title, c.req.raw, news(), timedOut));
   });
 
   /**
@@ -1139,11 +1141,7 @@ export function createApiRouter(
 
     const types = parseEventFilter(c.req.query("events"));
     const includeAgent = c.req.query("includeAgent") === "1" || c.req.query("includeAgent") === "true";
-    const afterParam = c.req.query("after") ?? c.req.header("last-event-id");
-    const afterSeq =
-      afterParam !== undefined && /^\d+$/.test(afterParam)
-        ? Number(afterParam)
-        : events.getCursor(row.id);
+    const position = events.positionOf(row.id, c.req.query("after") ?? c.req.header("last-event-id"));
     const agentLabel = (c.req.query("agent") ?? "Agent").trim().slice(0, 60) || "Agent";
 
     const encoder = new TextEncoder();
@@ -1212,7 +1210,7 @@ export function createApiRouter(
           })}\n\n`
         );
 
-        const missed = events.getSince(row.id, afterSeq, types, includeAgent);
+        const missed = events.getSince(row.id, position, types, includeAgent);
         for (const ev of missed) {
           push(`id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
         }
@@ -1245,6 +1243,7 @@ export function createApiRouter(
           collab.broadcastEvent(asset.artifactId, "asset_updated");
           assets.push(asset);
         }
+        await syncBlobs();
         return c.json({ asset: assets[0], assets }, 201);
       }
 
@@ -1265,6 +1264,7 @@ export function createApiRouter(
         bytes
       );
       if (!asset) return missingArtifact(c);
+      await syncBlobs();
       collab.broadcastEvent(asset.artifactId, "asset_updated");
       return c.json({ asset }, 201);
     } catch (err) {

@@ -27,6 +27,23 @@ export const DEFAULT_ENTRY_FILE: Record<ArtifactKind, string> = {
   "3d": "Scene.tsx",
 };
 
+/** What a file is when nobody says so. */
+const KINDS = new Map<string, ArtifactKind>([
+  [".html", "html"],
+  [".htm", "html"],
+  [".md", "markdown"],
+  [".mdx", "markdown"],
+  [".markdown", "markdown"],
+  [".txt", "markdown"],
+  [".tsx", "react"],
+  [".jsx", "react"],
+  [".svg", "svg"],
+  [".mmd", "mermaid"],
+  [".mermaid", "mermaid"],
+]);
+export const ARTIFACT_EXTENSIONS = [...KINDS.keys()];
+export const kindOfFile = (path: string): ArtifactKind | undefined => KINDS.get(path.toLowerCase().match(/\.\w+$/)?.[0] ?? "");
+
 export function normalizeFilePath(raw: string): string {
   // A Mac takes accents apart. What people type has them in one piece.
   const cleaned = raw.replace(/\\/g, "/").replace(/^\/+/, "").trim().normalize();
@@ -40,6 +57,24 @@ export function normalizeFilePath(raw: string): string {
 export const SlugSchema = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]{1,62}$/i, "Slug must be 2–63 alphanumeric/hyphen characters");
+
+/** Something that only describes the rest. If it is too long it is cut off, so that nobody has to send the rest again. */
+const shortened = (maxChars: number, text = z.string()) =>
+  text.transform((value) =>
+    value.length <= maxChars ? value : `${value.slice(0, maxChars - 1).replace(/[\ud800-\udbff]$/, "")}…`
+  );
+
+export const TitleSchema = shortened(200, z.string().trim().min(1));
+export const AuthorLabelSchema = shortened(80);
+export const TagsSchema = z.array(shortened(40, z.string().min(1))).max(50);
+export const MessageSchema = shortened(2000);
+export const StatusSchema = shortened(120);
+
+const MAX_COMMENT = 100_000;
+export const WordsSchema = z.string().max(MAX_COMMENT, `Can have up to ${MAX_COMMENT.toLocaleString("en")} characters`);
+export const CommentSchema = WordsSchema.min(1);
+/** A slug or a name. Cut off, it would be another project. */
+export const ProjectSchema = z.string().max(120);
 
 export const ArtifactFileMapSchema = z
   .record(z.string(), z.string())
@@ -55,7 +90,7 @@ export const ArtifactFileMapSchema = z
   });
 
 export const CreateArtifactInputSchema = z.object({
-  title: z.string().min(1).max(200),
+  title: TitleSchema,
   /** Goes by the names of the files if left out. */
   kind: ArtifactKindSchema.optional(),
   files: ArtifactFileMapSchema.optional(),
@@ -63,25 +98,25 @@ export const CreateArtifactInputSchema = z.object({
   content: z.string().optional(),
   entryFile: z.string().optional(),
   slug: SlugSchema.optional(),
-  project: z.string().max(120).optional(),
+  project: ProjectSchema.optional(),
   threadId: z.string().max(120).optional(),
-  tags: z.array(z.string().min(1).max(40)).max(20).optional(),
+  tags: TagsSchema.optional(),
   visibility: VisibilitySchema.default("private"),
   authorType: AuthorTypeSchema.default("agent"),
-  authorLabel: z.string().max(80).default("Agent"),
-  message: z.string().max(240).optional(),
-  status: z.string().max(120).optional(),
+  authorLabel: AuthorLabelSchema.default("Agent"),
+  message: MessageSchema.optional(),
+  status: StatusSchema.optional(),
 }).strict();
 export type CreateArtifactInput = z.infer<typeof CreateArtifactInputSchema>;
 
 export const UpdateArtifactInputSchema = z.object({
-  title: z.string().min(1).max(200).optional(),
+  title: TitleSchema.optional(),
   kind: ArtifactKindSchema.optional(),
   entryFile: z.string().optional(),
-  project: z.string().max(120).nullable().optional(),
+  project: ProjectSchema.nullable().optional(),
   starred: z.boolean().optional(),
   threadId: z.string().max(120).nullable().optional(),
-  tags: z.array(z.string().min(1).max(40)).max(20).optional(),
+  tags: TagsSchema.optional(),
   files: z.record(z.string(), z.string()).optional(),
   content: z.string().optional(),
   deleteFiles: z.array(z.string()).optional(),
@@ -89,9 +124,9 @@ export const UpdateArtifactInputSchema = z.object({
   /** Fail with a conflict unless this is still the latest version. */
   ifVersion: z.number().int().positive().optional(),
   authorType: AuthorTypeSchema.default("agent"),
-  authorLabel: z.string().max(80).default("Agent"),
-  message: z.string().max(240).optional(),
-  status: z.string().max(120).optional(),
+  authorLabel: AuthorLabelSchema.default("Agent"),
+  message: MessageSchema.optional(),
+  status: StatusSchema.optional(),
 }).strict();
 export type UpdateArtifactInput = z.infer<typeof UpdateArtifactInputSchema>;
 
@@ -105,9 +140,9 @@ export const PatchArtifactInputSchema = z.object({
   filePath: z.string().optional(),
   edits: z.array(PatchEditSchema).min(1),
   authorType: AuthorTypeSchema.default("agent"),
-  authorLabel: z.string().max(80).default("Agent"),
-  message: z.string().max(240).optional(),
-  status: z.string().max(120).optional(),
+  authorLabel: AuthorLabelSchema.default("Agent"),
+  message: MessageSchema.optional(),
+  status: StatusSchema.optional(),
 }).strict();
 export type PatchArtifactInput = z.infer<typeof PatchArtifactInputSchema>;
 
@@ -121,9 +156,9 @@ export type SetShareInput = z.infer<typeof SetShareInputSchema>;
 
 export const AnchorSchema = z.object({
   type: z.enum(["element", "text", "point", "general"]).default("general"),
-  selector: z.string().max(500).optional(),
-  tagName: z.string().max(60).optional(),
-  quote: z.string().max(500).optional(),
+  selector: shortened(2000).optional(),
+  tagName: shortened(60).optional(),
+  quote: shortened(500).optional(),
   xPct: z.number().min(0).max(100).optional(),
   yPct: z.number().min(0).max(100).optional(),
   elXPct: z.number().min(0).max(100).optional(),
@@ -133,7 +168,7 @@ export const AnchorSchema = z.object({
   docWidth: z.number().positive().optional(),
   docHeight: z.number().positive().optional(),
   slideIndex: z.number().int().min(0).optional(),
-  filePath: z.string().max(200).optional(),
+  filePath: z.string().max(1000).optional(),
   line: z.number().int().min(1).optional(),
 });
 export type AnnotationAnchor = z.infer<typeof AnchorSchema>;
@@ -141,24 +176,24 @@ export type AnnotationAnchor = z.infer<typeof AnchorSchema>;
 export const CreateAnnotationInputSchema = z.object({
   revisionId: z.string().optional(),
   authorType: AuthorTypeSchema.default("human"),
-  authorLabel: z.string().max(80).default("Human"),
+  authorLabel: AuthorLabelSchema.default("Human"),
   anchor: AnchorSchema.default({ type: "general" }),
-  body: z.string().min(1).max(4000),
+  body: CommentSchema,
 });
 export type CreateAnnotationInput = z.infer<typeof CreateAnnotationInputSchema>;
 
 export const ReplyAnnotationInputSchema = z.object({
   authorType: AuthorTypeSchema.default("human"),
-  authorLabel: z.string().max(80).default("Human"),
-  body: z.string().min(1).max(4000),
+  authorLabel: AuthorLabelSchema.default("Human"),
+  body: CommentSchema,
 });
 export type ReplyAnnotationInput = z.infer<typeof ReplyAnnotationInputSchema>;
 
 export const ResolveAnnotationInputSchema = z.object({
   resolved: z.boolean().default(true),
   authorType: AuthorTypeSchema.default("agent"),
-  authorLabel: z.string().max(80).default("Agent"),
-  note: z.string().max(2000).optional(),
+  authorLabel: AuthorLabelSchema.default("Agent"),
+  note: WordsSchema.optional(),
 });
 export type ResolveAnnotationInput = z.infer<typeof ResolveAnnotationInputSchema>;
 
@@ -188,7 +223,7 @@ export const AnnotationThreadSchema = z.object({
 export type AnnotationThread = z.infer<typeof AnnotationThreadSchema>;
 
 export const CreateFeedbackDispatchInputSchema = z.object({
-  summary: z.string().max(2000).optional(),
+  summary: WordsSchema.optional(),
   threadId: z.string().max(120).optional(),
   includeDiff: z.boolean().default(true),
   annotationIds: z.array(z.string()).optional(),

@@ -7,8 +7,16 @@ import {
   ATELIER_VERSION,
   AnchorSchema,
   ArtifactKindSchema,
+  AuthorLabelSchema,
+  CommentSchema,
+  MessageSchema,
+  ProjectSchema,
   SlugSchema,
+  StatusSchema,
+  TagsSchema,
+  TitleSchema,
   VisibilitySchema,
+  WordsSchema,
   formatFeedbackPrompt,
   normalizeFilePath,
   unifiedDiff,
@@ -16,6 +24,7 @@ import {
   type ProjectFile,
 } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
+import { syncBlobs } from "../db/blobs.js";
 import { describeError } from "../db/errors.js";
 import {
   ConflictError,
@@ -128,7 +137,7 @@ export function createAtelierMcpServer(
         `- Replace or add a source file: \`${send}-T index.html ${base}/api/artifacts/<slug>/files/\`; download it: \`${download}-o index.html ${base}/api/artifacts/<slug>/files/index.html\`\n` +
         `- Shared project files, any number: \`${send}-F prefix=images -F file=@a.png -F file=@b.png ${base}/api/projects/<project>/files\`\n` +
         `- A whole folder: \`(cd <folder> && zip -qr - .) | ${send}-H "content-type: application/zip" --data-binary @- "${base}/api/projects/<project>/files?prefix=images"\`\n` +
-        `Full guide: ${base}/api/skill. HTTP reference: ${base}/api/docs.`,
+        `This is Atelier ${ATELIER_VERSION}. Its full guide, if you have none or one for another version: ${base}/api/skill. HTTP reference: ${base}/api/docs.`,
     }
   );
 
@@ -162,19 +171,19 @@ export function createAtelierMcpServer(
     "create_artifact",
     "Create a new interactive artifact (html, react, markdown, svg, mermaid, deck, or 3d) in Navuln Atelier. `content` is the text of the main file; `files` holds the others, or all of them. Returns studio, embed (?embed=1 for T3 side-browser), and share URLs, plus `buildError` / `warnings` when something will not render. If the content is already on disk, upload it with curl instead (see the server instructions).",
     {
-      title: z.string().min(1).max(200),
+      title: TitleSchema,
       kind: ArtifactKindSchema.optional().describe("Goes by the file names if left out; `content` alone counts as html."),
       content: z.string().optional().describe("Text of the main file (HTML, Markdown, TSX, SVG, Mermaid)."),
       files: z.record(z.string(), z.string()).optional().describe("Files by path, e.g. {'App.tsx': '...', 'data.json': '...'}"),
       entryFile: z.string().optional().describe("The main file. Usually found by its name."),
       slug: SlugSchema.optional(),
-      project: z.string().optional().describe("Project slug or name. Created on first use; artifacts in a project can share files via @project/<path>."),
+      project: ProjectSchema.optional().describe("Project slug or name. Created on first use; artifacts in a project can share files via @project/<path>."),
       threadId: z.string().optional().describe("Optional T3 Code thread ID to link feedback back."),
-      tags: z.array(z.string()).optional(),
+      tags: TagsSchema.optional(),
       visibility: VisibilitySchema.default("private"),
-      authorLabel: z.string().default("T3 Agent"),
-      message: z.string().optional(),
-      status: z.string().optional().describe("Optional short presence status shown to live viewers."),
+      authorLabel: AuthorLabelSchema.default("T3 Agent"),
+      message: MessageSchema.optional(),
+      status: StatusSchema.optional().describe("Optional short presence status shown to live viewers."),
     },
     async (args) => {
       try {
@@ -218,12 +227,12 @@ export function createAtelierMcpServer(
     "Update metadata or files of an existing artifact. `content` is the text of the main file; `files` holds any others. Files you leave out stay as they are. Creates a new immutable revision on file changes and streams minimal CRDT deltas live to open editors. Returns `buildError` / `warnings` when something will not render. Visibility is changed with `set_share`.",
     {
       idOrSlug: z.string().min(1),
-      title: z.string().optional(),
+      title: TitleSchema.optional(),
       kind: ArtifactKindSchema.optional(),
       entryFile: z.string().optional(),
-      project: z.string().nullable().optional(),
+      project: ProjectSchema.nullable().optional(),
       threadId: z.string().nullable().optional(),
-      tags: z.array(z.string()).optional(),
+      tags: TagsSchema.optional(),
       content: z.string().optional().describe("New text of the main file."),
       files: z.record(z.string(), z.string()).optional(),
       deleteFiles: z.array(z.string()).optional(),
@@ -236,9 +245,9 @@ export function createAtelierMcpServer(
         .describe(
           "The version your changes are based on. Refuses the update if there is a newer one. Without it, an update that would undo what people changed is refused."
         ),
-      authorLabel: z.string().default("T3 Agent"),
-      message: z.string().optional(),
-      status: z.string().optional(),
+      authorLabel: AuthorLabelSchema.default("T3 Agent"),
+      message: MessageSchema.optional(),
+      status: StatusSchema.optional(),
     },
     async (args) => {
       try {
@@ -307,9 +316,9 @@ export function createAtelierMcpServer(
           })
         )
         .min(1),
-      authorLabel: z.string().default("T3 Agent"),
-      message: z.string().optional(),
-      status: z.string().optional(),
+      authorLabel: AuthorLabelSchema.default("T3 Agent"),
+      message: MessageSchema.optional(),
+      status: StatusSchema.optional(),
     },
     async (args) => {
       try {
@@ -393,7 +402,7 @@ export function createAtelierMcpServer(
         .optional()
         .describe("1-based inclusive line range of `filePath` (or the entry file)."),
       outline: z.boolean().default(false).describe("Omit contents; return file sizes and Markdown headings."),
-      authorLabel: z.string().default("T3 Agent"),
+      authorLabel: AuthorLabelSchema.default("T3 Agent"),
     },
     async (args) => {
       const artifact = repo.getArtifact(args.idOrSlug, args.version);
@@ -555,8 +564,8 @@ export function createAtelierMcpServer(
     "Copy an artifact's latest files and assets into a new private artifact, e.g. to explore a variant without touching the original.",
     {
       idOrSlug: z.string().min(1),
-      title: z.string().min(1).max(200).optional(),
-      authorLabel: z.string().default("T3 Agent"),
+      title: TitleSchema.optional(),
+      authorLabel: AuthorLabelSchema.default("T3 Agent"),
     },
     async (args) => {
       const row = repo.findArtifactRow(args.idOrSlug);
@@ -584,7 +593,7 @@ export function createAtelierMcpServer(
     "manage_project",
     "Create a project, or change its name/description. Slugs are permanent. (Deleting is left to the user in the UI.)",
     {
-      project: z.string().min(1).describe("Slug or name. Created when it does not exist."),
+      project: ProjectSchema.min(1).describe("Slug or name. Created when it does not exist."),
       name: z.string().min(1).max(120).optional(),
       description: z.string().max(2000).optional().describe("One or two sentences on what belongs here."),
     },
@@ -601,12 +610,12 @@ export function createAtelierMcpServer(
     "Manage files shared by every artifact in a project. Reference them as `@project/<path>`: import text/JSON/TS modules in React/3D (`import data from \"@project/data.json\"`), use as src/href in HTML, as image or link targets in Markdown, or call `window.atelier.project.url(path)` at runtime. " +
       `For files on disk, never send base64. Upload any number with one shell command: \`${send}-F prefix=<folder> -F file=@a.png -F file=@b.png ${base}/api/projects/<project>/files\``,
     {
-      project: z.string().min(1).describe("Project slug or name. `put` creates it when missing."),
+      project: ProjectSchema.min(1).describe("Project slug or name. `put` creates it when missing."),
       op: z.enum(["list", "get", "put", "delete"]).default("list"),
       path: z.string().optional().describe("Required for get/put/delete, e.g. `data/metrics.json`."),
       content: z.string().optional().describe("Text content for `put`."),
       base64: z.string().optional().describe("Binary content for `put`."),
-      authorLabel: z.string().default("T3 Agent"),
+      authorLabel: AuthorLabelSchema.default("T3 Agent"),
     },
     async (args) => {
       try {
@@ -642,6 +651,7 @@ export function createAtelierMcpServer(
             args.content !== undefined ? Buffer.from(args.content, "utf8") : Buffer.from(args.base64!, "base64")
           );
           result = describe(repo.projects.putFile(slug, args.path, bytes, args.authorLabel));
+          await syncBlobs();
         } else {
           if (!repo.projects.deleteFile(slug, args.path)) return errText(`File not found: ${args.path}`);
           result = { deleted: true, path: args.path };
@@ -661,7 +671,7 @@ export function createAtelierMcpServer(
     {
       idOrSlug: z.string().min(1),
       version: z.number().int().positive(),
-      authorLabel: z.string().default("T3 Agent"),
+      authorLabel: AuthorLabelSchema.default("T3 Agent"),
     },
     async (args) => {
       const row = repo.findArtifactRow(args.idOrSlug);
@@ -723,7 +733,7 @@ export function createAtelierMcpServer(
       idOrSlug: z.string().min(1),
       includeResolved: z.boolean().default(false),
       acknowledgePending: z.boolean().default(true),
-      authorLabel: z.string().default("T3 Agent"),
+      authorLabel: AuthorLabelSchema.default("T3 Agent"),
     },
     async (args) => {
       const artifact = repo.getArtifact(args.idOrSlug);
@@ -797,9 +807,9 @@ export function createAtelierMcpServer(
     "Post an agent comment or question in the artifact's Comments panel without modifying artifact content.",
     {
       idOrSlug: z.string().min(1),
-      body: z.string().min(1).max(4000),
+      body: CommentSchema,
       anchor: AnchorSchema.optional(),
-      authorLabel: z.string().default("T3 Agent"),
+      authorLabel: AuthorLabelSchema.default("T3 Agent"),
     },
     async (args) => {
       const thread = repo.createAnnotation(args.idOrSlug, {
@@ -825,8 +835,8 @@ export function createAtelierMcpServer(
     "Reply inside an existing comment or pinned annotation thread without changing artifact source.",
     {
       annotationId: z.string().min(1),
-      body: z.string().min(1).max(4000),
-      authorLabel: z.string().default("T3 Agent"),
+      body: CommentSchema,
+      authorLabel: AuthorLabelSchema.default("T3 Agent"),
     },
     async (args) => {
       const thread = repo.replyAnnotation(args.annotationId, {
@@ -853,8 +863,8 @@ export function createAtelierMcpServer(
     {
       annotationId: z.string().min(1),
       resolved: z.boolean().default(true),
-      note: z.string().optional(),
-      authorLabel: z.string().default("T3 Agent"),
+      note: WordsSchema.optional(),
+      authorLabel: AuthorLabelSchema.default("T3 Agent"),
     },
     async (args) => {
       const thread = repo.resolveAnnotation(args.annotationId, {
@@ -923,6 +933,7 @@ export function createAtelierMcpServer(
         const mime = inferMimeFromFilename(filename, args.mimeType);
         const asset = repo.uploadAsset(args.idOrSlug, filename, mime, bytes);
         if (!asset) return missingArtifact(args.idOrSlug);
+        await syncBlobs();
 
         collab.broadcastEvent(asset.artifactId, "asset_updated");
         return okJson({

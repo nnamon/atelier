@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export interface AtelierConfig {
   mode: "local" | "production";
@@ -23,80 +24,91 @@ export interface AtelierConfig {
   backupIntervalMinutes: number;
 }
 
+/**
+ * Something to put right before Atelier starts, such as a setting that cannot be meant. Going on without it would leave
+ * people with less than they asked for: a server that anybody can use, or no backups.
+ */
+export class StartError extends Error {}
+
+const SITE = /^(?:https?:\/\/)?(?:\*|(?:\*\.)?[a-z0-9.-]+)(?::\d+)?(?:\/[^"'<>]*)?$/i;
+const OWN_SECRET = "Choose one of your own, for example with: openssl rand -hex 24";
+
 export function loadConfig(env: Record<string, string | undefined> = process.env): AtelierConfig {
-  const mode = env.ATELIER_MODE === "production" ? "production" : "local";
-  const host = env.ATELIER_HOST || (mode === "production" ? "0.0.0.0" : "127.0.0.1");
-  const port = Number(env.ATELIER_PORT || env.PORT || 4173);
-  const dataDir = resolve(env.ATELIER_DATA_DIR || "./data");
-  const dbPath = env.ATELIER_DB_PATH || resolve(dataDir, "atelier.db");
-  const blobsDir = resolve(dataDir, "blobs");
-  const publicUrl = (env.ATELIER_PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, "");
-  const ownerSecret = env.ATELIER_OWNER_SECRET?.trim() || null;
-  const apiKey = env.ATELIER_API_KEY?.trim() || ownerSecret;
+  const read = (name: string) => env[`ATELIER_${name}`]?.trim() ?? "";
+  const list = (name: string) => read(name).split(/[\s,;]+/).filter(Boolean);
+  const wrong = (name: string, advice: string, value = read(name)) =>
+    new StartError(`ATELIER_${name} ${advice}, not "${value}".`);
+  const number = (name: string, fallback: number, min: number, max: number, advice: string) => {
+    const value = Number(read(name) || fallback);
+    if (value >= min && value <= max) return value;
+    throw wrong(name, `must be ${advice}`);
+  };
+  const address = (name: string, value = read(name)) => {
+    const url = URL.canParse(value) ? new URL(value) : null;
+    if (url && /^https?:$/.test(url.protocol)) return url;
+    throw wrong(name, "must start with http:// or https://", value);
+  };
+
+  const mode = read("MODE").toLowerCase() || "local";
+  if (mode !== "local" && mode !== "production") throw wrong("MODE", "must be local or production");
+  const host = read("HOST") || (mode === "production" ? "0.0.0.0" : "127.0.0.1");
+  const port = number("PORT", Number(env.PORT || 4173), 0, 65_535, "a number up to 65535");
+  const dataDir = resolve(read("DATA_DIR") || "./data");
+  const ownerSecret = read("OWNER_SECRET") || null;
+  const apiKey = read("API_KEY") || ownerSecret;
 
   if (mode === "production" && !ownerSecret) {
-    throw new Error(
-      "ATELIER_OWNER_SECRET is required when ATELIER_MODE=production. Refusing to boot unprotected."
-    );
+    throw new StartError(`ATELIER_MODE=production needs an ATELIER_OWNER_SECRET, which you sign in with. ${OWN_SECRET}`);
   }
-
-  const allowedCdns = (env.ATELIER_ALLOWED_CDNS?.trim() || "https://esm.sh https://cdn.jsdelivr.net https://unpkg.com")
-    .split(/\s+/)
-    .filter(Boolean);
-
-  const originSet = new Set<string>();
-  try {
-    originSet.add(new URL(publicUrl).origin);
-  } catch {
-    // ignore invalid publicUrl
-  }
-  if (mode === "local") {
-    originSet.add(`http://localhost:${port}`);
-    originSet.add(`http://127.0.0.1:${port}`);
-    originSet.add("http://localhost:5173");
-    originSet.add("http://127.0.0.1:5173");
-  }
-  if (env.ATELIER_ALLOWED_ORIGINS) {
-    for (const o of env.ATELIER_ALLOWED_ORIGINS.split(/[\s,]+/).filter(Boolean)) {
-      originSet.add(o.replace(/\/+$/, ""));
+  for (const name of ["OWNER_SECRET", "API_KEY"]) {
+    if (/^replace-with-/.test(read(name))) {
+      throw new StartError(`ATELIER_${name} is still the example from the README, which anybody can read. ${OWN_SECRET}`);
     }
   }
 
-  const localAssetRoots = (env.ATELIER_LOCAL_ASSET_ROOTS ?? "")
-    .split(":")
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((p) => resolve(p));
-
-  const maxAssetBytes = Number(env.ATELIER_MAX_ASSET_BYTES || 50 * 1024 * 1024);
-  if (!(maxAssetBytes > 0)) throw new Error("ATELIER_MAX_ASSET_BYTES must be a number of bytes, such as 104857600");
-
-  const backupIntervalMinutes = Number(env.ATELIER_BACKUP_INTERVAL_MINUTES || 60);
-  if (!(backupIntervalMinutes >= 1 && backupIntervalMinutes <= 10_080)) {
-    throw new Error("ATELIER_BACKUP_INTERVAL_MINUTES must be between 1 and 10080");
+  const publicUrl = read("PUBLIC_URL") ? address("PUBLIC_URL") : new URL(`http://localhost:${port}`);
+  if (publicUrl.pathname !== "/") {
+    throw wrong("PUBLIC_URL", "must be an address without a path, such as https://atelier.example.com");
   }
+  const originSet = new Set([publicUrl.origin]);
+  if (mode === "local") {
+    for (const name of ["localhost", "127.0.0.1"]) for (const p of [port, 5173]) originSet.add(`http://${name}:${p}`);
+  }
+  for (const origin of list("ALLOWED_ORIGINS")) originSet.add(address("ALLOWED_ORIGINS", origin).origin);
+
+  const sites = list("ALLOWED_CDNS");
+  const strange = sites.find((site) => !SITE.test(site));
+  if (strange) throw wrong("ALLOWED_CDNS", "must be addresses such as https://esm.sh, separated by spaces", strange);
+
+  const offline = read("SANDBOX_OFFLINE");
+  const isOffline = /^(true|yes|on|1)$/i.test(offline);
+  if (offline && !isOffline && !/^(false|no|off|0)$/i.test(offline)) throw wrong("SANDBOX_OFFLINE", "must be true or false");
 
   return {
     mode,
     host,
     port,
     dataDir,
-    dbPath,
-    blobsDir,
-    publicUrl,
+    dbPath: read("DB_PATH") || resolve(dataDir, "atelier.db"),
+    blobsDir: resolve(dataDir, "blobs"),
+    publicUrl: publicUrl.origin,
     ownerSecret,
     apiKey,
-    t3DispatchUrl: env.ATELIER_T3_DISPATCH_URL?.trim() || null,
-    t3DispatchToken: env.ATELIER_T3_DISPATCH_TOKEN?.trim() || null,
-    maxAssetBytes,
-    sandboxOffline: env.ATELIER_SANDBOX_OFFLINE === "true",
-    allowedCdns,
-    allowedOrigins: Array.from(originSet),
-    localAssetRoots,
-    backupDir: env.ATELIER_BACKUP_DIR?.trim() ? resolve(env.ATELIER_BACKUP_DIR.trim()) : null,
-    backupIntervalMinutes,
-    webDistDir: resolve(
-      env.ATELIER_WEB_DIST_DIR || new URL("../../web/dist", import.meta.url).pathname
-    ),
+    t3DispatchUrl: read("T3_DISPATCH_URL") ? address("T3_DISPATCH_URL").href : null,
+    t3DispatchToken: read("T3_DISPATCH_TOKEN") || null,
+    maxAssetBytes: number("MAX_ASSET_BYTES", 50 * 1024 * 1024, 1, Infinity, "a number of bytes, such as 209715200"),
+    sandboxOffline: isOffline,
+    allowedCdns:
+      sites.length > 0
+        ? sites.map((site) => (/^https?:/i.test(site) ? site : `https://${site}`))
+        : ["https://esm.sh", "https://cdn.jsdelivr.net", "https://unpkg.com"],
+    allowedOrigins: [...originSet],
+    localAssetRoots: read("LOCAL_ASSET_ROOTS")
+      .split(":")
+      .filter((root) => root.trim())
+      .map((root) => resolve(root.trim())),
+    backupDir: read("BACKUP_DIR") ? resolve(read("BACKUP_DIR")) : null,
+    backupIntervalMinutes: number("BACKUP_INTERVAL_MINUTES", 60, 1, 10_080, "a number from 1 to 10080"),
+    webDistDir: resolve(read("WEB_DIST_DIR") || fileURLToPath(new URL("../../web/dist", import.meta.url))),
   };
 }

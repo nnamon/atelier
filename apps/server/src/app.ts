@@ -6,13 +6,13 @@ import { formatBytes } from "@atelier/shared";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import type { AtelierConfig } from "./config.js";
-import { openDatabase } from "./db/database.js";
+import { keepLog, openDatabase } from "./db/database.js";
 import { storageProblem } from "./db/errors.js";
 import { AtelierRepository } from "./db/repository.js";
 import { CollabHub } from "./collab/rooms.js";
 import { ArtifactEventBus } from "./collab/events.js";
 import { isOriginAllowed } from "./auth/auth.js";
-import { BackupScheduler, backupBeforeUpgrade } from "./backup/scheduler.js";
+import { BackupScheduler } from "./backup/scheduler.js";
 import { createApiRouter } from "./routes/api.js";
 import { apiError, saveError } from "./routes/http.js";
 
@@ -36,6 +36,8 @@ const MIME_BY_EXT: Record<string, string> = {
   ".eot": "application/vnd.ms-fontobject",
   ".wasm": "application/wasm",
 };
+
+const CLEAN_UP_MS = 60 * 60_000;
 
 const gzip = promisify(zlib.gzip);
 const COMPRESSIBLE = /^(text\/(?!event-stream)|application\/(javascript|json|manifest\+json)|image\/svg)/;
@@ -69,7 +71,6 @@ export interface AtelierAppContext {
 }
 
 export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
-  backupBeforeUpgrade(config);
   const db = openDatabase(config.dbPath);
   const repo = new AtelierRepository(db, config.blobsDir, config.maxAssetBytes);
   const collab = new CollabHub(repo);
@@ -84,7 +85,22 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
   };
   collab.onPresenceChange = () => events.pingWorkspace();
 
-  const backups = new BackupScheduler(config, () => collab.flushAll());
+  const backups = new BackupScheduler(config, () => {
+    collab.flushAll();
+    return keepLog(db);
+  });
+
+  const cleanUp = () => {
+    try {
+      repo.cleanUp();
+      events.cleanUp();
+    } catch (err) {
+      console.error("[atelier] could not clean up:", err);
+    }
+  };
+  cleanUp();
+  const cleaner = setInterval(cleanUp, CLEAN_UP_MS);
+  cleaner.unref?.();
 
   const app = new Hono();
   const NOT_FOUND = { error: "No such endpoint. The API reference is at GET /api/docs.", code: "NOT_FOUND" };
@@ -259,6 +275,7 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
     config,
     backups,
     close() {
+      clearInterval(cleaner);
       backups.stop();
       collab.dispose();
       repo.searchIndex.stop();

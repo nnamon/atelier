@@ -311,6 +311,12 @@ for (const type of ["dragover", "drop"]) {
 
 // ---------- Keys ----------
 
+/** What a key is called in shortcuts. On a Greek or Cyrillic keyboard, `key` is a letter of that alphabet. */
+function keyName({ key, keyCode, altKey }) {
+  const isOtherLetter = key > "\x7f" && keyCode >= 65 && keyCode <= 90 && !altKey;
+  return String(isOtherLetter ? String.fromCharCode(keyCode) : key).toLowerCase();
+}
+
 let hasOwnKeys = false;
 EventTarget.prototype.addEventListener = function (type, ...rest) {
   const target = this ?? window;
@@ -323,7 +329,7 @@ const answersKeys = () =>
 // The studio's shortcuts go on working while this page has the keyboard, unless it has a use for the key itself.
 afterPage("keydown", (e) => {
   if (!CFG.studioMode || e.isComposing || e.repeat || e.altKey) return;
-  const key = e.key.toLowerCase();
+  const key = keyName(e);
   const isTyping = e.target.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])");
   const isForStudio =
     e.metaKey || e.ctrlKey
@@ -334,7 +340,28 @@ afterPage("keydown", (e) => {
   if (!isForStudio) return;
   e.preventDefault();
   const { metaKey, ctrlKey, shiftKey } = e;
-  postToHost({ type: "key", key: e.key, metaKey, ctrlKey, shiftKey });
+  postToHost({ type: "key", key: key === "escape" ? e.key : key, metaKey, ctrlKey, shiftKey });
+});
+
+// ---------- Printing ----------
+
+// Otherwise the browser prints the studio, and of this page only what its frame shows.
+const isMac = /^(Mac|iP)/.test(navigator.platform);
+afterPage("keydown", (e) => {
+  if (keyName(e) !== "p" || !(isMac ? e.metaKey : e.ctrlKey) || e.altKey || e.shiftKey) return;
+  e.preventDefault();
+  window.print();
+});
+
+// Browsers tell a page that asks for the theme that paper is light.
+let themeOnScreen = null;
+listen.call(window, "beforeprint", () => {
+  themeOnScreen ??= currentTheme;
+  applyThemeClass("light");
+});
+listen.call(window, "afterprint", () => {
+  applyThemeClass(themeOnScreen ?? currentTheme);
+  themeOnScreen = null;
 });
 
 // ---------- Where somebody is in the page ----------

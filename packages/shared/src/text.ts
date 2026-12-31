@@ -15,6 +15,38 @@ export function normalizeText(text: string): string {
   return (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text).replace(/\r\n?/g, "\n");
 }
 
+/** Escape codes for colours are common in logs. The last five mean nothing in windows-1252. */
+const NOT_IN_TEXT = /[\0-\x08\x0e-\x1a\x1c-\x1f\x7f\x81\x8d\x8f\x90\x9d]/;
+
+/**
+ * The text in a file, or null if that is not what is in it. Besides UTF-8 it knows what programs on Windows still write:
+ * UTF-16, windows-1252, and whatever a web page says that it is in.
+ */
+export function decodeText(bytes: Uint8Array): string | null {
+  const decode = (encoding: string) => {
+    try {
+      return new TextDecoder(encoding, { fatal: true }).decode(bytes);
+    } catch {
+      return null;
+    }
+  };
+  const mark = (bytes[0] ?? 0) * 256 + (bytes[1] ?? 0);
+  if (mark === 0xfffe || mark === 0xfeff) return decode(mark === 0xfffe ? "utf-16le" : "utf-16be");
+  if (bytes.includes(0)) return null;
+  const text = decode("utf-8");
+  if (text !== null) return text;
+
+  const loose = new TextDecoder().decode(bytes);
+  const broken = loose.match(/\ufffd/g)?.length ?? 0;
+  const fine = loose.match(/[^\0-\x7f\ufffd]/g)?.length ?? 0;
+  // Meant to be UTF-8, and damaged.
+  if (fine >= broken) return null;
+  const legacy = decode("windows-1252");
+  if (legacy === null || NOT_IN_TEXT.test(legacy)) return null;
+  const said = legacy.slice(0, 1024).match(/(?:charset|encoding)\s*=\s*["']?\s*([\w-]+)/i)?.[1];
+  return (said && decode(said)) || legacy;
+}
+
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10_240 ? 1 : 0)} KB`;
