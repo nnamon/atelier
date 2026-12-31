@@ -188,10 +188,22 @@ export const calloutTone = (kind: string): string | undefined => CALLOUTS[kind.t
 export const WIKILINK = /\[\[([a-z0-9][a-z0-9-]{1,62})(#[^\]|\n]*)?(?:\|([^\]\n]+))?\]\]/gi;
 const WIKILINK_HERE = new RegExp(`^${WIKILINK.source}`, "i");
 
-/** `$x^2$`, without a space just inside the dollars and without a digit after them. */
-export const INLINE_MATH = /(?<![\\$\d])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g;
-/** Whether text between two dollars is a number, or a range of them, as in "$5 to $10". */
-export const isPrice = (expr: string): boolean => /^\d[\d,.\s]*(?:and|to|or|-)?\s*$/i.test(expr);
+/** `$x^2$`, without a space just inside the dollars and without a digit after them, or `\(x^2\)`. */
+export const INLINE_MATH = /(?<![\\$\d])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)|(?<!\\)\\\(([^\n]+?)\\\)/g;
+
+/** What an `INLINE_MATH` match says, or undefined if it is no formula: "$5 to $10", or brackets that are only escaped. */
+export function inlineFormula([, inDollars, inBrackets]: RegExpMatchArray): string | undefined {
+  if (inDollars !== undefined) return /^\d[\d,.\s]*(?:and|to|or|-)?\s*$/i.test(inDollars) ? undefined : inDollars;
+  return isWords(inBrackets!) ? undefined : inBrackets;
+}
+
+const isWords = (expr: string): boolean => /\p{L}{4,}/u.test(expr) && !/[\\^_=+<>{}|/*]/.test(expr);
+
+/** Whether text that stands alone between `\[` and `\]` is a formula and not a remark or a source, such as `\[1\]`. */
+export const isDisplayFormula = (expr: string): boolean => !isWords(expr) && !/^[\d\s,.–-]*$/.test(expr);
+
+/** `$$…$$`, or `\[…\]` on lines of its own. */
+const DISPLAY_MATH = /\$\$([\s\S]+?)\$\$|(?<=^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?)\\\[((?:(?!\n[ \t>]*\n)[\s\S])+?)\\\](?=[ \t]*[.,;]?[ \t]*$)/gm;
 
 // Parsing is synchronous, so the current call's options and counters can live in module scope.
 let options: MarkdownOptions = {};
@@ -202,42 +214,44 @@ let slugCounts = new Map<string, number>();
 
 /** 1-based source line each block starts on; becomes `data-line`, which keeps your place across views. */
 let sourceLines = new WeakMap<object, number>();
-/** Newlines swallowed by each `@@MATH_n@@` placeholder. */
-let mathNewlines: number[] = [];
-/** Line the document body starts on, past any frontmatter. */
-let bodyStart = 1;
+/** The lines the parser gets, and the line of the document each of them is. */
+let parsedLines: string[] = [];
+let lineNumbers: number[] = [];
 
-function countLines(raw: string): number {
-  let n = raw.split("\n").length - 1;
-  for (const m of raw.matchAll(/@@MATH_(\d+)@@/g)) n += mathNewlines[Number(m[1])] ?? 0;
-  return n;
-}
+/** How far down to look for a block. Some lines before it, such as definitions of links, may have left no trace. */
+const MAX_SKIPPED_LINES = 500;
 
-function assignLines(tokens: Token[], start: number): void {
-  let line = start;
+/**
+ * Finds the line each block starts on by its first words, below the block before it. The parser says how long a block was
+ * too, but not always right: it drops some lines and counts others twice. Returns the line after the last block.
+ */
+function assignLines(tokens: Token[], start: number): number {
+  let next = start;
   for (const token of tokens) {
-    const lead = countLines(token.raw.match(/^\s*/)![0]);
-    sourceLines.set(token, line + (token.type === "space" ? 0 : lead));
+    if (token.type === "space" || token.type === "footnotes") continue;
+    const [first = "", ...others] = token.raw.trim().split("\n");
+    let at = next;
+    while (at < next + MAX_SKIPPED_LINES && parsedLines[at]?.includes(first) === false) at++;
+    if (!parsedLines[at]?.includes(first)) at = next;
+    sourceLines.set(token, lineNumbers[at] ?? 1);
+
     if (token.type === "list") {
-      let at = line;
-      for (const item of (token as Tokens.List).items) {
-        sourceLines.set(item, at);
-        if (item.loose) {
-          // The parser would wrap these in paragraphs it makes up, which carry no line.
-          item.tokens.forEach((t, i) => {
-            if (t.type === "text" && item.tokens[i - 1]?.type !== "text" && item.tokens[i + 1]?.type !== "text") {
-              t.type = "paragraph";
-            }
-          });
-        }
-        assignLines(item.tokens, at);
-        at += countLines(item.raw);
-      }
+      let itemStart = at;
+      for (const item of (token as Tokens.List).items) itemStart = assignLines([item], itemStart);
+    } else if (token.type === "list_item") {
+      const { loose, tokens: inner } = token as Tokens.ListItem;
+      inner.forEach((it, i) => {
+        // The parser would wrap these in paragraphs it makes up, which carry no line.
+        if (loose && it.type === "text" && inner[i - 1]?.type !== "text" && inner[i + 1]?.type !== "text") it.type = "paragraph";
+      });
+      assignLines(inner, at);
     } else if (token.type === "blockquote") {
-      assignLines((token as Tokens.Blockquote).tokens, line);
+      assignLines((token as Tokens.Blockquote).tokens, at);
     }
-    line += countLines(token.raw);
+    const isText = token.type === "text" || token.type === "paragraph";
+    next = at + 1 + others.filter((it) => !isText || it.trim()).length;
   }
+  return next;
 }
 
 const lineAttr = (token: object): string => {
@@ -335,7 +349,7 @@ markdown.use(markedFootnote());
 markdown.use({
   hooks: {
     processAllTokens(tokens) {
-      assignLines(tokens, bodyStart);
+      assignLines(tokens, 0);
       return tokens;
     },
   },
@@ -386,22 +400,36 @@ export function renderUnsanitizedMarkdown(src: string, opts: MarkdownOptions = {
     .replace(/(`+)(?!`)[^\n]*?[^`\n]\1(?!`)/g, (m) => shield(m));
 
   const math: string[] = [];
-  mathNewlines = [];
+  /** How many lines each formula was longer than what stands in for it. */
+  const mathLines: number[] = [];
   const stash = (html: string, source = "") => {
-    mathNewlines.push(source.split("\n").length - 1);
+    mathLines.push(source.split("\n").length - 1);
     return `@@MATH_${math.push(html) - 1}@@`;
   };
-  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (source, expr: string) =>
-    stash(`<span class="md-math">${renderMath(expr.trim(), true)}</span>`, source)
-  );
-  text = text.replace(INLINE_MATH, (match, expr: string) => (isPrice(expr) ? match : stash(renderMath(expr.trim(), false))));
+  text = text.replace(DISPLAY_MATH, (source, inDollars?: string, inBrackets?: string) => {
+    if (inBrackets && !isDisplayFormula(inBrackets)) return source;
+    const [first, ...others] = (inDollars ?? inBrackets!).split("\n");
+    const inQuote = others.length > 0 && others.every((it) => /^[ \t]*>/.test(it));
+    const formula = [first, ...(inQuote ? others.map((it) => it.replace(/^[ \t>]+/, "")) : others)].join("\n");
+    return stash(`<span class="md-math">${renderMath(formula.trim(), true)}</span>`, source);
+  });
+  text = text.replace(INLINE_MATH, (...match) => {
+    const formula = inlineFormula(match as RegExpMatchArray);
+    return formula === undefined ? match[0] : stash(renderMath(formula.trim(), false));
+  });
   text = text.replace(/@@SHIELD_(\d+)@@/g, (_, i: string) => shielded[Number(i)] ?? "");
 
   options = opts;
   taskCount = 0;
   slugCounts = new Map();
   sourceLines = new WeakMap();
-  bodyStart = src.replace(/\r\n/g, "\n").split("\n").length - body.split("\n").length + 1;
+  parsedLines = text.split("\n");
+  let line = src.replace(/\r\n/g, "\n").split("\n").length - body.split("\n").length;
+  lineNumbers = parsedLines.map((it) => {
+    const number = ++line;
+    for (const [, i] of it.matchAll(/@@MATH_(\d+)@@/g)) line += mathLines[Number(i)] ?? 0;
+    return number;
+  });
   let html = markdown.parse(text) as string;
   html = html
     .replace(/@@MATH_(\d+)@@/g, (_, i: string) => math[Number(i)] ?? "")

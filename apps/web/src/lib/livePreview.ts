@@ -7,7 +7,7 @@ import katex from "katex";
 import DOMPurify from "dompurify";
 import { isMac, MOD } from "./format.js";
 import { isHtmlTag } from "./htmlTags.js";
-import { calloutTone, INLINE_MATH, isPrice, renderSafeMarkdown, slugifyHeading, WIKILINK } from "./markdown.js";
+import { calloutTone, INLINE_MATH, inlineFormula, renderSafeMarkdown, slugifyHeading, WIKILINK } from "./markdown.js";
 import {
   blockPreview,
   editAt,
@@ -261,9 +261,10 @@ export function buildPreview(state: EditorState, ranges: ReadonlyArray<{ from: n
       marks(open, to - 2, to);
       return true;
     }
-    function showFormula([, expr]: RegExpMatchArray, from: number, to: number): boolean {
-      if (isPrice(expr!)) return false;
-      if (!isOpen(from, to)) replace(from, to, new Formula(expr!, from));
+    function showFormula(match: RegExpMatchArray, from: number, to: number): boolean {
+      const formula = inlineFormula(match);
+      if (formula === undefined) return false;
+      if (!isOpen(from, to)) replace(from, to, new Formula(formula, from));
       return true;
     }
 

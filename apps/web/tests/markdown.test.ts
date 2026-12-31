@@ -102,3 +102,46 @@ test("every rendered block carries the source line it starts on", () => {
   expect(html).toContain('<pre data-line="29">');
   expect(html).toContain('data-tone="tip" data-line="21"');
 });
+
+test("knows the line of every block, whatever is before it and however often it is rendered", () => {
+  // A block says which line it is on: `L4` stands on line 4.
+  const texts = {
+    "a paragraph in an item": "- L1 a\n  b\n  c:\n  - L4 nested\n  - L5 nested\n\nL7",
+    "loose items": "- L1 a\n  b:\n\n  - L4 nested\n\n  - L6 nested\n\nL8",
+    "several levels": "1. L1 a\n   b\n   1. L3 c\n      d\n      - L5 e\n   2. L6 f\n2. L7 g\n\nL9",
+    "definitions of links": "L1\n\n[x]: http://a.test\n[y]: http://a.test\n\nL6 [x]",
+    "blank lines at the start": "\n\nL3\n\nL5",
+    "properties and a blank line": "---\na: b\n---\n\nL5\n\nL7",
+    footnotes: "L1[^a]\n\n[^a]: Note\n    more\n\nL6",
+    formulas: "L1\n\n$$\nx\ny\n$$\n\n- $$x\n  y$$\n- L10\n\n\\[\nz\n\\]\n\nL16",
+    comments: "L1\n\n<!-- a\nb\n-->\n\nL7",
+    "Windows line ends": "L1\r\n\r\n- L3\r\n- L4\r\n\r\nL6",
+    "the same words again": "same\n\nsame\n\n- same\n- same\n\nL8",
+    "blank lines with spaces": "- L1\n   \n  L3\n  \n- L5\n\nL7",
+    "code twice": "```\na\n```\n\n```\na\n```\n\nL9",
+    "items without text": "-\n- L2\n\nL4",
+  };
+  for (const times of [1, 2, 3]) {
+    for (const [name, text] of Object.entries(texts)) {
+      const blocks = [...renderUnsanitizedMarkdown(text).matchAll(/data-line="(\d+)"[^>]*>(?:\s|<(?![^>]*data-line)[^>]+>)*L(\d+)/g)];
+      expect([times, name, blocks.length > 0, blocks.filter(([, line, is]) => line !== is).map(([, line, is]) => `L${is} says ${line}`)]).toEqual([
+        times, name, true, [],
+      ]);
+    }
+  }
+});
+
+test("shows formulas in the notations of TeX, and leaves escaped brackets alone", () => {
+  const formulas = (text: string) => (renderUnsanitizedMarkdown(text).match(/data-math-pending|class="katex"/g) ?? []).length;
+  for (const text of [
+    "Let \\(x\\) be", "\\(O(n)\\)", "$x^2$", "\\[\n\\frac{a}{b}\n\\]", "Text:\n\\[ a = b \\].", "- \\[ a = b \\]", "> \\[\n> a = b\n> \\]", "$$\na\n$$",
+  ]) {
+    expect([text, formulas(text)]).toEqual([text, 1]);
+  }
+  for (const text of [
+    "f\\(value\\)", "\\[1\\]", "\\[1, 2\\]", "\\[See the notes\\]", "a \\[ b = c \\] d", "`\\(x\\)`", "```\n\\[\nx\n\\]\n```", "$5 to $10", "\\\\(x\\\\)", "\\[ a\n\nb \\]",
+  ]) {
+    expect([text, formulas(text)]).toEqual([text, 0]);
+  }
+  expect(renderUnsanitizedMarkdown("\\[1\\] A source")).toContain("[1] A source");
+});

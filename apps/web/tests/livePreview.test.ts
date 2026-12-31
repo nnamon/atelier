@@ -82,6 +82,8 @@ describe("Obsidian Live Preview Markdown", () => {
       ["> [!tip] Cold water\n> helps", "Cold water\nhelps"],
       ["H<sub>2</sub>O <kbd>K</kbd> <id> a<br>b", "H2O K <id> a b"],
       ["Costs $5 to $10.", "Costs $5 to $10."],
+      ["Let \\(x^2\\) be", "Let  be"],
+      ["Escaped \\(only words\\)", "Escaped (only words)"],
       ["Line\\\nbreak", "Line\nbreak"],
       ["---\ntitle: A *b*\n---\n\nText", "---\ntitle: A *b*\n---\n\nText"],
       ["    indented **code**", "    indented **code**"],
@@ -104,6 +106,7 @@ describe("Obsidian Live Preview Markdown", () => {
       ["A [li|nk](https://x.y)", "A [link](https://x.y)"],
       ["[[other|-page]]", "[[other-page]]"],
       ["$x^|2$", "$x^2$"],
+      ["\\(x^|2\\)", "\\(x^2\\)"],
     ];
     for (const [source, shown] of cases) {
       const cursor = source.indexOf("|");

@@ -11,7 +11,7 @@ import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } fr
 import katex from "katex";
 import DOMPurify from "dompurify";
 import { showMermaid } from "./markdownEnhance.js";
-import { propertiesLength, provideKatex, renderSafeMarkdown } from "./markdown.js";
+import { isDisplayFormula, propertiesLength, provideKatex, renderSafeMarkdown } from "./markdown.js";
 
 provideKatex(katex);
 
@@ -119,10 +119,11 @@ export function detectMarkdownBlocks(docText: string): DetectedBlock[] {
       }
     }
 
-    // 2. Display Math block ($$ ... $$)
-    if (trimmed === "$$") {
+    // 2. Display Math block ($$ ... $$ or \\[ ... \\])
+    const mathEnd = trimmed === "$$" ? "$$" : trimmed === "\\[" ? "\\]" : undefined;
+    if (mathEnd) {
       let j = i + 1;
-      while (j < lines.length && lines[j]!.trim() !== "$$") {
+      while (j < lines.length && lines[j]!.trim() !== mathEnd) {
         j++;
       }
       if (j < lines.length) {
@@ -140,15 +141,16 @@ export function detectMarkdownBlocks(docText: string): DetectedBlock[] {
         continue;
       }
     }
-    const singleLineMath = trimmed.match(/^\$\$(.+)\$\$$/);
-    if (singleLineMath) {
+    const singleLineMath = trimmed.match(/^\$\$(.+)\$\$$|^\\\[(.+)\\\]$/);
+    const formula = singleLineMath?.[1] ?? singleLineMath?.[2];
+    if (formula && (singleLineMath![1] || isDisplayFormula(formula))) {
       blocks.push({
         type: "math",
         from: lineOffsets[i]!,
         to: lineOffsets[i]! + line.length,
         startLine: i + 1,
         endLine: i + 1,
-        content: singleLineMath[1]!.trim(),
+        content: formula.trim(),
       });
       i++;
       continue;
