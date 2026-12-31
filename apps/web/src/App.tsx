@@ -8,7 +8,7 @@ import { useLocation } from "./lib/nav.js";
 import { shouldReload } from "./lib/outdated.js";
 import { openOverlay, useOverlay } from "./lib/overlays.js";
 import { lazyPart, loadAllParts } from "./lib/parts.js";
-import { useServerData } from "./lib/serverData.js";
+import { SIGNED_OUT, useServerData } from "./lib/serverData.js";
 import { remember } from "./lib/storage.js";
 import { WorkspaceProvider } from "./lib/workspace.js";
 import { LoginPage } from "./pages/LoginPage.js";
@@ -128,6 +128,11 @@ const AppInner: React.FC = () => {
   const [theme, setTheme] = useState<"light" | "dark">(() =>
     document.documentElement.dataset.theme === "dark" ? "dark" : "light"
   );
+
+  useEffect(() => {
+    window.addEventListener(SIGNED_OUT, refreshSession);
+    return () => window.removeEventListener(SIGNED_OUT, refreshSession);
+  }, [refreshSession]);
 
   const isSignedIn = session !== null && (session.mode !== "production" || session.authenticated);
   useEffect(() => {

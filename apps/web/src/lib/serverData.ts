@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type DependencyList } from "react";
-import { isTemporary } from "./api.js";
+import { isSignedOut, isTemporary } from "./api.js";
+
+/** Happens to `window` when a page has nothing to show because nobody is signed in any more. */
+export const SIGNED_OUT = "atelier:signed-out";
 
 const FIRST_RETRY_MS = 1_000;
 const MAX_RETRY_MS = 5_000;
@@ -59,6 +62,7 @@ export function keepLoaded<T>(load: () => Promise<T>, onChange: (next: ServerDat
         if (isStopped || hasData) continue;
         const isUnreachable = isTemporary(err);
         onChange({ data: null, error: isUnreachable ? null : (err as Error), isUnreachable });
+        if (isSignedOut(err)) window.dispatchEvent(new Event(SIGNED_OUT));
         if (!isUnreachable) continue;
         await pause(wait);
         wait = Math.min(2 * wait, MAX_RETRY_MS);

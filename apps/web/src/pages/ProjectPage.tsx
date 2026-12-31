@@ -6,7 +6,7 @@ import { ActivityFeed } from "../components/workspace/Inbox.js";
 import { NewArtifactButton, PageHeader, Shell, type AppChrome } from "../components/workspace/Shell.js";
 import { FilteredArtifacts, Toolbar, useArtifactFilter } from "../components/workspace/Toolbar.js";
 import { Menu, toast } from "../components/ui.js";
-import { api } from "../lib/api.js";
+import { api, ApiError } from "../lib/api.js";
 import { copyText } from "../lib/clipboard.js";
 import { byName, errorMessage, plural, relativeTime } from "../lib/format.js";
 import { Link, navigate, projectPath } from "../lib/nav.js";
@@ -218,12 +218,15 @@ export const ProjectPage: React.FC<AppChrome & { slug: string }> = ({ slug, ...c
   };
 
   if (!project) {
+    const isMissing = error instanceof ApiError && error.status === 404;
     return (
       <Shell {...chrome} scrollKey={`p:${slug}`}>
         {error && (
           <div className="flex flex-col items-start gap-3">
-            <h1 className="m-0 text-[24px] font-semibold tracking-tight">Project not found</h1>
-            <p className="m-0 text-[13.5px] text-[var(--fg-muted)]">It may have been deleted. Its artifacts are still in your library.</p>
+            <h1 className="m-0 text-[24px] font-semibold tracking-tight">{isMissing ? "Project not found" : "Could not load"}</h1>
+            <p className="m-0 text-[13.5px] text-[var(--fg-muted)]">
+              {isMissing ? "It may have been deleted. Its artifacts are still in your library." : error.message}
+            </p>
             <Link to="/" className="sp-btn sp-btn-ghost sp-btn-lg no-underline">
               Go home
             </Link>

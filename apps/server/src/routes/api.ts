@@ -31,6 +31,7 @@ import {
   clearOwnerSession,
   isRequestAuthenticated,
   issueOwnerSession,
+  renewOwnerSession,
   requireOwnerAuth,
   resetLoginRateLimit,
   verifyOwnerSecret,
@@ -130,20 +131,22 @@ export function createApiRouter(
     })
   );
 
-  api.get("/api/auth/session", (c) =>
-    c.json({
+  api.get("/api/auth/session", (c) => {
+    renewOwnerSession(c, config);
+    return c.json({
       mode: config.mode,
       authenticated: isRequestAuthenticated(c, config),
       publicUrl: config.publicUrl,
       t3DispatchConfigured: Boolean(config.t3DispatchUrl),
       maxFileBytes: config.maxAssetBytes,
       version: ATELIER_VERSION,
-    })
-  );
+    });
+  });
 
   api.post("/api/auth/login", async (c) => {
+    // A proxy adds the address it sees at the end. What stands before that is up to the caller.
     const clientKey =
-      c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
+      c.req.header("x-forwarded-for")?.split(",").at(-1)?.trim() ||
       c.req.header("x-real-ip") ||
       "local";
     const rate = checkLoginRateLimit(clientKey);
