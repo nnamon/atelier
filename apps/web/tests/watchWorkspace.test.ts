@@ -12,13 +12,13 @@ async function until(isTrue: () => boolean): Promise<void> {
   expect(isTrue()).toBe(true);
 }
 
-/** A page with a server that can drop its connections or stop answering. Timers run 50 times faster. */
-function openPage() {
+/** A page with a server that can drop its connections or stop answering. Time runs 50 times faster. */
+function openPage({ isBlocked = false } = {}) {
   const page = { changes: 0, connections: 0, isMute: false, open: new Set<ServerWebSocket<unknown>>() };
   const server = Bun.serve({
     port: 0,
     fetch(req, s) {
-      if (req.url.endsWith("/ws/workspace/tab-1") && s.upgrade(req)) return;
+      if (!isBlocked && req.url.endsWith("/ws/workspace/tab-1") && s.upgrade(req)) return;
       return req.url.endsWith("/api/health") ? Response.json({ ok: true }) : new Response(null, { status: 404 });
     },
     websocket: {
@@ -44,11 +44,15 @@ function openPage() {
     fetch: (path: string, init: RequestInit) => fetch(new URL(path, server.url), init),
   });
   const setRealTimeout = globalThis.setTimeout;
+  const realNow = Date.now;
+  const start = realNow();
+  const clock = spyOn(Date, "now").mockImplementation(() => start + (realNow() - start) * 50);
   const timers = spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms = 0) => setRealTimeout(run, ms / 50)) as typeof setTimeout);
   const stop = watchWorkspace(() => page.changes++);
   cleanups.push(() => {
     stop();
     timers.mockRestore();
+    clock.mockRestore();
     Object.assign(globalThis, real);
     void server.stop(true);
   });
@@ -77,6 +81,12 @@ test("a connection that died while the computer slept is replaced on return, a w
   page.isMute = true;
   page.comeBack();
   await until(() => page.connections === 2 && page.changes === 1 && page.open.size === 1);
+});
+
+test("a library page is up to date now and then where no WebSocket gets through", async () => {
+  const page = openPage({ isBlocked: true });
+  await until(() => page.changes === 3);
+  expect(page.connections).toBe(0);
 });
 
 test("a closed page does not reconnect", async () => {
