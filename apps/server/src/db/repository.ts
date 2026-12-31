@@ -39,10 +39,11 @@ import {
 import { storeBlob } from "./blobs.js";
 import { CollabDocStore } from "./collabDocs.js";
 import { inferEntry, withContent } from "./entry.js";
-import { ConflictError, PatchConflictError, VersionConflictError } from "./errors.js";
+import { ConflictError, OverwriteError, PatchConflictError, VersionConflictError } from "./errors.js";
 import { inferMimeFromFilename } from "./mime.js";
 import { PreviewStore, type PreviewWanted, type Theme } from "./previews.js";
 import { ProjectStore } from "./projects.js";
+import { undoneBy, type PersonalEdit } from "./overwrites.js";
 import { extractArtifactLinks, referencedProjectPaths, searchableText } from "./references.js";
 
 export { ConflictError, PatchConflictError, inferMimeFromFilename };
@@ -659,6 +660,10 @@ export class AtelierRepository {
       if (nextFiles[nextEntry] === undefined) {
         throw new Error(`entryFile "${nextEntry}" is not one of the files: ${Object.keys(nextFiles).join(", ")}`);
       }
+      if (hasFileChanges && input.authorType === "agent" && input.ifVersion === undefined) {
+        const undone = undoneBy(nextFiles, existing.files, this.personalEdits(existing.id));
+        if (undone.length > 0) throw new OverwriteError(undone, existing.latestVersion);
+      }
 
       this.db
         .query(
@@ -693,6 +698,27 @@ export class AtelierRepository {
 
     const updated = this.getArtifact(existing.id);
     return updated ? { artifact: updated, createdRevision } : null;
+  }
+
+  /** What people did between the versions that agents wrote, the latest first. */
+  private *personalEdits(artifactId: string): Generator<PersonalEdit> {
+    const rows = this.db
+      .query<{ author_type: AuthorType; manifest_json: string }, [string]>(
+        `SELECT author_type, manifest_json FROM revisions WHERE artifact_id = ? ORDER BY version DESC`
+      )
+      .all(artifactId);
+    const manifest = (row: { manifest_json: string }) => JSON.parse(row.manifest_json) as Record<string, string>;
+    for (let last = 0; last < rows.length; last++) {
+      if (rows[last]!.author_type !== "human") continue;
+      let first = last;
+      while (rows[first + 1]?.author_type === "human") first++;
+      // Nobody can have a copy that is older than the first version.
+      const [after, before] = [manifest(rows[last]!), manifest(rows[first + 1] ?? rows[first]!)];
+      const changed = (files: Record<string, string>) =>
+        Object.fromEntries(Object.entries(files).filter(([path]) => before[path] !== after[path]));
+      yield { before: this.getFilesFromManifest(changed(before)), after: this.getFilesFromManifest(changed(after)) };
+      last = first;
+    }
   }
 
   patchArtifact(

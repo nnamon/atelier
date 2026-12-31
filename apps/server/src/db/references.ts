@@ -42,6 +42,8 @@ function* placesAfter(text: string, words: string): Generator<number> {
 }
 
 const isQuote = (char: string | undefined) => char === `"` || char === `'` || char === "`";
+/** Whether a file name can end at `at`. Another file may have a longer one that starts the same. */
+const isNameEnd = (text: string, at: number) => !/^(?:[\w-]|\.\w)/.test(text.slice(at, at + 2));
 
 /**
  * Which of a project's shared files an artifact actually uses. Public shares expose only these.
@@ -74,7 +76,7 @@ export function referencedProjectPaths(
     const { text, isShared } = queue.pop()!;
     for (const at of placesAfter(text, "@project/")) {
       for (const { path, encoded, stem } of shared) {
-        const isNamed = text.startsWith(path, at) || text.startsWith(encoded, at);
+        const isNamed = [path, encoded].some((name) => text.startsWith(name, at) && isNameEnd(text, at + name.length));
         if (isNamed || (text.startsWith(stem, at) && isQuote(text[at + stem.length]))) use(path);
       }
     }

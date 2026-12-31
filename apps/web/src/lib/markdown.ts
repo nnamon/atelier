@@ -238,7 +238,7 @@ function linkTag(href: string, title: string | null | undefined, inner: string):
     return `<a href="${escapeHtml(url)}" download="${escapeHtml(name)}">${inner}</a>`;
   }
   const isExternal = url !== href || (/^https?:\/\//i.test(url) && !url.startsWith(`${globalThis.location?.origin}/`));
-  return `<a href="${escapeHtml(url)}"${title ? ` title="${escapeHtml(title)}"` : ""}${
+  return `<a href="${escapeHtml(url.replace(/^\/a\//, options.linkBase ?? "/a/"))}"${title ? ` title="${escapeHtml(title)}"` : ""}${
     isExternal ? ' target="_blank" rel="noopener noreferrer"' : ""
   }>${inner}</a>`;
 }

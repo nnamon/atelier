@@ -149,7 +149,7 @@ Press `⌘K` / `Ctrl K` anywhere to search across titles and full document text,
 | :--- | :--- | :--- |
 | `markdown` | `index.md` | Reading view + 1-tap inline Live Edit (`E`), frontmatter, callouts, footnotes, `[[wikilinks]]`, GFM tables, KaTeX, Mermaid, redline diffs, print to PDF |
 | `react` | `App.tsx` | Multi-file TSX/TS bundled by `esbuild`, Tailwind v4, pinned ESM imports (`recharts`, `lucide-react`, `d3`, `framer-motion`), `@project/*` imports, DOM-anchored pins, PNG capture |
-| `html` | `index.html` | Single- or multi-file HTML/CSS/JS (local CSS/JS inlined inside opaque `srcdoc` sandbox), uploaded assets resolve by filename, persistent `window.atelier.storage` KV |
+| `html` | `index.html` | One page of any number of files, which find each other by name (CSS, scripts, modules, data, images). `localStorage`, copying, downloads, links and Back work as in a browser tab, and `window.atelier.storage` is shared by everyone |
 | `deck` | `slides.md` / `Deck.tsx` | Slide decks (`---` Markdown or TSX) with arrow/swipe nav, overview grid, embedded Mermaid/KaTeX, slide pins, and one-slide-per-page print |
 | `mermaid` | `index.mmd` | Pan/zoom pure-SVG canvas (`securityLevel: "strict"`), spatial pins, SVG & PNG export |
 | `svg` | `index.svg` | DOMPurify-sanitized vector canvas with viewport fit, checkerboard toggle, zoom/pan, and PNG/SVG export |
@@ -277,10 +277,10 @@ ATELIER_API_KEY=replace-with-agent-mcp-token
 
 ### Security model
 
-- **Opaque-origin sandboxes:** HTML, React, 3D, and TSX Deck artifacts run inside `sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox"` (`origin: null`, no `allow-same-origin`) with strict CSP and nonce-verified `postMessage` bridges.
+- **Opaque-origin sandboxes:** HTML, React, 3D, and TSX Deck artifacts run inside a sandboxed iframe (`origin: null`, no `allow-same-origin`) with strict CSP and nonce-verified `postMessage` bridges.
 - **Sanitized native views:** Markdown, decks, KaTeX, Mermaid (`securityLevel: "strict"`, pure SVG), and SVGs are sanitized with `DOMPurify`.
 - **Isolated assets & shares:** Binary uploads are served from `/blob/:token/:filename` with `CSP: default-src 'none'; sandbox` and token rotation on private revert. Public `/s/:slug` links expose only `unlisted`/`public` artifacts and the shared files they reference, stripping comments and internal metadata.
-- **No lost edits:** The server confirms every change and reports when it is saved. Until then the tab and the browser keep it, so it survives a restart of the server, a dead connection, a long time offline, and a closed tab.
+- **No lost edits:** The server confirms every change and reports when it is saved. Until then the tab and the browser keep it, so it survives a restart of the server, a dead connection, a long time offline, and a closed tab. An agent that writes a file from an old copy is refused if that would undo what somebody changed.
 
 ### Backups (optional)
 

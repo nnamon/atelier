@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SANDBOX_STATE_MARK } from "@atelier/shared";
 import { createAtelierApp, type AtelierAppContext } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { PageFiles } from "../src/runtime/page.js";
@@ -240,6 +241,20 @@ describe("telling the agent", () => {
 });
 
 describe("whole artifacts", () => {
+  it("start with the studio's own script, except in a downloaded copy", async () => {
+    const ctx = context();
+    const content = `<html><head><title>P</title><script>first()</script></head><body><p>Hi</p></body></html>`;
+    const { id } = ctx.repo.createArtifact({ title: "P", files: { "index.html": content }, visibility: "private", authorType: "agent", authorLabel: "Agent" });
+    const res = await ctx.app.request(`/api/artifacts/${id}/sandbox`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    const { html } = (await res.json()) as { html: string };
+    // The studio puts what the page had stored in place of the mark.
+    expect(html.split(SANDBOX_STATE_MARK)).toHaveLength(2);
+    expect(html.indexOf(SANDBOX_STATE_MARK)).toBeLessThan(html.indexOf("first()"));
+    const copy = await (await ctx.app.request(`/api/artifacts/${id}/export/html`)).text();
+    expect(copy).not.toContain(SANDBOX_STATE_MARK);
+    expect(copy).toContain("window.atelier = ");
+  });
+
   it("serve their files to scripts, and only where there are any", async () => {
     const ctx = context();
     const render = async (files: Record<string, string>, path = "sandbox") => {

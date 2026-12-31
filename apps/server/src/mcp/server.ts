@@ -220,7 +220,9 @@ export function createAtelierMcpServer(
         .int()
         .positive()
         .optional()
-        .describe("Refuse the update unless this is still the latest version, so a rewrite never overwrites edits you have not read."),
+        .describe(
+          "The version your changes are based on. Refuses the update if there is a newer one. Without it, an update that would undo what people changed is refused."
+        ),
       authorLabel: z.string().default("T3 Agent"),
       message: z.string().optional(),
       status: z.string().optional(),

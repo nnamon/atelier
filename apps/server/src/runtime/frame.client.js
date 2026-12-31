@@ -257,6 +257,8 @@ function destination(href) {
   }
   if (!/^https?:$/.test(url.protocol)) return null;
   if (url.origin !== STUDIO_ORIGIN) return { elsewhere: url.href };
+  // Visitors find other artifacts at their public address, if they have one.
+  if (!CFG.studioMode) url.pathname = url.pathname.replace(/^\/a\//, "/s/");
   if (/^\/([aps]\/[^/]+)?$/.test(url.pathname) && /^(\/|https?:)/i.test(href)) return { studio: url.href };
   if (/^(\/|https?:)/i.test(href)) return { elsewhere: url.href };
   // "Home", in a page that was written as one of several.
@@ -281,6 +283,7 @@ afterPage("click", (e) => {
     postToHost(to.studio ? { type: "open", url: to.studio } : { type: "missing", href: to.missing });
     return;
   }
+  if (to.studio) link.setAttribute("href", to.studio);
   // The browser opens it. It reads this attribute after all handlers are done.
   const before = link.getAttribute("target");
   link.setAttribute("target", "_blank");

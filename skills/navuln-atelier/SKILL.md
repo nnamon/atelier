@@ -45,6 +45,7 @@ curl -fsS -F file=@model.glb $A/api/artifacts/<slug>/assets
 ```
 
 - Uploading to a path that exists replaces it. If some files are refused, you get HTTP 400 with `failed`; the others are saved. Drop `-f` to see the message.
+- `curl` sends the name of a file without its folder. Pages find it all the same, unless two files share a name. Then send the path as well: `-F 'file=@css/a.css;filename=css/a.css'`.
 - Up to 50 MB a file and about 70 MB a request; a zip may unpack to 200 MB. Split anything larger.
 - Upload images before or after creating the page that uses them. `warnings` lists whatever is still missing.
 - Full HTTP reference: `curl $A/api/docs`. The latest version of this guide: `curl $A/api/skill`.
@@ -52,15 +53,16 @@ curl -fsS -F file=@model.glb $A/api/artifacts/<slug>/assets
 ### 1. Create an Artifact
 Call `create_artifact` with:
 - `title`: concise human-readable title
-- `kind`: `"markdown" | "react" | "html" | "deck" | "mermaid" | "svg" | "3d"`
-- `content` (single-file) **or** `files` (multi-file map like `{"App.tsx": "...", "data.json": "..."}`)
+- `kind`: `"markdown" | "react" | "html" | "deck" | "mermaid" | "svg" | "3d"`. Goes by the file names if you leave it out.
+- `content`: the text of the main file
+- `files`: the other files, or all of them, by path: `{"App.tsx": "...", "data.json": "..."}`
 - `project`: slug or name, created on first use. Group related artifacts in one project, and call `list_projects` first so you reuse an existing one.
 - `threadId`: pass when available
 - `visibility`: `"private"` (default), `"unlisted"`, or `"public"`
 
 **Check the reply before you share the link.** Creating, updating or patching returns:
 - `buildError`: the React, 3D or TSX deck code does not compile. The user would see an error page, so fix it first.
-- `warnings`: images, assets or `@project/` files that will not load.
+- `warnings`: files the artifact asks for and does not have, links that lead nowhere, and sites that pages may not load from.
 
 These checks do not run the page. Runtime errors, Mermaid syntax and layout still need a look in a browser if you have one. The first visit also makes the picture on the library card. To set one yourself: `curl -fsS -T shot.png $A/api/artifacts/<slug>/preview` (960 × 600 fits).
 
@@ -84,7 +86,7 @@ Shared files have no version history: a `put` to an existing path replaces it ev
 - Explore a variant with **`duplicate_artifact`**. **`delete_artifact`** moves to Trash; **`undelete_artifact`** brings it back within 30 days.
 - Prefer **`patch_artifact`** for targeted edits (low tokens, clean CRDT merge, preserves concurrent human edits).
 - Use **`update_artifact`** to add/replace/delete multiple files or update metadata (`title`, `project`, `threadId`, `tags`).
-- Rewriting a whole file you read earlier? Pass `ifVersion` with the version you read. If the user edited it since, the update is refused instead of overwriting their work.
+- Sending a whole file? Pass `ifVersion` with the version it is based on. If there is a newer one, the update is refused, so you never overwrite what you have not read. Without `ifVersion`, only an update that would undo what the user changed is refused, and the error quotes it.
 - Unknown arguments are rejected by name, so a call that succeeds did everything you asked.
 - Use **`get_diff`** (default args) to inspect direct edits the human made since your last agent revision.
 
@@ -104,13 +106,20 @@ Do **not** ask the user to manually copy/paste comments back to you or poll in a
 4. Reply directly inside each comment thread via **`reply_annotation`** and resolve addressed threads via **`resolve_annotation`** (`{ annotationId, resolved: true, note: "Fixed in v4..." }`).
 5. **Re-arm with `&after=<cursor>`** (passing the `cursor` returned by the previous `/wait` call) if collaboration is ongoing—any comments posted while you were editing are returned immediately so nothing is ever missed!
 
-### 4. Assets, Persistent KV & Runtime SDK (`window.atelier`)
-Inside `html`, `react`, `3d`, and TSX `deck` artifacts, `window.atelier` is injected automatically:
-- **Assets:** Files uploaded to one artifact. In HTML and Markdown, use the plain name: `<img src="logo.png">`, `![Logo](logo.png)`. In code, use `window.atelier.assets.url("model.glb")`.
-- **Shared files:** `window.atelier.project.url("images/a.png")` works for `<img src>` and `fetch()`. It knows the files that existed when the page loaded.
-- **Network:** Scripts load from esm.sh, jsDelivr and unpkg, and images from any `https:` site. `fetch()` to other sites is blocked, so upload the data as a shared file.
-- **State persistence:** Persist interactive app state across reloads with `await window.atelier.storage.get(key)` / `.set(key, val)` / `.delete(key)` / `.list()`, or seed/inspect it from MCP via `artifact_kv`.
-- **Theme sync:** Read `window.atelier.theme` (`"light" | "dark"`) and subscribe with `window.atelier.onThemeChange(cb)`.
+### 4. What Pages Can Do
+`html`, `react`, `3d`, and TSX `deck` artifacts run in a sandbox, but behave as they would in a browser tab of their own.
+
+- **Files next to the page** load by their plain name, however the page asks: `<img src="logo.png">`, `<link rel="stylesheet" href="css/a.css">`, `url(bg.svg)`, `<script type="module" src="js/main.js">` and what that imports, `fetch("data.json")`, `new Worker("work.js")`. In React: `import photo from "./photo.png"`, `import rows from "./rows.json"`. In Markdown: `![Logo](logo.png)`, and `[Data](data.csv)` becomes a download. A downloaded copy of the artifact keeps them. Workers can import other files and fetch them by a fixed name, but not by one made up as they run.
+- **An artifact is one page.** A link to another `.html` file does not open. Make that page an artifact too and link to `/a/<slug>`; visitors of a shared page get to `/s/<slug>`.
+- **Other sites:** Scripts, styles, frames and `fetch()` only reach esm.sh, jsDelivr and unpkg (plus Google Fonts), unless the server allows more with `ATELIER_ALLOWED_CDNS`. Upload any other data as a file. Images, audio and video load from every `https:` site. Links to other sites open in a new tab.
+- **The usual browser features work:** `localStorage` and `sessionStorage` (kept in the reader's browser, apart from those of other artifacts), copying, `alert`/`confirm`/`prompt`, downloads, forms, `#parts` with the Back button, `location.reload()`, and keyboard events. `history.pushState` does not change the address.
+- **A new version** replaces the page while somebody looks at it. They keep their place and what the page stored, but not what they typed into a form.
+- **Leave no room for the studio's bar.** It is added at the top by itself.
+
+`window.atelier` is there from the start:
+- **State for everyone:** `await window.atelier.storage.get(key)` / `.set(key, val)` / `.delete(key)` / `.list()` is shared by all who open the artifact in the studio. You can fill or read it with `artifact_kv`. Visitors of `/s/` have their own, in their browser. For what only concerns one reader, use `localStorage`.
+- **Addresses:** `window.atelier.assets.url("model.glb")` for a file of the artifact and `window.atelier.project.url("images/a.png")` for a shared one, where a library wants an address. They know the files that existed when the page loaded.
+- **Theme:** `window.atelier.theme` (`"light" | "dark"`), and `window.atelier.onThemeChange(cb)`.
 
 ## Authoring Tips
 - **React / 3D:** Export your root component as `export default function ...`. Bare npm imports (`three`, `@react-three/fiber`, `@react-three/drei`, `lucide-react`, `recharts`, `d3`) resolve automatically via pinned ESM. For WebGL PNG capture support, set `gl={{ preserveDrawingBuffer: true }}` on `<Canvas>`.

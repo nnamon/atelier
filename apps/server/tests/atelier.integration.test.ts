@@ -108,6 +108,7 @@ describe("Navuln Atelier Production Integration Suite", () => {
     // Agent pushing a newer revision (v3) must default-diff v2 -> v3 instead of empty v3 -> v3
     ctx.repo.updateArtifact(created.id, {
       content: "# RFC\n\nLine A\nLine B finalized by agent\nLine C\n",
+      ifVersion: 2,
       authorType: "agent",
       authorLabel: "T3 Agent",
       message: "Agent polish",

@@ -188,6 +188,12 @@ describe("telling agents what went wrong", () => {
     expect(ctx.repo.getArtifact(a.id)!.latestVersion).toBe(2);
   });
 
+  it("names the very value it refuses", async () => {
+    const reply = await call(context(), "POST", "/api/artifacts", { title: "A", content: "x", tags: ["fine", "x".repeat(41)] });
+    expect(reply.status).toBe(400);
+    expect(reply.body.error).toStartWith("tags.1: ");
+  });
+
   it("answers every failure with a message and a code", async () => {
     const ctx = context();
     const a = (await call(ctx, "POST", "/api/artifacts", { title: "A", content: "x" })).body.artifact;

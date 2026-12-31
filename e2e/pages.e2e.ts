@@ -102,7 +102,7 @@ for (const section of ["a", "s"]) {
 
     test("keeps what it stores, apart from every other page", async ({ atelier, page }) => {
       const other = await atelier.add("html", COUNTER);
-      const slug = await atelier.add("html", `${COUNTER}<a href="/${section}/${other}">The other</a>`);
+      const slug = await atelier.add("html", `${COUNTER}<a href="/a/${other}">The other</a>`);
       const text = await open(page, `${atelier.url}/${section}/${slug}`);
       await expect(text).toContainText("Visit 1");
       await page.reload();
@@ -200,12 +200,17 @@ test("a project for Vite works as it is", async ({ atelier, page }) => {
 });
 
 for (const section of ["a", "s"]) {
-  test(`a document at /${section}/ has the files next to it`, async ({ atelier, page }) => {
+  test(`a document at /${section}/ leads to the files next to it and to other artifacts`, async ({ atelier, page }) => {
     const files = { "sun.svg": SUN, "table.csv": FOLDER["table.csv"] };
-    const slug = await atelier.add("markdown", "# Sums\n\n![Sun](sun.svg)\n\nIn [this table](./table.csv).", { files });
+    const other = await atelier.add("markdown", "# Another document");
+    const links = `In [this table](./table.csv) and [this document](/a/${other}).`;
+    const slug = await atelier.add("markdown", `# Sums\n\n![Sun](sun.svg)\n\n${links}`, { files });
     const text = await open(page, `${atelier.url}/${section}/${slug}`);
     await expect(text.getByRole("img", { name: "Sun" })).toHaveJSProperty("naturalWidth", 40);
     await expectDownload(page, text.getByRole("link", { name: "this table" }), "table.csv", FOLDER["table.csv"]);
+    await text.getByRole("link", { name: "this document" }).click();
+    await expect(page).toHaveURL(`${atelier.url}/${section}/${other}`);
+    await expect(text).toContainText("Another document");
   });
 }
 
