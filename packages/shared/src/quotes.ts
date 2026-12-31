@@ -20,6 +20,7 @@ const CONTEXT = 80;
 const TELLING = 24;
 
 const WORD = /[\p{L}\p{N}]+/gu;
+const LETTER = /[\p{L}\p{N}]/u;
 
 /** What the source of a text has and the text itself doesn't: tags, addresses of links, marks of lists, names of characters. */
 const MARKUP = new RegExp(
@@ -40,137 +41,138 @@ const MARKUP = new RegExp(
 );
 
 /** The letters and digits of a text in one row. Spaces, punctuation and the marks of Markdown differ between a text and its source. */
-interface Letters {
-  row: string;
+class Letters {
+  readonly row: string;
   /** For each word: where it starts in the row, and in the text. */
-  rowAt: number[];
-  textAt: number[];
-}
+  private readonly rowAt: number[] = [];
+  private readonly textAt: number[] = [];
 
-function lettersOf(text: string, isSource = false): Letters {
-  const rowAt: number[] = [];
-  const textAt: number[] = [];
-  const words: string[] = [];
-  let length = 0;
-  const read = (start: number, end: number) => {
-    for (const { 0: word, index } of text.slice(start, end).matchAll(WORD)) {
-      const lower = word.toLowerCase();
-      rowAt.push(length);
-      textAt.push(start + index);
-      words.push(lower.length === word.length ? lower : word);
-      length += word.length;
+  constructor(text: string, isSource = false) {
+    const words: string[] = [];
+    let length = 0;
+    const read = (start: number, end: number) => {
+      for (const { 0: word, index } of text.slice(start, end).matchAll(WORD)) {
+        const lower = word.toLowerCase();
+        this.rowAt.push(length);
+        this.textAt.push(start + index);
+        words.push(lower.length === word.length ? lower : word);
+        length += word.length;
+      }
+    };
+    let done = 0;
+    if (isSource) {
+      for (const { 0: mark, index } of text.matchAll(MARKUP)) {
+        read(done, index);
+        done = index + mark.length;
+      }
     }
-  };
-  let done = 0;
-  if (isSource) {
-    for (const { 0: mark, index } of text.matchAll(MARKUP)) {
-      read(done, index);
-      done = index + mark.length;
-    }
+    read(done, text.length);
+    this.row = words.join("");
   }
-  read(done, text.length);
-  return { row: words.join(""), rowAt, textAt };
-}
 
-/** Where a letter of the row stands in the text. */
-function placeOf({ rowAt, textAt }: Letters, at: number): number {
-  let [low, high] = [0, rowAt.length - 1];
-  while (low < high) {
-    const middle = (low + high + 1) >> 1;
-    if (rowAt[middle]! <= at) low = middle;
-    else high = middle - 1;
+  /** Where a letter of the row stands in the text. */
+  placeOf(at: number): number {
+    let [low, high] = [0, this.rowAt.length - 1];
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (this.rowAt[middle]! <= at) low = middle;
+      else high = middle - 1;
+    }
+    return (this.textAt[low] ?? 0) + at - (this.rowAt[low] ?? 0);
   }
-  return rowAt.length === 0 ? 0 : textAt[low]! + at - rowAt[low]!;
+
+  passage(start: number, end: number): { from: number; to: number } {
+    const from = this.placeOf(start);
+    return { from, to: end > start ? this.placeOf(end - 1) + 1 : from };
+  }
 }
 
 function* placesOf(row: string, part: string): Generator<number> {
   for (let at = part ? row.indexOf(part) : -1; at >= 0; at = row.indexOf(part, at + 1)) yield at;
 }
 
-/** How many letters before `end` are the last ones of `before`. */
-function sameBefore(row: string, end: number, before: string): number {
-  let n = 0;
-  while (n < before.length && n < end && row[end - 1 - n] === before[before.length - 1 - n]) n++;
-  return n;
+/** How many letters on both sides of a passage are what stood there before. */
+function sameAround(row: string, start: number, end: number, before: string, after: string): number {
+  let left = 0;
+  while (left < Math.min(before.length, start) && row[start - 1 - left] === before[before.length - 1 - left]) left++;
+  let right = 0;
+  while (right < Math.min(after.length, row.length - end) && row[end + right] === after[right]) right++;
+  return left + right;
 }
 
-function sameAfter(row: string, start: number, after: string): number {
-  let n = 0;
-  while (n < after.length && start + n < row.length && row[start + n] === after[n]) n++;
-  return n;
-}
-
-const least = <T>(all: Iterable<T>, costOf: (it: T) => number): T | undefined => {
-  let best: T | undefined;
+function best<T>(all: Iterable<T>, costOf: (it: T) => number): T | undefined {
+  let found: T | undefined;
   let lowest = Infinity;
   for (const it of all) {
     const cost = costOf(it);
-    if (cost < lowest) [best, lowest] = [it, cost];
+    if (cost < lowest) [found, lowest] = [it, cost];
   }
-  return best;
-};
+  return found;
+}
 
-/** Finds the words of a quote, or what stands in their place now. */
+/** Finds the words of a quote in a text or in its source, or what stands in their place now. */
 export function findQuote(text: string, { quote = "", before = "", after = "", near = 0 }: Quote): FoundQuote | null {
-  const [wanted, left, right] = [quote, before, after].map((it) => lettersOf(it).row) as [string, string, string];
+  const away = (from: number) => Math.abs(from / Math.max(1, text.length) - near);
+  const wanted = new Letters(quote).row;
   if (!wanted) {
-    const at = quote.trim() ? least(placesOf(text, quote.trim()), (it) => Math.abs(it / text.length - near)) : undefined;
-    return at === undefined ? null : { from: at, to: at + quote.trim().length, isSame: true };
+    const from = best(placesOf(text, quote.trim()), away);
+    return from === undefined ? null : { from, to: from + quote.trim().length, isSame: true };
   }
 
-  const plain = lettersOf(text);
-  const source = lettersOf(text, true);
-  const found = (letters: Letters, start: number, end: number, isSame: boolean): FoundQuote => {
-    const from = placeOf(letters, start);
-    return { from, to: end > start ? placeOf(letters, end - 1) + 1 : from, isSame };
-  };
-  const away = ({ row }: Letters, at: number) => Math.abs(at / Math.max(1, row.length) - near);
-
-  const best = least(
-    [plain, source].flatMap((letters) => {
-      const places = [...placesOf(letters.row, wanted)];
-      return places.map((at) => ({ letters, at }));
-    }),
-    ({ letters, at }) => {
-      const { row } = letters;
-      const end = at + wanted.length;
-      const around = sameBefore(row, at, left) + sameAfter(row, end, right);
-      const [from, to] = [placeOf(letters, at), placeOf(letters, end - 1) + 1];
-      const isWhole = !/[\p{L}\p{N}]/u.test(`${text[from - 1] ?? ""}${text[to] ?? ""}`);
-      // A few letters are the same by chance. Where it is counts more than they do.
-      return -Math.floor(around / 8) - (isWhole ? 0.5 : 0) + away(letters, at) / 4;
+  const [left, right] = [new Letters(before).row, new Letters(after).row];
+  const texts = [new Letters(text), new Letters(text, true)];
+  const same = best(
+    texts.flatMap((letters) =>
+      [...placesOf(letters.row, wanted)].map((at) => ({
+        ...letters.passage(at, at + wanted.length),
+        around: sameAround(letters.row, at, at + wanted.length, left, right),
+      }))
+    ),
+    ({ from, to, around }) => {
+      const isPartOfWord = LETTER.test(text[from - 1] ?? "") || LETTER.test(text[to] ?? "");
+      // A few letters are the same by chance. Then it counts more where it is.
+      return -Math.floor(around / 8) + (isPartOfWord ? 0.5 : 0) + away(from) / 4;
     }
   );
-  if (best) return found(best.letters, best.at, best.at + wanted.length, true);
+  if (same) return { from: same.from, to: same.to, isSame: true };
 
-  for (const letters of [source, plain]) {
-    const { row } = letters;
-    const gaps: Array<{ start: number; end: number }> = [];
-    if (left.length + right.length < TELLING) break;
-    for (const at of placesOf(row, left.slice(-TELLING))) {
-      const start = at + Math.min(TELLING, left.length);
-      const end = row.indexOf(right.slice(0, TELLING), start);
-      if (right && end >= 0 && end - start <= 240 + 3 * wanted.length) gaps.push({ start, end });
+  // The words were changed. What stood on both sides of them tells where they had been,
+  const start = left.slice(-TELLING);
+  const end = right.slice(0, TELLING);
+  if (start && end && start.length + end.length >= TELLING) {
+    for (const letters of texts) {
+      const gaps: Array<{ from: number; to: number; length: number }> = [];
+      for (const at of placesOf(letters.row, start)) {
+        const from = at + start.length;
+        const length = letters.row.indexOf(end, from) - from;
+        if (length >= 0 && length <= 240 + 3 * wanted.length) gaps.push({ ...letters.passage(from, from + length), length });
+      }
+      const gap = best(gaps, (it) => Math.abs(it.length - wanted.length) + away(it.from));
+      if (gap) return { from: gap.from, to: gap.to, isSame: false };
     }
-    const gap = least(gaps, ({ start, end }) => Math.abs(end - start - wanted.length) + away(letters, start));
-    if (gap) return found(letters, gap.start, gap.end, false);
   }
-  for (const letters of [source, plain]) {
-    const nearest = (part: string) => (part.length < TELLING ? undefined : least(placesOf(letters.row, part), (at) => away(letters, at)));
-    const start = nearest(wanted.slice(0, TELLING));
-    if (start !== undefined) return found(letters, start, start + TELLING, false);
-    const end = nearest(wanted.slice(-TELLING));
-    if (end !== undefined) return found(letters, end, end + TELLING, false);
-    const afterLeft = nearest(left.slice(-TELLING));
-    if (afterLeft !== undefined) return found(letters, afterLeft + TELLING, afterLeft + TELLING, false);
-    const beforeRight = nearest(right.slice(0, TELLING));
-    if (beforeRight !== undefined) return found(letters, beforeRight, beforeRight, false);
+  // or a part of them, or what stood on one side.
+  const parts: Array<[part: string, isGone: boolean]> = [
+    [wanted.slice(0, TELLING), false],
+    [wanted.slice(-TELLING), false],
+    [start, true],
+    [end, true],
+  ];
+  for (const [part, isGone] of parts) {
+    if (part.length < TELLING) continue;
+    for (const letters of texts) {
+      const passages = [...placesOf(letters.row, part)].map((at) => letters.passage(at, at + part.length));
+      const passage = best(passages, ({ from }) => away(from));
+      if (!passage) continue;
+      const at = part === start ? passage.to : passage.from;
+      return { ...(isGone ? { from: at, to: at } : passage), isSame: false };
+    }
   }
   return null;
 }
 
 /** What to keep of a passage, so that `findQuote` finds it again in a later version of the text. */
-export function quoteAt(text: string, from: number, to: number): Required<Omit<Quote, "quote">> {
+export function quoteAt(text: string, from: number, to: number): { before: string; after: string; near: number } {
   return {
     before: text.slice(Math.max(0, from - CONTEXT), from),
     after: text.slice(to, to + CONTEXT),

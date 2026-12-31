@@ -1,0 +1,82 @@
+import { describe, expect, test } from "bun:test";
+import { findQuote, quoteAt } from "../src/quotes.js";
+
+/** Remembers the part between the bars of a text, and says what is found in another text. */
+function follow(marked: string, now = marked.replaceAll("|", ""), words?: string) {
+  const [before, quote, after] = marked.split("|") as [string, string, string];
+  const text = before + quote + after;
+  const found = findQuote(now, { quote: words ?? quote, ...quoteAt(text, before.length, before.length + quote.length) });
+  return found && { text: now.slice(found.from, found.to), at: found.from, isSame: found.isSame };
+}
+
+describe("findQuote", () => {
+  test("finds the words that were meant, though they are in the text several times", () => {
+    const text = "A timeout ends it. The second timeout is longer. No timeout at all.";
+    for (const at of [...text.matchAll(/timeout/g)].map((it) => it.index)) {
+      expect(findQuote(text, { quote: "timeout", ...quoteAt(text, at, at + 7) })).toEqual({ from: at, to: at + 7, isSame: true });
+    }
+  });
+
+  test("goes by the place when the surroundings are the same too", () => {
+    const text = "| Yes | No |\n".repeat(200);
+    const at = 13 * 120 + 8;
+    expect(findQuote(text, { quote: "No", ...quoteAt(text, at, at + 2) })?.from).toBe(at);
+    // A comment from before the surroundings were kept.
+    expect(findQuote(text, { quote: "No", near: 0.5 })?.from).toBe(13 * 99 + 8);
+  });
+
+  test("finds in the source what somebody selected in the finished document", () => {
+    const sources = {
+      "run **`migrate` first**, then [see the guide](https://example.com/run/first) and go": "run migrate first, then see the guide and go",
+      "1. One\n2. Two\n   - [x] three": "One\nTwo\nthree",
+      "| Name | Value |\n| --- | --- |\n| a_b | *c* |": "NAME\tVALUE\na_b\tc",
+      "Water is H<sub>2</sub>O&nbsp;and [[other-page|more]]": "Water is H2O and more",
+      "> [!NOTE]\n> First line\n> goes on": "First line goes on",
+      "Text ![a chart](chart.png) goes on": "Text goes on",
+      "```ts\nconst a = 1;\n```\n\nAfter": "const a = 1;\nAfter",
+    };
+    for (const [source, words] of Object.entries(sources)) {
+      const found = findQuote(source, { quote: words })!;
+      expect([words, found?.isSame]).toEqual([words, true]);
+      const letters = (text: string) => text.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+      expect(letters(source.slice(found.from, found.to)).startsWith(letters(words).slice(0, 3))).toBe(true);
+      expect(letters(source.slice(found.from, found.to)).endsWith(letters(words).slice(-3))).toBe(true);
+    }
+  });
+
+  test("stays at its place while the text around it grows", () => {
+    const now = `# New start\n\n${"More text with a limit in it. ".repeat(20)}\n\nThe old limit is ten seconds. Another limit follows.`;
+    expect(follow("The old |limit| is ten seconds. Another limit follows.", now)).toEqual({ text: "limit", at: now.indexOf("limit is ten"), isSame: true });
+  });
+
+  test("stays where the words were when somebody rewrote them", () => {
+    const before = "Every request to the server has to be signed. |It gives up after ten seconds.| Then the client tries once more.";
+    expect(follow(before, "Every request to the server has to be signed. We wait for half a minute. Then the client tries once more.")).toEqual({
+      text: "We wait for half a minute", at: 46, isSame: false,
+    });
+    expect(follow(before, "Every request to the server has to be signed. Then the client tries once more.")).toEqual({ text: "", at: 46, isSame: false });
+    expect(follow(before, "Something else. It gives up after ten seconds, or later. The end.")?.text).toBe("It gives up after ten seconds");
+    expect(follow(before, "Nothing of it is left.")).toBeNull();
+  });
+
+  test("finds signs without any letters", () => {
+    expect(findQuote("a → b → c", { quote: "→", near: 0.7 })).toEqual({ from: 6, to: 7, isSame: true });
+    expect(findQuote("a b", { quote: "→" })).toBeNull();
+    expect(findQuote("a b", { quote: " " })).toBeNull();
+    expect(findQuote("", { quote: "a" })).toBeNull();
+  });
+
+  test("copes with letters that get longer in lower case, and with other scripts", () => {
+    expect(findQuote("İstanbul und Straße", { quote: "Straße" })).toEqual({ from: 13, to: 19, isSame: true });
+    expect(findQuote("これは日本語の文章です", { quote: "日本語" })).toEqual({ from: 3, to: 6, isSame: true });
+  });
+
+  test("takes no long time in a long text with the same words again and again", () => {
+    const text = "the same line again and again and again\n".repeat(25_000);
+    const at = 40 * 12_345 + 4;
+    const started = performance.now();
+    expect(findQuote(text, { quote: "same", ...quoteAt(text, at, at + 4) })?.from).toBe(at);
+    expect(findQuote(text, { quote: "gone words", ...quoteAt(text, at, at + 4) })).not.toBeNull();
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+});
