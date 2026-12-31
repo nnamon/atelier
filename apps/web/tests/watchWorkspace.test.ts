@@ -17,7 +17,10 @@ function openPage() {
   const page = { changes: 0, connections: 0, isMute: false, open: new Set<ServerWebSocket<unknown>>() };
   const server = Bun.serve({
     port: 0,
-    fetch: (req, s) => (req.url.endsWith("/ws/workspace/tab-1") && s.upgrade(req) ? undefined : new Response(null, { status: 404 })),
+    fetch(req, s) {
+      if (req.url.endsWith("/ws/workspace/tab-1") && s.upgrade(req)) return;
+      return req.url.endsWith("/api/health") ? Response.json({ ok: true }) : new Response(null, { status: 404 });
+    },
     websocket: {
       open(ws) {
         page.connections++;
@@ -29,8 +32,8 @@ function openPage() {
       close: (ws) => void page.open.delete(ws),
     },
   });
-  const { document, window, location, sessionStorage, localStorage } = globalThis;
-  const real = { document, window, location, sessionStorage, localStorage };
+  const { document, window, location, sessionStorage, localStorage, fetch } = globalThis;
+  const real = { document, window, location, sessionStorage, localStorage, fetch };
   const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
   Object.assign(globalThis, {
     document: doc,
@@ -38,6 +41,7 @@ function openPage() {
     location: { protocol: "http:", host: `localhost:${server.port}` },
     sessionStorage: { getItem: () => "tab-1" },
     localStorage: { getItem: () => null },
+    fetch: (path: string, init: RequestInit) => fetch(new URL(path, server.url), init),
   });
   const setRealTimeout = globalThis.setTimeout;
   const timers = spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms = 0) => setRealTimeout(run, ms / 50)) as typeof setTimeout);

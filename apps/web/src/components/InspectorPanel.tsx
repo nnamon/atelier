@@ -13,7 +13,6 @@ import {
   FileArchive,
   FileCode2,
   GitCompare,
-  History,
   Image as ImageIcon,
   Send,
   Trash2,

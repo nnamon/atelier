@@ -1,31 +1,44 @@
 import { randomBytes } from "node:crypto";
 import * as Y from "yjs";
 import {
-  diffLines,
   normalizeFilePath,
+  replaceFiles,
   type ClientWsMessage,
   type PresenceActor,
+  type SaveState,
   type ServerWsMessage,
 } from "@atelier/shared";
-import type { AtelierRepository } from "../db/repository.js";
+import { storageProblem } from "../db/errors.js";
+import { hasSameFiles, type AtelierRepository } from "../db/repository.js";
 
 export interface WsClient {
   id: string;
   artifactId: string;
   send(data: string): void;
+  /** Whether a lot of what was sent to it is still waiting for its network. */
+  isBehind?(): boolean;
+  close?(): void;
 }
 
 interface ArtifactRoom {
   artifactId: string;
+  /** Names the document. Copies with the same epoch merge without losing or repeating anything. */
   epoch: string;
   doc: Y.Doc;
   clients: Set<WsClient>;
+  /** Clients that skipped updates, with what they had until then. */
+  behind: Map<WsClient, Uint8Array>;
+  /** Clients that were asked to send everything again. */
+  resyncing: Set<WsClient>;
   humanPresence: Map<string, PresenceActor>; // keyed by WsClient.id (zero multi-tab collision)
   clientAwareness: Map<string, string>; // latest base64 awareness frame per socket for instant replay
-  dirtyHuman: boolean;
-  /** When the oldest unsaved human edit arrived. */
+  /** People made edits that are not in a version yet. */
+  isDirty: boolean;
+  /** When the oldest of them arrived. */
   dirtySince: number;
-  lastHumanLabel: string;
+  /** Why the last attempt to save them failed. */
+  saveError: string | null;
+  lastEditor: string;
   checkpointTimer: ReturnType<typeof setTimeout> | null;
   evictTimer: ReturnType<typeof setTimeout> | null;
 }
@@ -35,6 +48,10 @@ const HUMAN_CHECKPOINT_IDLE_MS = 4_000;
 /** Someone typing without a pause still gets saved this often. */
 const HUMAN_CHECKPOINT_MAX_WAIT_MS = 15_000;
 const ROOM_IDLE_EVICT_MS = 60_000;
+/** A document this much larger than four times its text is mostly history. */
+const MAX_DOC_OVERHEAD = 4 * 1024 * 1024;
+
+const newEpoch = () => `ep_${randomBytes(6).toString("hex")}`;
 
 function toBase64(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64");
@@ -44,102 +61,36 @@ function fromBase64(b64: string): Uint8Array {
   return new Uint8Array(Buffer.from(b64, "base64"));
 }
 
-/**
- * Applies minimal line-level hunks onto a live Y.Text so edits at the top and
- * bottom of a file never wipe untouched concurrent human edits in the middle.
- */
-export function applyMinimalDeltaToYText(ytext: Y.Text, nextContent: string): boolean {
-  const current = ytext.toString();
-  if (current === nextContent) return false;
-
-  const currentLines = current.split("\n");
-  const nextLines = nextContent.split("\n");
-
-  // Fast character-level splice for single-line / small diffs
-  if (currentLines.length <= 2 && nextLines.length <= 2) {
-    let start = 0;
-    const minLen = Math.min(current.length, nextContent.length);
-    while (start < minLen && current.charCodeAt(start) === nextContent.charCodeAt(start)) start++;
-    let endCur = current.length;
-    let endNext = nextContent.length;
-    while (
-      endCur > start &&
-      endNext > start &&
-      current.charCodeAt(endCur - 1) === nextContent.charCodeAt(endNext - 1)
-    ) {
-      endCur--;
-      endNext--;
-    }
-    if (endCur > start) ytext.delete(start, endCur - start);
-    if (endNext > start) ytext.insert(start, nextContent.slice(start, endNext));
-    return true;
+function readDoc(state: Uint8Array): Y.Doc | null {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, state);
+    return doc;
+  } catch {
+    return null;
   }
-
-  // Multi-line hunk-by-hunk splice using shared LCS diff
-  const hadTrailingNewlineCur = current.endsWith("\n");
-  const hadTrailingNewlineNext = nextContent.endsWith("\n");
-  const ops = diffLines(current, nextContent);
-
-  let offset = 0;
-  let i = 0;
-  while (i < ops.length) {
-    const op = ops[i]!;
-    if (op.type === "context") {
-      // Advance over this line + newline (unless final line without trailing newline)
-      const isLastCur = op.oldLine === currentLines.length - (hadTrailingNewlineCur ? 1 : 0);
-      offset += op.content.length + (isLastCur && !hadTrailingNewlineCur ? 0 : 1);
-      i++;
-      continue;
-    }
-
-    // Collect contiguous del/add hunk
-    let delChars = 0;
-    const adds: string[] = [];
-    while (i < ops.length && ops[i]!.type !== "context") {
-      const curOp = ops[i]!;
-      if (curOp.type === "del") {
-        const isLastCur =
-          curOp.oldLine === currentLines.length - (hadTrailingNewlineCur ? 1 : 0);
-        delChars += curOp.content.length + (isLastCur && !hadTrailingNewlineCur ? 0 : 1);
-      } else if (curOp.type === "add") {
-        adds.push(curOp.content);
-      }
-      i++;
-    }
-
-    const hasMore = i < ops.length;
-    const insertText =
-      adds.length === 0
-        ? ""
-        : adds.join("\n") + (hasMore || hadTrailingNewlineNext ? "\n" : "");
-
-    // Clamp offset/delChars safely against current Y.Text length
-    const curLen = ytext.length;
-    const safeOffset = Math.min(offset, curLen);
-    const safeDel = Math.min(delChars, curLen - safeOffset);
-    if (safeDel > 0) ytext.delete(safeOffset, safeDel);
-    if (insertText.length > 0) ytext.insert(safeOffset, insertText);
-    offset = safeOffset + insertText.length;
-  }
-
-  // Final exact-equality guarantee (handles trailing newline edge cases)
-  if (ytext.toString() !== nextContent) {
-    const cur = ytext.toString();
-    let s = 0;
-    const min = Math.min(cur.length, nextContent.length);
-    while (s < min && cur.charCodeAt(s) === nextContent.charCodeAt(s)) s++;
-    let ec = cur.length;
-    let en = nextContent.length;
-    while (ec > s && en > s && cur.charCodeAt(ec - 1) === nextContent.charCodeAt(en - 1)) {
-      ec--;
-      en--;
-    }
-    if (ec > s) ytext.delete(s, ec - s);
-    if (en > s) ytext.insert(s, nextContent.slice(s, en));
-  }
-  return true;
 }
 
+/** Makes the document hold exactly these files. What did not change is not touched, so cursors and edits there stay put. */
+function writeFiles(doc: Y.Doc, files: Record<string, string>, origin: string): void {
+  doc.transact(() => replaceFiles(doc.getMap<Y.Text>("files"), files, (content) => new Y.Text(content)), origin);
+}
+
+/** Whether the document has changes that build on one that never arrived. They have no effect until it does. */
+const isIncomplete = ({ store }: Y.Doc) => store.pendingStructs !== null || store.pendingDs !== null;
+
+const saveStateOf = ({ isDirty, saveError }: ArtifactRoom): SaveState => ({
+  isSaved: !isDirty,
+  ...(saveError ? { error: saveError } : {}),
+});
+
+/**
+ * The live editing side of every open artifact.
+ *
+ * Each has one Yjs document, stored next to its versions, so a tab that was cut off can always bring back what it has:
+ * after a restart the document still has the same epoch. For that to work, a change made here (an agent's update, a
+ * restored version) must be stored before a tab sees it, and people's edits are only stored as part of a version.
+ */
 export class CollabHub {
   private readonly rooms = new Map<string, ArtifactRoom>();
   // Lightweight agent presence map so MCP calls never allocate Y.Docs when no browsers are open
@@ -160,36 +111,41 @@ export class CollabHub {
 
   /** Saves every room's pending edits. One failing room never stops the others. */
   flushAll(): void {
-    for (const artifactId of [...this.rooms.keys()]) {
-      try {
-        this.flushHumanCheckpoint(artifactId);
-      } catch (err) {
-        console.error("[atelier] checkpoint error:", err);
-      }
+    for (const room of [...this.rooms.values()]) this.autosave(room);
+  }
+
+  private autosave(room: ArtifactRoom): void {
+    // Half an edit is not worth a version. The tab that made it is sending the rest.
+    if (isIncomplete(room.doc)) return;
+    try {
+      this.flushHumanCheckpoint(room.artifactId);
+    } catch (err) {
+      console.error("[atelier] could not save live edits:", err);
     }
   }
 
   dispose(): void {
     clearInterval(this.pruneInterval);
     this.flushAll();
-    for (const room of this.rooms.values()) {
-      if (room.checkpointTimer) clearTimeout(room.checkpointTimer);
-      if (room.evictTimer) clearTimeout(room.evictTimer);
-      room.doc.destroy();
-    }
-    this.rooms.clear();
+    for (const room of [...this.rooms.values()]) this.closeRoom(room);
     this.agentPresence.clear();
   }
 
+  /** Ends live editing, e.g. because the artifact went to Trash. */
   evictRoom(artifactId: string): void {
     const room = this.rooms.get(artifactId);
     if (room) {
-      if (room.checkpointTimer) clearTimeout(room.checkpointTimer);
-      if (room.evictTimer) clearTimeout(room.evictTimer);
-      room.doc.destroy();
-      this.rooms.delete(artifactId);
+      this.closeRoom(room);
+      for (const client of room.clients) client.close?.();
     }
     this.agentPresence.delete(artifactId);
+  }
+
+  private closeRoom(room: ArtifactRoom): void {
+    if (room.checkpointTimer) clearTimeout(room.checkpointTimer);
+    if (room.evictTimer) clearTimeout(room.evictTimer);
+    room.doc.destroy();
+    this.rooms.delete(room.artifactId);
   }
 
   private getOrCreateRoom(artifactId: string): ArtifactRoom | null {
@@ -205,51 +161,126 @@ export class CollabHub {
     const artifact = this.repo.getArtifact(artifactId);
     if (!artifact) return null;
 
-    const doc = new Y.Doc();
-    const filesMap = doc.getMap<Y.Text>("files");
-    doc.transact(() => {
-      for (const [path, content] of Object.entries(artifact.files)) {
-        const yt = new Y.Text();
-        yt.insert(0, content);
-        filesMap.set(path, yt);
-      }
-    }, "hydrate");
-
+    const stored = this.repo.collabDocs.read(artifact.id);
+    const storedDoc = stored && readDoc(stored.state);
+    const doc = storedDoc ?? new Y.Doc();
     const room: ArtifactRoom = {
       artifactId: artifact.id,
-      epoch: `ep_${randomBytes(6).toString("hex")}`,
+      epoch: storedDoc ? stored!.epoch : newEpoch(),
       doc,
       clients: new Set(),
+      behind: new Map(),
+      resyncing: new Set(),
       humanPresence: new Map(),
       clientAwareness: new Map(),
-      dirtyHuman: false,
+      isDirty: false,
       dirtySince: 0,
-      lastHumanLabel: "Human",
+      saveError: null,
+      lastEditor: "Human",
       checkpointTimer: null,
       evictTimer: null,
     };
 
-    doc.on("update", (update: Uint8Array, origin: unknown) => {
-      if (origin === "hydrate") return;
-      const payload: ServerWsMessage = {
-        type: "yjs_update",
-        updateBase64: toBase64(update),
-        origin: typeof origin === "string" ? origin : undefined,
-      };
-      const serialized = JSON.stringify(payload);
-      for (const client of room.clients) {
-        if (origin !== client.id) {
-          try {
-            client.send(serialized);
-          } catch {
-            // Socket cleanup handled on close
-          }
-        }
+    doc.on("update", (update: Uint8Array, origin: unknown, _doc: Y.Doc, change: Y.Transaction) => {
+      if (typeof origin !== "string") {
+        const editor = origin as WsClient;
+        this.markDirty(room, editor);
+        this.broadcastUpdate(room, update, change, editor);
+      } else if (this.store(room)) {
+        this.broadcastUpdate(room, update, change);
+      } else {
+        // After a restart this change would be made again, as a second copy. A new epoch keeps the two apart.
+        room.epoch = newEpoch();
+        for (const client of room.clients) this.sendInit(room, client);
       }
     });
 
     this.rooms.set(artifact.id, room);
+    // Fills a new document, or adds the versions made while nobody had this one open.
+    writeFiles(doc, artifact.files, "load");
     return room;
+  }
+
+  private store(room: ArtifactRoom): boolean {
+    try {
+      this.repo.collabDocs.save(room.artifactId, { epoch: room.epoch, state: Y.encodeStateAsUpdate(room.doc) });
+      return true;
+    } catch (err) {
+      console.error("[atelier] could not store the live document:", err);
+      return false;
+    }
+  }
+
+  private send(client: WsClient, message: ServerWsMessage): void {
+    this.deliver(client, JSON.stringify(message));
+  }
+
+  private broadcast(room: ArtifactRoom, message: ServerWsMessage, except?: WsClient): void {
+    if (room.clients.size === 0) return;
+    const data = JSON.stringify(message);
+    for (const client of room.clients) {
+      if (client !== except) this.deliver(client, data);
+    }
+  }
+
+  private deliver(client: WsClient, data: string): void {
+    try {
+      client.send(data);
+    } catch {
+      // The connection is gone, and its close event cleans up.
+    }
+  }
+
+  private broadcastUpdate(room: ArtifactRoom, update: Uint8Array, change: Y.Transaction, except?: WsClient): void {
+    let data: string | undefined;
+    for (const client of room.clients) {
+      if (client === except) continue;
+      if (client.isBehind?.()) {
+        // Queueing every version of a large document for a slow phone would never end, so it gets them all at once later.
+        if (!room.behind.has(client)) room.behind.set(client, Y.encodeStateVector(change.beforeState));
+      } else if (room.behind.has(client)) {
+        this.catchUp(client);
+      } else {
+        data ??= JSON.stringify({
+          type: "yjs_update",
+          updateBase64: toBase64(update),
+          origin: typeof change.origin === "string" ? change.origin : undefined,
+        } satisfies ServerWsMessage);
+        this.deliver(client, data);
+      }
+    }
+  }
+
+  /** Call when a client's network has room again. Sends what it skipped as one update. */
+  catchUp(client: WsClient): void {
+    const room = this.rooms.get(client.artifactId);
+    const had = room?.behind.get(client);
+    if (!room || !had || client.isBehind?.()) return;
+    room.behind.delete(client);
+    this.send(client, {
+      type: "yjs_update",
+      updateBase64: toBase64(Y.encodeStateAsUpdate(room.doc, had)),
+      origin: "sync",
+    });
+  }
+
+  private markDirty(room: ArtifactRoom, editor: WsClient): void {
+    room.lastEditor = room.humanPresence.get(editor.id)?.label ?? room.lastEditor;
+    if (!room.isDirty) {
+      room.isDirty = true;
+      room.dirtySince = Date.now();
+      this.broadcast(room, { type: "save_state", ...saveStateOf(room) });
+    }
+    this.scheduleHumanCheckpoint(room);
+  }
+
+  private markSaved(room: ArtifactRoom): void {
+    const wasSaved = !room.isDirty && !room.saveError;
+    room.isDirty = false;
+    room.saveError = null;
+    if (room.checkpointTimer) clearTimeout(room.checkpointTimer);
+    room.checkpointTimer = null;
+    if (!wasSaved) this.broadcast(room, { type: "save_state", ...saveStateOf(room) });
   }
 
   private scheduleHumanCheckpoint(room: ArtifactRoom): void {
@@ -257,74 +288,45 @@ export class CollabHub {
     const overdueIn = room.dirtySince + HUMAN_CHECKPOINT_MAX_WAIT_MS - Date.now();
     room.checkpointTimer = setTimeout(() => {
       room.checkpointTimer = null;
-      try {
-        this.flushHumanCheckpoint(room.artifactId);
-      } catch (err) {
-        // The edits stay pending; try again rather than waiting for the next keystroke.
-        console.error("[atelier] checkpoint error:", err);
-        room.dirtySince = Date.now();
-        this.scheduleHumanCheckpoint(room);
-      }
+      this.autosave(room);
     }, Math.max(0, Math.min(HUMAN_CHECKPOINT_IDLE_MS, overdueIn)));
   }
 
-  flushHumanCheckpoint(artifactId: string, message?: string): boolean {
+  /** Saves people's edits as a version, if there are any. Throws when that fails; the edits then stay pending. */
+  flushHumanCheckpoint(artifactId: string, message = "Live collaborative edit"): boolean {
     const room = this.rooms.get(artifactId);
-    if (!room || !room.dirtyHuman) return false;
-    if (room.checkpointTimer) {
-      clearTimeout(room.checkpointTimer);
-      room.checkpointTimer = null;
-    }
-    const rawFiles = this.getLiveFiles(artifactId);
-    if (!rawFiles || Object.keys(rawFiles).length === 0) return false;
-
-    // Filter out any malformed file paths inserted by rogue WS peers
-    const files: Record<string, string> = {};
-    for (const [k, v] of Object.entries(rawFiles)) {
-      try {
-        files[normalizeFilePath(k)] = v;
-      } catch {
-        // skip invalid key
-      }
-    }
+    if (!room?.isDirty) return false;
+    const files = this.getLiveFiles(artifactId)!;
     if (Object.keys(files).length === 0) return false;
 
-    const existing = this.repo.getArtifact(artifactId);
-    if (!existing) return false;
-
-    const same =
-      Object.keys(files).length === Object.keys(existing.files).length &&
-      Object.entries(files).every(([k, v]) => existing.files[k] === v);
-    if (same) {
-      room.dirtyHuman = false;
-      return false;
+    let version: number | null;
+    try {
+      version = this.repo.transaction(() => {
+        const current = this.repo.getArtifact(artifactId);
+        if (!current) return null;
+        this.repo.collabDocs.save(artifactId, { epoch: room.epoch, state: Y.encodeStateAsUpdate(room.doc) });
+        if (hasSameFiles(files, current.files)) return null;
+        return this.repo.updateArtifact(artifactId, {
+          files,
+          replaceAll: true,
+          authorType: "human",
+          authorLabel: room.lastEditor,
+          message,
+        })!.artifact.latestVersion;
+      });
+    } catch (err) {
+      room.saveError = storageProblem(err) ?? "the server could not store it";
+      this.broadcast(room, { type: "save_state", ...saveStateOf(room) });
+      // Try again without waiting for the next keystroke.
+      room.dirtySince = Date.now();
+      this.scheduleHumanCheckpoint(room);
+      throw err;
     }
-
-    const updated = this.repo.updateArtifact(artifactId, {
-      files,
-      replaceAll: true,
-      authorType: "human",
-      authorLabel: room.lastHumanLabel,
-      message: message ?? "Live collaborative edit",
-    });
-    // Only now: a failed write (full disk) must leave the edits pending.
-    room.dirtyHuman = false;
-    if (updated) {
-      this.broadcastEvent(
-        artifactId,
-        "revision_created",
-        updated.artifact.latestVersion,
-        room.lastHumanLabel
-      );
-      this.onHumanRevision?.(
-        artifactId,
-        updated.artifact.latestVersion,
-        room.lastHumanLabel,
-        message ?? "Live collaborative edit"
-      );
-      return true;
-    }
-    return false;
+    this.markSaved(room);
+    if (version === null) return false;
+    this.broadcastEvent(artifactId, "revision_created", version, room.lastEditor);
+    this.onHumanRevision?.(artifactId, version, room.lastEditor, message);
+    return true;
   }
 
   getLiveFiles(artifactId: string): Record<string, string> | null {
@@ -342,52 +344,26 @@ export class CollabHub {
     return out;
   }
 
-  syncExternalFilesToRoom(
-    artifactId: string,
-    nextFiles: Record<string, string>,
-    origin = "server"
-  ): void {
+  /** Brings open editors to the files of a version that was just saved. Call `flushHumanCheckpoint` before making it. */
+  syncExternalFilesToRoom(artifactId: string, nextFiles: Record<string, string>, origin = "server"): void {
     const room = this.rooms.get(artifactId);
     if (!room) return;
-    if (room.checkpointTimer) {
-      clearTimeout(room.checkpointTimer);
-      room.checkpointTimer = null;
-    }
-    room.dirtyHuman = false;
-
-    const filesMap = room.doc.getMap<Y.Text>("files");
-    room.doc.transact(() => {
-      for (const [path, content] of Object.entries(nextFiles)) {
-        const existingText = filesMap.get(path);
-        if (existingText) {
-          applyMinimalDeltaToYText(existingText, content);
-        } else {
-          const yt = new Y.Text();
-          yt.insert(0, content);
-          filesMap.set(path, yt);
-        }
-      }
-      for (const existingKey of Array.from(filesMap.keys())) {
-        if (!(existingKey in nextFiles)) {
-          filesMap.delete(existingKey);
-        }
-      }
-    }, origin);
+    writeFiles(room.doc, nextFiles, origin);
+    this.markSaved(room);
   }
 
   private sendInit(room: ArtifactRoom, client: WsClient): void {
-    const artifact = this.repo.getArtifact(room.artifactId);
-    const state = Y.encodeStateAsUpdate(room.doc);
-    const initMsg: ServerWsMessage = {
+    room.behind.delete(client);
+    this.send(client, {
       type: "init",
       artifactId: room.artifactId,
       roomEpoch: room.epoch,
       selfActorId: client.id,
-      yjsStateBase64: toBase64(state),
+      yjsStateBase64: toBase64(Y.encodeStateAsUpdate(room.doc)),
       presence: this.getPresence(room.artifactId),
-      latestVersion: artifact?.latestVersion ?? 1,
-    };
-    client.send(JSON.stringify(initMsg));
+      latestVersion: this.repo.findArtifactRow(room.artifactId)?.latest_version ?? 1,
+      ...saveStateOf(room),
+    });
   }
 
   join(client: WsClient): boolean {
@@ -398,67 +374,50 @@ export class CollabHub {
     this.sendInit(room, client);
     // Immediately replay existing peers' Yjs awareness so remote cursors appear on join
     for (const [peerId, updateBase64] of room.clientAwareness.entries()) {
-      if (peerId === client.id) continue;
-      try {
-        client.send(
-          JSON.stringify({
-            type: "awareness_update",
-            updateBase64,
-          } satisfies ServerWsMessage)
-        );
-      } catch {
-        // ignore
-      }
+      if (peerId !== client.id) this.send(client, { type: "awareness_update", updateBase64 });
     }
     return true;
   }
 
   leave(client: WsClient): void {
     const room = this.rooms.get(client.artifactId);
-    if (!room) return;
+    if (!room?.clients.delete(client)) return;
     const departing = room.humanPresence.get(client.id);
-    room.clients.delete(client);
+    room.behind.delete(client);
+    room.resyncing.delete(client);
     room.humanPresence.delete(client.id);
     room.clientAwareness.delete(client.id);
     this.broadcastPresence(room);
     if (departing?.awarenessClientId !== undefined) {
-      const leftMsg = JSON.stringify({
-        type: "peer_left",
-        awarenessClientId: departing.awarenessClientId,
-      } satisfies ServerWsMessage);
-      for (const peer of room.clients) {
-        try {
-          peer.send(leftMsg);
-        } catch {
-          // ignore
-        }
-      }
+      this.broadcast(room, { type: "peer_left", awarenessClientId: departing.awarenessClientId });
     }
 
-    if (room.clients.size === 0) {
-      try {
-        this.flushHumanCheckpoint(room.artifactId);
-      } catch {
-        // ignore
+    if (room.clients.size > 0) return;
+    this.autosave(room);
+    this.scheduleEviction(room);
+  }
+
+  private scheduleEviction(room: ArtifactRoom): void {
+    if (room.evictTimer) clearTimeout(room.evictTimer);
+    room.evictTimer = setTimeout(() => {
+      // Edits that could not be saved, e.g. because the disk is full, may exist nowhere else.
+      if (room.isDirty && !isIncomplete(room.doc)) return this.scheduleEviction(room);
+      const textLength = Object.values(this.getLiveFiles(room.artifactId)!).reduce((sum, text) => sum + text.length, 0);
+      if (Y.encodeStateAsUpdate(room.doc).length > 4 * textLength + MAX_DOC_OVERHEAD) {
+        this.repo.collabDocs.remove(room.artifactId);
       }
-      if (room.evictTimer) clearTimeout(room.evictTimer);
-      room.evictTimer = setTimeout(() => {
-        const r = this.rooms.get(room.artifactId);
-        if (r && r.clients.size === 0) {
-          r.doc.destroy();
-          this.rooms.delete(r.artifactId);
-        }
-      }, ROOM_IDLE_EVICT_MS);
-      if (typeof room.evictTimer.unref === "function") {
-        room.evictTimer.unref();
-      }
-    }
+      this.closeRoom(room);
+    }, ROOM_IDLE_EVICT_MS);
+    room.evictTimer.unref?.();
   }
 
   handleClientMessage(client: WsClient, raw: string): void {
     const room = this.rooms.get(client.artifactId);
-    if (!room) return;
-    if (raw.length > 2 * 1024 * 1024) return; // Guard against oversized WS frames
+    if (!room?.clients.has(client)) {
+      // Left over from before the artifact went to Trash. Its tab has to connect again to be heard.
+      client.close?.();
+      return;
+    }
 
     let msg: ClientWsMessage;
     try {
@@ -468,7 +427,7 @@ export class CollabHub {
     }
 
     if (msg.type === "ping") {
-      client.send(JSON.stringify({ type: "pong" } satisfies ServerWsMessage));
+      this.send(client, { type: "pong" });
       return;
     }
 
@@ -478,16 +437,9 @@ export class CollabHub {
         return;
       }
       try {
-        const sv = fromBase64(msg.stateVectorBase64);
-        const diff = Y.encodeStateAsUpdate(room.doc, sv);
-        if (diff.byteLength > 2) {
-          client.send(
-            JSON.stringify({
-              type: "yjs_update",
-              updateBase64: toBase64(diff),
-              origin: "sync",
-            } satisfies ServerWsMessage)
-          );
+        const missing = Y.encodeStateAsUpdate(room.doc, fromBase64(msg.stateVectorBase64));
+        if (missing.byteLength > 2) {
+          this.send(client, { type: "yjs_update", updateBase64: toBase64(missing), origin: "sync" });
         }
       } catch {
         // ignore malformed vector
@@ -496,56 +448,38 @@ export class CollabHub {
     }
 
     if (msg.type === "yjs_update") {
-      // CRITICAL DATA-INTEGRITY GUARD:
-      // Reject any update from a stale/evicted Y.Doc epoch (or legacy tab without roomEpoch)
-      // so sleeping mobile/desktop tabs can NEVER overwrite a newer revision with stale state!
+      // Changes to another document would land in the wrong places, or bring back what a newer version removed.
       if (msg.roomEpoch !== room.epoch) {
         this.sendInit(room, client);
         return;
       }
       try {
-        const before = this.getLiveFiles(room.artifactId);
-        const update = fromBase64(msg.updateBase64);
-        Y.applyUpdate(room.doc, update, client.id);
-        const after = this.getLiveFiles(room.artifactId);
-        const changed =
-          before !== null &&
-          after !== null &&
-          (Object.keys(before).length !== Object.keys(after).length ||
-            Object.entries(after).some(([k, v]) => before[k] !== v));
-        if (changed) {
-          if (!room.dirtyHuman) room.dirtySince = Date.now();
-          room.dirtyHuman = true;
-          this.scheduleHumanCheckpoint(room);
-        }
-      } catch {
-        // ignore malformed binary CRDT update
+        Y.applyUpdate(room.doc, fromBase64(msg.updateBase64), client);
+      } catch (err) {
+        console.error("[atelier] ignored a malformed edit:", err);
+        return;
       }
+      if (!isIncomplete(room.doc)) {
+        room.resyncing.delete(client);
+      } else if (!room.resyncing.has(client)) {
+        // On `init` a tab sends everything the server is missing.
+        room.resyncing.add(client);
+        this.sendInit(room, client);
+        return;
+      }
+      if (typeof msg.seq === "number") this.send(client, { type: "yjs_ack", seq: msg.seq });
       return;
     }
 
     if (msg.type === "awareness_update") {
       if (typeof msg.updateBase64 !== "string" || msg.updateBase64.length === 0) return;
       room.clientAwareness.set(client.id, msg.updateBase64);
-      const payload = JSON.stringify({
-        type: "awareness_update",
-        updateBase64: msg.updateBase64,
-      } satisfies ServerWsMessage);
-      for (const peer of room.clients) {
-        if (peer.id !== client.id) {
-          try {
-            peer.send(payload);
-          } catch {
-            // ignore
-          }
-        }
-      }
+      this.broadcast(room, { type: "awareness_update", updateBase64: msg.updateBase64 }, client);
       return;
     }
 
     if (msg.type === "presence_update" && msg.actor && typeof msg.actor === "object") {
       const safeLabel = String(msg.actor.label ?? "Human").slice(0, 60) || "Human";
-      room.lastHumanLabel = safeLabel;
       // Server-enforced actorId per socket & actorType="human" (prevents spoofing & multi-tab collision)
       room.humanPresence.set(client.id, {
         actorId: client.id,
@@ -674,38 +608,12 @@ export class CollabHub {
     actorLabel?: string
   ): void {
     const room = this.rooms.get(artifactId);
-    if (!room || room.clients.size === 0) return;
-    const msg: ServerWsMessage = {
-      type: "artifact_event",
-      event,
-      artifactId,
-      version,
-      actorLabel,
-    };
-    const serialized = JSON.stringify(msg);
-    for (const client of room.clients) {
-      try {
-        client.send(serialized);
-      } catch {
-        // ignore closed sockets
-      }
-    }
+    if (room) this.broadcast(room, { type: "artifact_event", event, artifactId, version, actorLabel });
   }
 
   private broadcastPresence(room: ArtifactRoom): void {
     if (room.clients.size === 0) return;
-    const msg: ServerWsMessage = {
-      type: "presence_state",
-      presence: this.getPresence(room.artifactId),
-    };
-    const serialized = JSON.stringify(msg);
-    for (const client of room.clients) {
-      try {
-        client.send(serialized);
-      } catch {
-        // ignore
-      }
-    }
+    this.broadcast(room, { type: "presence_state", presence: this.getPresence(room.artifactId) });
   }
 
   private pruneExpiredAgentPresence(): void {

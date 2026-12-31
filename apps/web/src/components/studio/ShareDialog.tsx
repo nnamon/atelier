@@ -14,8 +14,8 @@ const OPTIONS: Array<[Visibility, string, string, React.ComponentType<{ size?: n
 
 export const ShareDialog: React.FC<{
   artifact: ArtifactDetail;
-  /** Called with the saved artifact; its slug may have changed. */
-  onSaved: (artifact: ArtifactDetail) => void;
+  /** Called with the saved artifact; its slug may have changed. Resolves once `artifact` is up to date. */
+  onSaved: (artifact: ArtifactDetail) => Promise<void>;
   onClose: () => void;
 }> = ({ artifact, onSaved, onClose }) => {
   const [slug, setSlug] = useState(artifact.slug);
@@ -30,7 +30,7 @@ export const ShareDialog: React.FC<{
     try {
       const { artifact: saved } = await api.setShare(artifact.id, { visibility: artifact.visibility, ...change });
       setSlug(saved.slug);
-      onSaved(saved);
+      await onSaved(saved);
     } catch (err) {
       setError(errorMessage(err, "Could not update sharing"));
     } finally {

@@ -133,6 +133,21 @@ function inspectDatabase(path: string): { artifacts: number; blobs: string[] } {
   }
 }
 
+/**
+ * Leaves out the documents of open tabs. They change when someone only looks at an artifact, and after a restore they
+ * would let such a tab bring back what the snapshot does not have.
+ */
+function dropCollabDocs(path: string): void {
+  const db = new Database(path);
+  try {
+    if (!db.query("SELECT 1 FROM sqlite_master WHERE name = 'collab_docs'").get()) return;
+    db.exec("DELETE FROM collab_docs");
+    db.exec("VACUUM");
+  } finally {
+    db.close();
+  }
+}
+
 /** Copies the live database and uploads into `dir`. Returns null when nothing changed since the last one. */
 export function createSnapshot(
   data: DataPaths,
@@ -157,6 +172,7 @@ export function createSnapshot(
     } finally {
       live.close();
     }
+    dropCollabDocs(copy);
     info = inspectDatabase(copy);
     raw = readFileSync(copy);
   } finally {

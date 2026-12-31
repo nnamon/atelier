@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectFile, ProjectSummary } from "@atelier/shared";
 import { AtSign, ExternalLink, MoreHorizontal, Trash2, Upload } from "lucide-react";
 import { ArtifactCollection } from "../components/workspace/ArtifactItems.js";
@@ -11,6 +11,7 @@ import { copyText } from "../lib/clipboard.js";
 import { errorMessage, formatBytes, plural, relativeTime } from "../lib/format.js";
 import { Link, navigate } from "../lib/nav.js";
 import { openOverlay } from "../lib/overlays.js";
+import { useServerData } from "../lib/serverData.js";
 import { useWorkspace } from "../lib/workspace.js";
 
 /** Text that turns into a field on click; saves on blur or Enter, reverts on Escape. */
@@ -199,21 +200,7 @@ const SharedFiles: React.FC<{ project: ProjectSummary; files: ProjectFile[]; onC
 
 export const ProjectPage: React.FC<AppChrome & { slug: string }> = ({ slug, ...chrome }) => {
   const { artifacts, projects, revision, refresh } = useWorkspace();
-  const [data, setData] = useState<{ project: ProjectSummary; files: ProjectFile[] } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      const res = await api.getProject(slug);
-      setData(res);
-      setError(null);
-    } catch (err) {
-      setError(errorMessage(err, "Project not found"));
-    }
-  }, [slug]);
-  useEffect(() => {
-    void load();
-  }, [load, revision]);
+  const { data, error, reload } = useServerData(() => api.getProject(slug), [slug], revision);
 
   // Switching projects: the list already knows the basics, so there is no blank frame.
   const project = data?.project.slug === slug ? data.project : projects.find((p) => p.slug === slug);
@@ -228,7 +215,7 @@ export const ProjectPage: React.FC<AppChrome & { slug: string }> = ({ slug, ...c
   const save = async (body: { name?: string; description?: string }) => {
     try {
       await api.updateProject(slug, body);
-      await Promise.all([load(), refresh()]);
+      await Promise.all([reload(), refresh()]);
     } catch (err) {
       toast(errorMessage(err, "Could not save"), { error: true });
     }
@@ -340,7 +327,7 @@ export const ProjectPage: React.FC<AppChrome & { slug: string }> = ({ slug, ...c
             project={project}
             files={files}
             onChanged={() => {
-              void load();
+              void reload();
               void refresh();
             }}
           />

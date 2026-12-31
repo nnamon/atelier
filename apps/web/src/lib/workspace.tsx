@@ -1,10 +1,11 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
 import type { ArtifactSummary, ProjectSummary } from "@atelier/shared";
 import { toast } from "../components/ui.js";
 import { getOrCreateSessionActor } from "./actor.js";
 import { api, type ActiveArtifacts } from "./api.js";
 import { errorMessage } from "./format.js";
 import { navigate, studioPath } from "./nav.js";
+import { useServerData } from "./serverData.js";
 import { watchWorkspace } from "./watchWorkspace.js";
 
 interface Workspace {
@@ -12,7 +13,8 @@ interface Workspace {
   projects: ProjectSummary[];
   active: ActiveArtifacts;
   loaded: boolean;
-  error: string | null;
+  error: Error | null;
+  isUnreachable: boolean;
   openThreadCount: number;
   /** Bumps on every server-side change, for views that fetch their own data. */
   revision: number;
@@ -22,6 +24,8 @@ interface Workspace {
   duplicate: (id: string) => Promise<void>;
   trash: (a: Pick<ArtifactSummary, "id" | "title">) => Promise<boolean>;
 }
+
+const NOTHING: Pick<Workspace, "artifacts" | "projects" | "active"> = { artifacts: [], projects: [], active: {} };
 
 const WorkspaceContext = createContext<Workspace | null>(null);
 
@@ -33,31 +37,13 @@ export function useWorkspace(): Workspace {
 
 /** Holds the artifact and project lists for the library, palette, and pickers, kept live over a WebSocket. */
 export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [data, setData] = useState<Pick<Workspace, "artifacts" | "projects" | "active">>({
-    artifacts: [],
-    projects: [],
-    active: {},
-  });
-  const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
-  const latestRequest = useRef(0);
-
-  const refresh = useCallback(async () => {
-    const request = ++latestRequest.current;
-    try {
-      const [list, { projects }] = await Promise.all([api.listArtifacts(), api.listProjects()]);
-      if (request !== latestRequest.current) return;
-      setData({ artifacts: list.artifacts, active: list.active, projects });
-      setLoaded(true);
-      setError(null);
-    } catch (err) {
-      if (request === latestRequest.current) setError(errorMessage(err, "Could not load your artifacts"));
-    }
+  const { data, error, isUnreachable, reload: refresh } = useServerData(async () => {
+    const [{ artifacts, active }, { projects }] = await Promise.all([api.listArtifacts(), api.listProjects()]);
+    return { artifacts, active, projects };
   }, []);
 
   useEffect(() => {
-    void refresh();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const stop = watchWorkspace(() => {
       clearTimeout(timer);
@@ -84,12 +70,13 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     };
     return {
-      ...data,
-      loaded,
+      ...(data ?? NOTHING),
+      loaded: data !== null,
       error,
+      isUnreachable,
       revision,
       refresh,
-      openThreadCount: data.artifacts.reduce((n, a) => n + a.openAnnotationCount, 0),
+      openThreadCount: data?.artifacts.reduce((n, a) => n + a.openAnnotationCount, 0) ?? 0,
       star: async (a) => {
         await attempt(() => api.updateArtifact(a.id, { starred: !a.starred }), "Could not update star");
       },
@@ -117,7 +104,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return ok;
       },
     };
-  }, [data, loaded, error, revision, refresh]);
+  }, [data, error, isUnreachable, revision, refresh]);
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
 };

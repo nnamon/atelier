@@ -171,6 +171,14 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_artifact ON events(artifact_id, seq);
 
+-- The live editing document of each artifact. A tab that was open before a restart recognises it by its epoch.
+CREATE TABLE IF NOT EXISTS collab_docs (
+  artifact_id TEXT PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE,
+  epoch TEXT NOT NULL,
+  state BLOB NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS artifact_fts USING fts5(
   artifact_id UNINDEXED, title, slug, tags, body, tokenize = 'trigram'
 );

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
@@ -15,6 +15,7 @@ import { yCollab } from "y-codemirror.next";
 import { Plus, Save, Trash2 } from "lucide-react";
 import { fileDropExtension, type FileInserter } from "../lib/fileDrop.js";
 import { captureEditorAnchor, scrollEditorToAnchor } from "../lib/editorAnchor.js";
+import { MOD } from "../lib/format.js";
 import type { ReadingAnchor } from "../lib/readingAnchor.js";
 
 interface CollabEditorProps {
@@ -100,6 +101,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
 }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const themeComp = useRef(new Compartment());
   const saveRef = useRef(onSaveCheckpoint);
   saveRef.current = onSaveCheckpoint;
   const insertFilesRef = useRef(onInsertFiles);
@@ -164,11 +166,15 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
           EditorView.lineWrapping,
           EditorState.readOnly.of(true),
           langExtensionFor(activeFile),
-          ...themeExt,
+          themeComp.current.of(themeExt),
         ],
       });
       const view = new EditorView({ state, parent: hostRef.current });
-      return () => view.destroy();
+      viewRef.current = view;
+      return () => {
+        view.destroy();
+        viewRef.current = null;
+      };
     }
 
     // Live Yjs collaborative view (waits cleanly for WS init sync; never mutates Y.Doc on render!)
@@ -182,7 +188,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
         EditorView.lineWrapping,
         fileDropExtension(() => insertFilesRef.current),
         langExtensionFor(activeFile),
-        ...themeExt,
+        themeComp.current.of(themeExt),
         yCollab(ytext, awareness, { undoManager }),
         EditorView.updateListener.of((update) => {
           if (update.selectionSet || update.docChanged) {
@@ -243,7 +249,12 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
       viewRef.current = null;
       undoManager.destroy();
     };
-  }, [activeFile, ytext, awareness, isReadOnly, readOnlyContent, themeExt]);
+  }, [activeFile, ytext, awareness, isReadOnly, readOnlyContent]);
+
+  // A new editor would lose the cursor, the place and the undo history.
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: themeComp.current.reconfigure(themeExt) });
+  }, [themeExt]);
 
   useEffect(() => {
     if (!onRegisterAnchorCapture) return;
@@ -363,7 +374,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
             onClick={onSaveCheckpoint}
             disabled={saving}
             className="mr-2 sp-btn sp-btn-ghost !py-1 !px-2 !text-[11px] shrink-0"
-            title="Save a version (⌘S)"
+            title={`Save a version (${MOD}S)`}
           >
             {dirty && <span className="w-1.5 h-1.5 rounded-full bg-[var(--warn)]" />}
             <Save size={11} />

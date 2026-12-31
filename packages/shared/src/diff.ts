@@ -62,108 +62,119 @@ function splitLines(text: string): string[] {
   return lines;
 }
 
+/** The exact match below compares every pair. Past this many pairs it gets slow. */
+const MAX_COMPARISONS = 250_000;
+
 /**
- * Clean LCS-based line diff with graceful fallback for very large files.
+ * Pairs up what two lists have in common, in order: the longest possible match for small inputs. Larger ones are first
+ * split at items that occur once on both sides, so two small changes far apart in a long file stay two small changes.
  */
+export function matchItems(a: readonly string[], b: readonly string[]): Array<[number, number]> {
+  const pairs: Array<[number, number]> = [];
+
+  const visit = (aStart: number, aStop: number, bStart: number, bStop: number): void => {
+    while (aStart < aStop && bStart < bStop && a[aStart] === b[bStart]) pairs.push([aStart++, bStart++]);
+    let tail = 0;
+    while (aStart < aStop - tail && bStart < bStop - tail && a[aStop - 1 - tail] === b[bStop - 1 - tail]) tail++;
+    const aEnd = aStop - tail;
+    const bEnd = bStop - tail;
+
+    if ((aEnd - aStart) * (bEnd - bStart) <= MAX_COMPARISONS) {
+      matchExactly(aStart, aEnd, bStart, bEnd);
+    } else {
+      const anchors = uniqueAnchors(a, aStart, aEnd, b, bStart, bEnd);
+      for (const [ai, bi] of anchors) {
+        visit(aStart, ai, bStart, bi);
+        pairs.push([ai, bi]);
+        aStart = ai + 1;
+        bStart = bi + 1;
+      }
+      if (anchors.length > 0) visit(aStart, aEnd, bStart, bEnd);
+    }
+    for (let i = 0; i < tail; i++) pairs.push([aEnd + i, bEnd + i]);
+  };
+
+  const matchExactly = (aStart: number, aEnd: number, bStart: number, bEnd: number): void => {
+    const m = aEnd - aStart;
+    const n = bEnd - bStart;
+    if (m === 0 || n === 0) return;
+    // best[i][j]: length of the longest match between what is left after i and after j.
+    const best = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
+    for (let i = m - 1; i >= 0; i--) {
+      const row = best[i]!;
+      const next = best[i + 1]!;
+      for (let j = n - 1; j >= 0; j--) {
+        row[j] = a[aStart + i] === b[bStart + j] ? next[j + 1]! + 1 : Math.max(next[j]!, row[j + 1]!);
+      }
+    }
+    for (let i = 0, j = 0; i < m && j < n; ) {
+      if (a[aStart + i] === b[bStart + j]) pairs.push([aStart + i++, bStart + j++]);
+      else if (best[i + 1]![j]! >= best[i]![j + 1]!) i++;
+      else j++;
+    }
+  };
+
+  visit(0, a.length, 0, b.length);
+  return pairs;
+}
+
+/** Items that occur exactly once in both ranges, reduced to the longest run that is in the same order in both. */
+function uniqueAnchors(
+  a: readonly string[],
+  aStart: number,
+  aEnd: number,
+  b: readonly string[],
+  bStart: number,
+  bEnd: number
+): Array<[number, number]> {
+  const seen = new Map<string, { inA: number; inB: number; ai: number; bi: number }>();
+  for (let i = aStart; i < aEnd; i++) {
+    const item = seen.get(a[i]!);
+    if (item) item.inA++;
+    else seen.set(a[i]!, { inA: 1, inB: 0, ai: i, bi: -1 });
+  }
+  for (let j = bStart; j < bEnd; j++) {
+    const item = seen.get(b[j]!);
+    if (!item) continue;
+    item.inB++;
+    item.bi = j;
+  }
+
+  // Patience sorting: `tails[n]` ends the best run of length n + 1 so far.
+  type Anchor = { ai: number; bi: number; previous: Anchor | undefined };
+  const tails: Anchor[] = [];
+  for (const { inA, inB, ai, bi } of seen.values()) {
+    if (inA !== 1 || inB !== 1) continue;
+    let low = 0;
+    let high = tails.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (tails[middle]!.bi < bi) low = middle + 1;
+      else high = middle;
+    }
+    tails[low] = { ai, bi, previous: tails[low - 1] };
+  }
+  const run: Array<[number, number]> = [];
+  for (let anchor = tails.at(-1); anchor; anchor = anchor.previous) run.push([anchor.ai, anchor.bi]);
+  return run.reverse();
+}
+
+/** Line by line, what was kept, removed and added. */
 export function diffLines(oldText: string, newText: string): DiffLine[] {
   const a = splitLines(oldText);
   const b = splitLines(newText);
-
-  if (a.length === 0 && b.length === 0) return [];
-  if (oldText === newText) {
-    return a.map((content, idx) => ({
-      type: "context",
-      content,
-      oldLine: idx + 1,
-      newLine: idx + 1,
-    }));
-  }
-
-  // Trim shared prefix/suffix for fast performance on large files
-  let prefix = 0;
-  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) {
-    prefix++;
-  }
-  let suffix = 0;
-  while (
-    suffix < a.length - prefix &&
-    suffix < b.length - prefix &&
-    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
-  ) {
-    suffix++;
-  }
-
-  const aMid = a.slice(prefix, a.length - suffix);
-  const bMid = b.slice(prefix, b.length - suffix);
-
   const out: DiffLine[] = [];
-  for (let i = 0; i < prefix; i++) {
-    out.push({ type: "context", content: a[i]!, oldLine: i + 1, newLine: i + 1 });
+  let i = 0;
+  let j = 0;
+  const changesUpTo = (ai: number, bi: number) => {
+    for (; i < ai; i++) out.push({ type: "del", content: a[i]!, oldLine: i + 1 });
+    for (; j < bi; j++) out.push({ type: "add", content: b[j]!, newLine: j + 1 });
+  };
+  for (const [ai, bi] of matchItems(a, b)) {
+    changesUpTo(ai, bi);
+    out.push({ type: "context", content: a[i]!, oldLine: ++i, newLine: ++j });
   }
-
-  const m = aMid.length;
-  const n = bMid.length;
-
-  // Guard against quadratic blowup on huge minified files
-  if (m * n > 250_000) {
-    for (let i = 0; i < m; i++) {
-      out.push({ type: "del", content: aMid[i]!, oldLine: prefix + i + 1 });
-    }
-    for (let j = 0; j < n; j++) {
-      out.push({ type: "add", content: bMid[j]!, newLine: prefix + j + 1 });
-    }
-  } else {
-    const dp: Uint32Array[] = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
-    for (let i = m - 1; i >= 0; i--) {
-      const row = dp[i]!;
-      const next = dp[i + 1]!;
-      for (let j = n - 1; j >= 0; j--) {
-        if (aMid[i] === bMid[j]) {
-          row[j] = (next[j + 1] ?? 0) + 1;
-        } else {
-          const down = next[j] ?? 0;
-          const right = row[j + 1] ?? 0;
-          row[j] = down >= right ? down : right;
-        }
-      }
-    }
-
-    let i = 0;
-    let j = 0;
-    while (i < m && j < n) {
-      if (aMid[i] === bMid[j]) {
-        out.push({
-          type: "context",
-          content: aMid[i]!,
-          oldLine: prefix + i + 1,
-          newLine: prefix + j + 1,
-        });
-        i++;
-        j++;
-      } else if ((dp[i + 1]?.[j] ?? 0) >= (dp[i]?.[j + 1] ?? 0)) {
-        out.push({ type: "del", content: aMid[i]!, oldLine: prefix + i + 1 });
-        i++;
-      } else {
-        out.push({ type: "add", content: bMid[j]!, newLine: prefix + j + 1 });
-        j++;
-      }
-    }
-    while (i < m) {
-      out.push({ type: "del", content: aMid[i]!, oldLine: prefix + i + 1 });
-      i++;
-    }
-    while (j < n) {
-      out.push({ type: "add", content: bMid[j]!, newLine: prefix + j + 1 });
-      j++;
-    }
-  }
-
-  for (let s = 0; s < suffix; s++) {
-    const ai = a.length - suffix + s;
-    const bi = b.length - suffix + s;
-    out.push({ type: "context", content: a[ai]!, oldLine: ai + 1, newLine: bi + 1 });
-  }
-
+  changesUpTo(a.length, b.length);
   return out;
 }
 
@@ -279,9 +290,9 @@ export function computeTreeDiff(
 
 const INLINE_TOKEN_RE = /\s+|[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu;
 
-function tokenizeInline(text: string): string[] {
-  if (!text) return [];
-  return text.match(INLINE_TOKEN_RE) ?? [text];
+/** Words, runs of white space, and single punctuation characters. Never splits an emoji. */
+export function tokenizeInline(text: string): string[] {
+  return text.match(INLINE_TOKEN_RE) ?? [];
 }
 
 function coalesceSegments(raw: InlineDiffSegment[]): InlineDiffSegment[] {
@@ -302,91 +313,21 @@ function coalesceSegments(raw: InlineDiffSegment[]): InlineDiffSegment[] {
  * Word- and punctuation-level inline diff for Quip-style redline markup.
  */
 export function diffInlineTokens(oldText: string, newText: string): InlineDiffSegment[] {
-  if (oldText === newText) {
-    return oldText ? [{ type: "equal", text: oldText }] : [];
-  }
-  if (!oldText) return [{ type: "add", text: newText }];
-  if (!newText) return [{ type: "del", text: oldText }];
-
   const a = tokenizeInline(oldText);
   const b = tokenizeInline(newText);
-
-  let prefix = 0;
-  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) {
-    prefix++;
-  }
-  let suffix = 0;
-  while (
-    suffix < a.length - prefix &&
-    suffix < b.length - prefix &&
-    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
-  ) {
-    suffix++;
-  }
-
-  const aMid = a.slice(prefix, a.length - suffix);
-  const bMid = b.slice(prefix, b.length - suffix);
   const segs: InlineDiffSegment[] = [];
-
-  if (prefix > 0) {
-    segs.push({ type: "equal", text: a.slice(0, prefix).join("") });
+  let i = 0;
+  let j = 0;
+  const changesUpTo = (ai: number, bi: number) => {
+    segs.push({ type: "del", text: a.slice(i, ai).join("") }, { type: "add", text: b.slice(j, bi).join("") });
+  };
+  for (const [ai, bi] of matchItems(a, b)) {
+    changesUpTo(ai, bi);
+    segs.push({ type: "equal", text: a[ai]! });
+    i = ai + 1;
+    j = bi + 1;
   }
-
-  const m = aMid.length;
-  const n = bMid.length;
-
-  if (m === 0 && n > 0) {
-    segs.push({ type: "add", text: bMid.join("") });
-  } else if (n === 0 && m > 0) {
-    segs.push({ type: "del", text: aMid.join("") });
-  } else if (m * n > 40_000) {
-    segs.push({ type: "del", text: aMid.join("") });
-    segs.push({ type: "add", text: bMid.join("") });
-  } else {
-    const dp: Uint32Array[] = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
-    for (let i = m - 1; i >= 0; i--) {
-      const row = dp[i]!;
-      const next = dp[i + 1]!;
-      for (let j = n - 1; j >= 0; j--) {
-        if (aMid[i] === bMid[j]) {
-          row[j] = (next[j + 1] ?? 0) + 1;
-        } else {
-          const down = next[j] ?? 0;
-          const right = row[j + 1] ?? 0;
-          row[j] = down >= right ? down : right;
-        }
-      }
-    }
-
-    let i = 0;
-    let j = 0;
-    while (i < m && j < n) {
-      if (aMid[i] === bMid[j]) {
-        segs.push({ type: "equal", text: aMid[i]! });
-        i++;
-        j++;
-      } else if ((dp[i + 1]?.[j] ?? 0) >= (dp[i]?.[j + 1] ?? 0)) {
-        segs.push({ type: "del", text: aMid[i]! });
-        i++;
-      } else {
-        segs.push({ type: "add", text: bMid[j]! });
-        j++;
-      }
-    }
-    while (i < m) {
-      segs.push({ type: "del", text: aMid[i]! });
-      i++;
-    }
-    while (j < n) {
-      segs.push({ type: "add", text: bMid[j]! });
-      j++;
-    }
-  }
-
-  if (suffix > 0) {
-    segs.push({ type: "equal", text: a.slice(a.length - suffix).join("") });
-  }
-
+  changesUpTo(a.length, b.length);
   return coalesceSegments(segs);
 }
 

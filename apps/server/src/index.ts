@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { ServerWebSocket } from "bun";
-import { ATELIER_VERSION, type WorkspaceWsMessage } from "@atelier/shared";
+import { ATELIER_VERSION, MAX_WS_MESSAGE_LENGTH, type WorkspaceWsMessage } from "@atelier/shared";
 import { loadConfig } from "./config.js";
 import { createAtelierApp } from "./app.js";
 import { isOriginAllowed, isRawRequestAuthenticated } from "./auth/auth.js";
@@ -14,6 +14,8 @@ interface WsData {
 }
 
 const WORKSPACE_TOPIC = "workspace";
+/** With more than this waiting for its network, a tab gets the latest document later instead of every step now. */
+const BEHIND_BYTES = 1024 * 1024;
 const encode = (message: WorkspaceWsMessage) => JSON.stringify(message);
 
 const config = loadConfig();
@@ -24,6 +26,8 @@ ctx.backups.start();
 const server = Bun.serve<WsData>({
   hostname: config.host,
   port: config.port,
+  // Bun's default of 10 s would cut off a slow upload or a build. This is the most it allows.
+  idleTimeout: 255,
   fetch(req, bunServer) {
     const url = new URL(req.url);
     // `/ws` or `/ws/artifact` for one artifact, `/ws/workspace` for the library. Tabs add an id of their own to the path.
@@ -55,16 +59,14 @@ const server = Bun.serve<WsData>({
       if (upgraded) return undefined;
       return new Response("WebSocket upgrade failed", { status: 400 });
     }
-    // Disable Bun's 10s idle timeout for long-lived SSE & /wait agent watcher subscriptions
-    if (
-      url.pathname.startsWith("/api/artifacts/") &&
-      (url.pathname.endsWith("/wait") || url.pathname.endsWith("/events"))
-    ) {
-      bunServer.timeout(req, 0);
-    }
+    // Watchers stay connected without a word, and a backup answers when it is done.
+    if (/^\/api\/(artifacts\/.+\/(wait|events)|backups)$/.test(url.pathname)) bunServer.timeout(req, 0);
     return ctx.app.fetch(req);
   },
   websocket: {
+    maxPayloadLength: MAX_WS_MESSAGE_LENGTH,
+    // Past its limit Bun drops messages without telling anyone, so this one is out of reach.
+    backpressureLimit: 1024 ** 3,
     open(ws: ServerWebSocket<WsData>) {
       if (ws.data.artifactId === null) {
         ws.subscribe(WORKSPACE_TOPIC);
@@ -73,9 +75,9 @@ const server = Bun.serve<WsData>({
       const client: WsClient = {
         id: ws.data.clientId,
         artifactId: ws.data.artifactId,
-        send(data: string) {
-          ws.send(data);
-        },
+        send: (data) => void ws.send(data),
+        isBehind: () => ws.getBufferedAmount() > BEHIND_BYTES,
+        close: () => ws.close(),
       };
       ws.data.wsClient = client;
       const joined = ctx.collab.join(client);
@@ -92,6 +94,9 @@ const server = Bun.serve<WsData>({
       if (!ws.data.wsClient) return;
       const text = typeof raw === "string" ? raw : raw.toString("utf8");
       ctx.collab.handleClientMessage(ws.data.wsClient, text);
+    },
+    drain(ws: ServerWebSocket<WsData>) {
+      if (ws.data.wsClient) ctx.collab.catchUp(ws.data.wsClient);
     },
     close(ws: ServerWebSocket<WsData>) {
       if (ws.data.wsClient) {

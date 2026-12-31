@@ -4,12 +4,14 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import type { AtelierConfig } from "./config.js";
 import { openDatabase } from "./db/database.js";
+import { storageProblem } from "./db/errors.js";
 import { AtelierRepository } from "./db/repository.js";
 import { CollabHub } from "./collab/rooms.js";
 import { ArtifactEventBus } from "./collab/events.js";
 import { isOriginAllowed } from "./auth/auth.js";
 import { BackupScheduler, backupBeforeUpgrade } from "./backup/scheduler.js";
 import { createApiRouter } from "./routes/api.js";
+import { apiError, saveError } from "./routes/http.js";
 
 const MIME_BY_EXT: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -85,7 +87,8 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
   app.notFound((c) => c.json(NOT_FOUND, 404));
   app.onError((err, c) => {
     console.error("[atelier] request failed:", c.req.method, new URL(c.req.url).pathname, err);
-    return c.json({ error: "Internal error", code: "INTERNAL" }, 500);
+    if (storageProblem(err)) return saveError(c, err);
+    return apiError(c, 500, "INTERNAL", "Internal error");
   });
 
   // Baseline security headers (Referrer-Policy prevents leaking /s/:slug or /blob/:token URLs to CDNs)

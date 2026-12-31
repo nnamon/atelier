@@ -1,10 +1,11 @@
 import { useCallback, useState } from "react";
+import { recall, remember } from "./storage.js";
 
-/** `useState` persisted to localStorage; tolerates storage being unavailable or corrupt. */
+/** `useState` that lasts between visits. */
 export function usePref<T>(key: string, fallback: T): [T, (next: T) => void] {
   const [value, setValue] = useState<T>(() => {
+    const raw = recall("localStorage", key);
     try {
-      const raw = localStorage.getItem(key);
       return raw === null ? fallback : (JSON.parse(raw) as T);
     } catch {
       return fallback;
@@ -13,11 +14,7 @@ export function usePref<T>(key: string, fallback: T): [T, (next: T) => void] {
   const set = useCallback(
     (next: T) => {
       setValue(next);
-      try {
-        localStorage.setItem(key, JSON.stringify(next));
-      } catch {
-        // Private mode: the preference just lasts for this page.
-      }
+      remember("localStorage", key, JSON.stringify(next));
     },
     [key]
   );

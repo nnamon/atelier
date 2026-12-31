@@ -31,6 +31,9 @@ export const Centered: React.FC<{ children: React.ReactNode }> = ({ children }) 
   </div>
 );
 
+/** In place of something that can't be shown before the server answers. It is asked again all the while. */
+export const Unreachable: React.FC = () => <Centered>Can't reach the server. Trying again…</Centered>;
+
 // -------------------- Dialog --------------------
 
 const FOCUSABLE =

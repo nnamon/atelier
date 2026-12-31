@@ -1,14 +1,22 @@
 import type { Context } from "hono";
 import type { ZodError } from "zod";
+import { describeError, storageProblem } from "../db/errors.js";
 
 export function apiError(
   c: Context,
-  status: 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 500,
+  status: 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 500 | 507,
   code: string,
   message: string,
   details?: unknown
 ) {
   return c.json(details !== undefined ? { error: message, code, details } : { error: message, code }, status);
+}
+
+/** The answer to a request that could not be saved: bad input, unless the disk is in the way. */
+export function saveError(c: Context, err: unknown) {
+  return storageProblem(err)
+    ? apiError(c, 507, "STORAGE", describeError(err))
+    : apiError(c, 400, "BAD_REQUEST", describeError(err));
 }
 
 /** The `file` parts of a multipart form. */

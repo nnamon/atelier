@@ -1,12 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type {
-  AnnotationAnchor,
-  AnnotationThread,
-  ArtifactDetail,
-  KvEntry,
-  PresenceActor,
-  TreeDiff,
-} from "@atelier/shared";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { AnnotationAnchor, AnnotationThread, KvEntry, PresenceActor, TreeDiff } from "@atelier/shared";
 import {
   ArrowLeft,
   BookOpen,
@@ -37,17 +30,20 @@ import {
 import { api } from "../lib/api.js";
 import { actorInitials, shortActorLabel } from "../lib/actor.js";
 import { copyText } from "../lib/clipboard.js";
+import type { CollabTrouble } from "../lib/collabSession.js";
 import { markdownReference, uniqueFilename } from "../lib/fileDrop.js";
-import { errorMessage } from "../lib/format.js";
+import { errorMessage, MOD } from "../lib/format.js";
 import { findTaskMarks, urlResolver } from "../lib/markdown.js";
 import { goBack, Link, navigate, projectPath, studioPath } from "../lib/nav.js";
 import { setPageCommands, type PaletteCommand } from "../lib/overlays.js";
+import { lazyPart } from "../lib/parts.js";
 import { usePref } from "../lib/prefs.js";
+import { useServerData } from "../lib/serverData.js";
 import { useCollabRoom } from "../lib/useCollab.js";
 import { useScrollChrome } from "../lib/useScrollChrome.js";
 import { useWorkspace } from "../lib/workspace.js";
 import type { ReadingAnchor } from "../lib/readingAnchor.js";
-import { Centered, Dialog, isDialogOpen, Menu, toast, type MenuItem } from "../components/ui.js";
+import { Centered, Dialog, isDialogOpen, Menu, toast, Unreachable, type MenuItem } from "../components/ui.js";
 import { MoveToProjectDialog } from "../components/workspace/ArtifactItems.js";
 import { ShareDialog } from "../components/studio/ShareDialog.js";
 import type { Heading } from "../components/MarkdownView.js";
@@ -55,22 +51,14 @@ import type { DiagramHandle } from "../components/DiagramView.js";
 import type { SandboxHandle } from "../components/SandboxView.js";
 import { InspectorPanel, type InspectorTab } from "../components/InspectorPanel.js";
 
-const MarkdownView = React.lazy(() =>
-  import("../components/MarkdownView.js").then((m) => ({ default: m.MarkdownView }))
-);
-const DeckView = React.lazy(() => import("../components/DeckView.js").then((m) => ({ default: m.DeckView })));
-const DiagramView = React.lazy(() => import("../components/DiagramView.js").then((m) => ({ default: m.DiagramView })));
-const SandboxView = React.lazy(() => import("../components/SandboxView.js").then((m) => ({ default: m.SandboxView })));
-const RevisionDiffView = React.lazy(() =>
-  import("../components/RevisionDiffView.js").then((m) => ({ default: m.RevisionDiffView }))
-);
-const CollabEditor = React.lazy(() =>
-  import("../components/CollabEditor.js").then((m) => ({ default: m.CollabEditor }))
-);
-const ObsidianMarkdownEditor = React.lazy(() =>
-  import("../components/ObsidianMarkdownEditor.js").then((m) => ({
-    default: m.ObsidianMarkdownEditor,
-  }))
+const MarkdownView = lazyPart(() => import("../components/MarkdownView.js").then((m) => m.MarkdownView));
+const DeckView = lazyPart(() => import("../components/DeckView.js").then((m) => m.DeckView));
+const DiagramView = lazyPart(() => import("../components/DiagramView.js").then((m) => m.DiagramView));
+const SandboxView = lazyPart(() => import("../components/SandboxView.js").then((m) => m.SandboxView));
+const RevisionDiffView = lazyPart(() => import("../components/RevisionDiffView.js").then((m) => m.RevisionDiffView));
+const CollabEditor = lazyPart(() => import("../components/CollabEditor.js").then((m) => m.CollabEditor));
+const ObsidianMarkdownEditor = lazyPart(() =>
+  import("../components/ObsidianMarkdownEditor.js").then((m) => m.ObsidianMarkdownEditor)
 );
 
 interface StudioPageProps {
@@ -84,6 +72,23 @@ interface StudioPageProps {
 }
 
 type ViewMode = "preview" | "split" | "source";
+
+const NO_ANNOTATIONS: AnnotationThread[] = [];
+const NO_KV: KvEntry[] = [];
+
+/** `label` stands next to the title while the trouble lasts, `detail` is said once when someone's text is at stake. */
+function describeTrouble(trouble: CollabTrouble): { label: string; detail: string } {
+  switch (trouble.kind) {
+    case "offline":
+      return { label: "Offline", detail: "Can't reach the server. Your edits are kept here and saved once it's back." };
+    case "signed-out":
+      return { label: "Signed out", detail: "You're signed out. Sign in from another tab to save your edits." };
+    case "too-large":
+      return { label: "Too large to save", detail: "This is too large to save. Shorten it, or split it up." };
+    case "not-saved":
+      return { label: `Not saved: ${trouble.reason}`, detail: `Your edits aren't saved: ${trouble.reason}.` };
+  }
+}
 
 function useViewportWidth(): number {
   const [w, setW] = useState(() => window.innerWidth);
@@ -111,20 +116,18 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const isDesktop = !embedMode && viewportWidth >= 1024;
   const canSplit = viewportWidth >= 680;
 
-  const [artifact, setArtifact] = useState<ArtifactDetail | null>(null);
-  const [liveFiles, setLiveFiles] = useState<Record<string, string>>({});
-  const [annotations, setAnnotations] = useState<AnnotationThread[]>([]);
-  const [diff, setDiff] = useState<{ fromVersion: number; toVersion: number; diff: TreeDiff } | null>(
-    null
-  );
-  const [kv, setKv] = useState<KvEntry[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { data: bundle, error, isUnreachable, reload: refresh } = useServerData(() => api.getArtifact(idOrSlug), [idOrSlug]);
+  const artifact = bundle?.artifact ?? null;
+  const annotations = bundle?.annotations ?? NO_ANNOTATIONS;
+  const kv = bundle?.kv ?? NO_KV;
 
   const [viewMode, setViewMode] = useState<ViewMode>("preview");
   const [markdownEditMode, setMarkdownEditMode] = useState(false);
-  const [activeFile, setActiveFile] = useState<string>("");
-  const [viewingVersion, setViewingVersion] = useState<number | undefined>(undefined);
+  const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  /** The past version on screen, or null for the live text. */
+  const [past, setPast] = useState<{ version: number; files: Record<string, string> } | null>(null);
+  const wantedVersion = useRef<number | undefined>(undefined);
+  const isHistorical = past !== null;
   const [diffRange, setDiffRange] = useState<{ from: number; to: number } | null>(null);
   const [customDiff, setCustomDiff] = useState<{
     fromVersion: number;
@@ -164,7 +167,6 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   const sandboxRef = useRef<SandboxHandle>(null);
   const diagramRef = useRef<DiagramHandle>(null);
-  const collabConnectedRef = useRef(false);
   const anchorCaptureFnRef = useRef<(() => Omit<ReadingAnchor, "nonce"> | null) | null>(null);
   const anchorNonceRef = useRef(0);
   /** Artifact whose arrival state (panel, linked thread) has been applied. */
@@ -204,7 +206,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   // Reset transient state cleanly when switching between artifacts
   useEffect(() => {
-    setViewingVersion(undefined);
+    wantedVersion.current = undefined;
+    setPast(null);
+    setSelectedFile(null);
     setDiffRange(null);
     setCustomDiff(null);
     setDiffError(null);
@@ -225,47 +229,35 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     openedFor.current = null;
   }, [idOrSlug]);
 
-  const fetchBundle = useCallback(
-    async (versionOverride?: number, preserveLiveFiles = false) => {
+  // Before the first paint, or the panel would push aside a document that is already there.
+  useLayoutEffect(() => {
+    if (!artifact || openedFor.current === artifact.id) return;
+    openedFor.current = artifact.id;
+    const linked = threadId && annotations.some((a) => a.id === threadId) ? threadId : null;
+    if (linked) {
+      setActiveAnnotationId(linked);
+      setFocusNonce((n) => n + 1);
+    }
+    const hasOpen = annotations.some((a) => a.status === "open");
+    setInspectorTab("comments");
+    setRailOpen(isDesktop && (Boolean(linked) || railPref === "open" || (railPref === "auto" && hasOpen)));
+  }, [artifact?.id, idOrSlug]);
+
+  /** Shows a past version, or the live text. */
+  const showVersion = useCallback(
+    async (version?: number) => {
+      wantedVersion.current = version;
+      setDiffRange(null);
+      if (version === undefined) return setPast(null);
       try {
-        const res = await api.getArtifact(idOrSlug, versionOverride);
-        setArtifact(res.artifact);
-        if (openedFor.current !== res.artifact.id) {
-          openedFor.current = res.artifact.id;
-          const linked = threadId && res.annotations.some((a) => a.id === threadId) ? threadId : null;
-          if (linked) {
-            setActiveAnnotationId(linked);
-            setFocusNonce((n) => n + 1);
-          }
-          const hasOpen = res.annotations.some((a) => a.status === "open");
-          const wide = !embedMode && window.innerWidth >= 1024;
-          setInspectorTab("comments");
-          setRailOpen(wide && (Boolean(linked) || railPref === "open" || (railPref === "auto" && hasOpen)));
-        }
-        if (!preserveLiveFiles || versionOverride !== undefined) {
-          setLiveFiles(res.artifact.files);
-        }
-        setAnnotations(res.annotations);
-        setDiff(res.diff);
-        setKv(res.kv);
-        setActiveFile((prev) =>
-          prev && res.artifact.files[prev] !== undefined ? prev : res.artifact.entryFile
-        );
-        setError(null);
+        const { artifact: then } = await api.getArtifact(idOrSlug, version);
+        if (wantedVersion.current === version) setPast({ version, files: then.files });
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Failed to load artifact");
-      } finally {
-        setLoading(false);
+        toast(errorMessage(err, `Could not open v${version}`), { error: true });
       }
     },
-    // railPref only matters on arrival, so changing it must not refetch.
-    [idOrSlug, threadId, embedMode]
+    [idOrSlug]
   );
-
-  useEffect(() => {
-    setLoading(true);
-    fetchBundle(viewingVersion, false);
-  }, [fetchBundle, viewingVersion]);
 
   // Fetch exact revision diff whenever user opens or changes the Quip Redline Diff range
   useEffect(() => {
@@ -308,46 +300,34 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   }, [artifact?.title]);
 
   const collab = useCollabRoom({
-    artifactId: artifact?.id ?? null,
-    enabled: Boolean(artifact && viewingVersion === undefined),
-    onFilesChange: useCallback((nextFiles: Record<string, string>) => {
-      if (Object.keys(nextFiles).length > 0) {
-        setLiveFiles(nextFiles);
-      }
-    }, []),
-    onArtifactEvent: useCallback(
-      (ev) => {
-        if (ev === "trashed") {
-          setTrashed(true);
-          return;
-        }
-        // Never overwrite live Yjs editor files when non-file events or checkpoints arrive
-        const preserveLive = collabConnectedRef.current && ev !== "revision_created";
-        fetchBundle(viewingVersion, preserveLive);
-      },
-      [fetchBundle, viewingVersion]
-    ),
-    onServerSync: useCallback(
-      (latestVersion: number) => {
-        // Always refresh metadata (latestVersion badge, revisions, annotations, diff) on reconnect/resume!
-        // Keep Yjs as the live file authority while preserving latest server files when disconnected.
-        if (viewingVersion === undefined) {
-          fetchBundle(undefined, latestVersion > 0 && collabConnectedRef.current);
-        }
-      },
-      [fetchBundle, viewingVersion]
-    ),
+    artifactId: artifact && !trashed ? artifact.id : null,
+    onArtifactEvent: (event) => {
+      if (event === "trashed") setTrashed(true);
+      else void refresh();
+    },
+    onConnected: () => void refresh(),
   });
-  collabConnectedRef.current = collab.connected;
+  const files = useMemo(
+    () => past?.files ?? collab.files ?? bundle?.artifact.files ?? {},
+    [past, collab.files, bundle]
+  );
+  const activeFile = (selectedFile !== null && files[selectedFile] !== undefined ? selectedFile : artifact?.entryFile) ?? "";
+
+  const trouble = collab.trouble && describeTrouble(collab.trouble);
+  const isTextAtStake = collab.trouble?.kind === "not-saved" ? collab.hasUnsaved : collab.hasUnsent;
+  const warning = isTextAtStake ? trouble?.detail : undefined;
+  useEffect(() => {
+    if (warning) toast(warning, { error: true });
+  }, [warning]);
 
   // Broadcast own view/file/slide awareness (merged cleanly inside useCollab)
   useEffect(() => {
     collab.sendPresence({
       activeView: viewMode === "preview" ? "canvas" : viewMode === "split" ? "split" : "code",
-      activeFile: activeFile || artifact?.entryFile,
+      activeFile: activeFile || undefined,
       slideIndex: artifact?.kind === "deck" ? slideIndex : undefined,
     });
-  }, [viewMode, activeFile, slideIndex, artifact?.entryFile, artifact?.kind, collab.sendPresence]);
+  }, [viewMode, activeFile, slideIndex, artifact?.kind, collab.sendPresence]);
 
   // Remote collaborators (excludes self so we only render OTHER people's cursors/lines)
   const remotePresence = useMemo(
@@ -370,8 +350,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       setFollowingActorId(null);
       return;
     }
-    if (followedActor.activeFile && liveFiles[followedActor.activeFile] !== undefined) {
-      setActiveFile(followedActor.activeFile);
+    if (followedActor.activeFile && files[followedActor.activeFile] !== undefined) {
+      setSelectedFile(followedActor.activeFile);
     }
     if (followedActor.slideIndex !== undefined) {
       setSlideIndex(followedActor.slideIndex);
@@ -389,7 +369,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     } else if (followedActor.activeView === "canvas" || followedActor.activeView === "preview") {
       setViewMode("preview");
     }
-  }, [followingActorId, followedActor, liveFiles, canSplit]);
+  }, [followingActorId, followedActor, files, canSplit]);
 
   // Auto-fallback Split -> Preview if viewport shrinks below split threshold
   useEffect(() => {
@@ -398,19 +378,25 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     }
   }, [canSplit, viewMode]);
 
+  const troubleRef = useRef(trouble);
+  troubleRef.current = trouble;
   const handleSaveCheckpoint = useCallback(async () => {
     if (!artifact) return;
     setSaving(true);
     try {
+      if (!(await collab.whenReceived())) {
+        toast(troubleRef.current?.detail ?? "Still sending your edits. They are saved as soon as they arrive.", { error: true });
+        return;
+      }
       const res = await api.checkpoint(artifact.id, "Manual save");
-      await fetchBundle(undefined, true);
       toast(res.saved ? `Saved v${res.artifact.latestVersion}` : "Already saved");
+      void refresh();
     } catch (err) {
       toast(errorMessage(err, "Could not save"), { error: true });
     } finally {
       setSaving(false);
     }
-  }, [artifact, fetchBundle]);
+  }, [artifact?.id, collab.whenReceived, refresh]);
 
   const toggleRail = useCallback(() => {
     setRailOpen(!railOpen);
@@ -444,7 +430,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         toggleRail();
       } else if (e.key.toLowerCase() === "c") {
         switchViewMode((m) => (m === "source" ? "preview" : "source"));
-      } else if (e.key.toLowerCase() === "e" && artifact?.kind === "markdown" && viewingVersion === undefined) {
+      } else if (e.key.toLowerCase() === "e" && artifact?.kind === "markdown" && !isHistorical) {
         captureReadingAnchor();
         setViewMode("preview");
         setMarkdownEditMode((v) => !v);
@@ -452,20 +438,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleSaveCheckpoint, viewMode, artifact?.kind, viewingVersion, switchViewMode, captureReadingAnchor, toggleRail]);
+  }, [handleSaveCheckpoint, viewMode, artifact?.kind, isHistorical, switchViewMode, captureReadingAnchor, toggleRail]);
 
-  const filePaths = useMemo(() => {
-    const keys = Object.keys(liveFiles);
-    if (keys.length === 0 && artifact) return Object.keys(artifact.files);
-    return keys.sort();
-  }, [liveFiles, artifact]);
-
-  // Ensure activeFile stays valid if a collaborator deletes the currently selected file
-  useEffect(() => {
-    if (filePaths.length > 0 && !filePaths.includes(activeFile)) {
-      setActiveFile(filePaths[0]!);
-    }
-  }, [filePaths, activeFile]);
+  const filePaths = useMemo(() => Object.keys(files).sort(), [files]);
 
   // Single canonical 1-based pin numbering shared between canvas markers and Comments panel
   const pinNumbers = useMemo(() => {
@@ -477,19 +452,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     return map;
   }, [annotations]);
 
-  const isDirty = useMemo(() => {
-    if (!artifact || viewingVersion !== undefined) return false;
-    const saved = artifact.files;
-    const liveKeys = Object.keys(liveFiles);
-    if (liveKeys.length === 0) return false;
-    if (liveKeys.length !== Object.keys(saved).length) return true;
-    return liveKeys.some((k) => liveFiles[k] !== saved[k]);
-  }, [artifact, liveFiles, viewingVersion]);
-
-  const currentEntryContent = useMemo(() => {
-    if (!artifact) return "";
-    return liveFiles[artifact.entryFile] ?? artifact.files[artifact.entryFile] ?? "";
-  }, [artifact, liveFiles]);
+  const isDirty = !isHistorical && collab.hasUnsaved;
+  const currentEntryContent = (artifact && files[artifact.entryFile]) ?? "";
 
   const isMarkdown = artifact?.kind === "markdown";
   const isMarkdownDeck =
@@ -522,7 +486,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       });
       setQuickPinBody("");
       setPendingAnchor(null);
-      await fetchBundle(viewingVersion, true);
+      void refresh();
       const watchers = res.notifiedWatchers ?? 0;
       toast(watchers > 0 ? "Comment sent to your agent" : "Comment added");
     } catch (err) {
@@ -530,7 +494,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     } finally {
       setQuickPinBusy(false);
     }
-  }, [artifact, pendingAnchor, quickPinBody, quickPinBusy, collab.localActorLabel, fetchBundle, viewingVersion]);
+  }, [artifact?.id, pendingAnchor, quickPinBody, quickPinBusy, collab.localActorLabel, refresh]);
 
   const handleFocusAnnotation = useCallback((ann: AnnotationThread) => {
     setActiveAnnotationId(ann.id);
@@ -575,9 +539,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       "Could not restore that version"
     );
     if (!ok) return;
-    setDiffRange(null);
-    setViewingVersion(undefined);
-    await fetchBundle(undefined, false);
+    void refresh();
+    await showVersion(undefined);
     toast(`Restored v${version}`);
   };
 
@@ -588,9 +551,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     renameCancelled.current = false;
     setTitleDraft(null);
     if (cancelled || !artifact || !title || title === artifact.title) return;
-    if (await act(() => api.updateArtifact(artifact.id, { title }), "Could not rename")) {
-      await fetchBundle(viewingVersion, true);
-    }
+    if (await act(() => api.updateArtifact(artifact.id, { title }), "Could not rename")) await refresh();
   };
 
   const resolveUrl = useMemo(
@@ -613,10 +574,10 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           toast(`${name}: ${errorMessage(err, "upload failed")}`, { error: true });
         }
       }
-      await fetchBundle(undefined, true);
+      await refresh();
       return refs.join("\n");
     },
-    [artifact, fetchBundle]
+    [artifact, refresh]
   );
 
   const toggleTask = useCallback(
@@ -638,8 +599,6 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     },
     [artifact?.entryFile, collab.getYText]
   );
-
-  const isHistorical = viewingVersion !== undefined;
 
   const showQuickPinSheet = Boolean(pendingAnchor && !isDesktop && !railOpen);
   const isObsidianReader = Boolean(isMarkdown && viewMode === "preview");
@@ -783,7 +742,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             onClick={async () => {
               if (await act(() => api.untrashArtifact(artifact.id), "Could not restore")) {
                 setTrashed(false);
-                await fetchBundle(undefined, false);
+                await refresh();
               }
             }}
             className="sp-btn sp-btn-solid sp-btn-lg"
@@ -798,18 +757,20 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     );
   }
 
-  if (loading && !artifact) return null;
+  if (isUnreachable) return <Unreachable />;
 
-  if (error || !artifact) {
+  if (error) {
     return (
       <Centered>
-        <div className="text-[15px] font-semibold text-[var(--fg)]">{error ?? "Artifact not found"}</div>
+        <div className="text-[15px] font-semibold text-[var(--fg)]">{error.message}</div>
         <Link to="/" className="sp-btn sp-btn-ghost sp-btn-lg no-underline">
           Go home
         </Link>
       </Centered>
     );
   }
+
+  if (!artifact) return null;
 
   const openCommentCount = annotations.filter((a) => a.status === "open").length;
   const projectName = workspace.projects.find((p) => p.slug === artifact.project)?.name ?? artifact.project;
@@ -826,7 +787,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         artifact={artifact}
         annotations={annotations}
         pinNumbers={pinNumbers}
-        diff={diffRange && customDiff ? customDiff : diff}
+        diff={customDiff}
         kv={kv}
         presence={collab.presence}
         localActorLabel={collab.localActorLabel}
@@ -839,14 +800,13 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           handleFocusAnnotation(ann);
           reveal();
         }}
-        onRefresh={() => fetchBundle(viewingVersion, true)}
+        onRefresh={refresh}
         onRestoreVersion={async (v) => {
           reveal();
           await restoreVersion(v);
         }}
         onSelectVersion={(v) => {
-          setDiffRange(null);
-          setViewingVersion(v);
+          void showVersion(v);
           reveal();
         }}
         onCompareVersions={(from, to) => {
@@ -855,7 +815,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         }}
         activeDiffRange={diffRange}
         onCloseDiff={() => setDiffRange(null)}
-        viewingVersion={viewingVersion}
+        viewingVersion={past?.version}
         appVersion={appVersion}
         onCapturePng={!isMarkdown && !isMarkdownDeck ? handleCapturePng : undefined}
         onPinnedCommentPosted={isDesktop ? undefined : reveal}
@@ -881,7 +841,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               ytext={collab.getYText(artifact.entryFile)}
               readOnlyContent={isHistorical ? currentEntryContent : undefined}
               activeFile={artifact.entryFile}
-              synced={collab.synced}
+              synced={collab.isSynced}
               awareness={collab.awareness}
               theme={theme}
               annotateMode={annotateMode}
@@ -1007,8 +967,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       <SandboxView
         ref={sandboxRef}
         artifactIdOrSlug={artifact.id}
-        files={liveFiles}
-        version={viewingVersion}
+        files={files}
+        version={past?.version}
         theme={theme}
         annotateMode={annotateMode}
         showPointers={showPointers}
@@ -1025,7 +985,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         onPointerMove={(pointerPct) => collab.sendPresence({ pointerPct })}
         onScrollTop={reportScroll}
         topInsetPx={floatingChrome && isScrollableSandbox ? 40 : 0}
-        onKvMutated={() => fetchBundle(viewingVersion, true)}
+        onKvMutated={refresh}
       />
     );
   };
@@ -1104,7 +1064,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 className="text-[11.5px] px-1 text-[var(--fg-muted)] hover:text-[var(--fg)] shrink-0 cursor-pointer"
                 title="Version history"
               >
-                v{viewingVersion ?? artifact.latestVersion}
+                v{past?.version ?? artifact.latestVersion}
               </button>
             )}
             {/* Compact Live Connection Indicator (always visible on all 3 form factors) */}
@@ -1112,18 +1072,28 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               title={
                 isHistorical
                   ? "Historical read-only view"
-                  : collab.connected
-                    ? `Live synced (${collab.presence.length} online)`
-                    : "Reconnecting…"
+                  : (trouble?.detail ??
+                    (collab.isConnected ? `Live synced (${collab.presence.length} online)` : "Reconnecting…"))
               }
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                 isHistorical
                   ? "bg-[var(--fg-muted)]"
-                  : collab.connected
+                  : collab.isConnected && !trouble
                     ? "bg-[var(--live)]"
                     : "bg-[var(--warn)]"
               }`}
             />
+            {trouble && !isHistorical && (
+              <span role="status" title={trouble.detail} className="text-[11.5px] truncate">
+                {collab.trouble?.kind === "signed-out" ? (
+                  <a href="/" target="_blank" rel="noreferrer" className="text-inherit underline underline-offset-2">
+                    {trouble.label}
+                  </a>
+                ) : (
+                  trouble.label
+                )}
+              </span>
+            )}
             {/* One-tap Save Checkpoint pill when editing directly in Obsidian Rendered mode */}
             {isDirty && !showEditor && !isHistorical && (
               <button
@@ -1131,7 +1101,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 onClick={handleSaveCheckpoint}
                 disabled={saving}
                 className="mono text-[11px] px-1.5 py-0.5 border border-[var(--fg)] bg-[var(--fg)] text-[var(--bg)] rounded-[2px] shrink-0 cursor-pointer"
-                title="Save revision checkpoint (⌘S)"
+                title={`Save a version (${MOD}S)`}
               >
                 {saving ? "…" : "Save"}
               </button>
@@ -1355,14 +1325,14 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       {isHistorical && !diffRange && (
         <div className="px-3 py-1.5 border-b border-[var(--border)] bg-[var(--bg-subtle)] flex items-center justify-between gap-2 text-[11px] shrink-0">
           <span className="mono truncate">
-            Viewing snapshot <strong>v{viewingVersion}</strong> (read-only)
+            Viewing snapshot <strong>v{past.version}</strong> (read-only)
           </span>
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => {
-                const from = Math.max(0, viewingVersion - 1);
-                setDiffRange({ from, to: viewingVersion });
+                const from = Math.max(0, past.version - 1);
+                setDiffRange({ from, to: past.version });
               }}
               className="sp-btn sp-btn-ghost !py-1 !px-2 !text-[11px]"
             >
@@ -1370,14 +1340,14 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => void restoreVersion(viewingVersion)}
+              onClick={() => void restoreVersion(past.version)}
               className="sp-btn sp-btn-solid !py-1 !px-2 !text-[11px]"
             >
-              Restore v{viewingVersion}
+              Restore v{past.version}
             </button>
             <button
               type="button"
-              onClick={() => setViewingVersion(undefined)}
+              onClick={() => void showVersion(undefined)}
               className="sp-btn sp-btn-ghost !py-1 !px-2 !text-[11px]"
             >
               Latest
@@ -1400,10 +1370,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               error={diffError}
               isPhone={isPhone}
               onChangeRange={(from, to) => setDiffRange({ from, to })}
-              onViewSnapshot={(v) => {
-                setDiffRange(null);
-                setViewingVersion(v === artifact.latestVersion ? undefined : v);
-              }}
+              onViewSnapshot={(v) => void showVersion(v === artifact.latestVersion ? undefined : v)}
               onRestoreVersion={restoreVersion}
               onClose={() => setDiffRange(null)}
               resolveUrl={resolveUrl}
@@ -1426,26 +1393,22 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                   >
                     <CollabEditor
                       filePaths={filePaths}
-                      activeFile={activeFile || artifact.entryFile}
+                      activeFile={activeFile}
                       theme={theme}
-                      readOnlyContent={
-                        isHistorical
-                          ? artifact.files[activeFile || artifact.entryFile] ?? ""
-                          : undefined
-                      }
-                      synced={collab.synced}
+                      readOnlyContent={isHistorical ? (files[activeFile] ?? "") : undefined}
+                      synced={collab.isSynced}
                       awareness={collab.awareness}
-                      onSelectFile={setActiveFile}
+                      onSelectFile={setSelectedFile}
                       getYText={collab.getYText}
-                      onAddFile={(fp) => collab.addVirtualFile(fp, "")}
-                      onDeleteFile={(fp) => collab.deleteVirtualFile(fp)}
+                      onAddFile={collab.addFile}
+                      onDeleteFile={collab.deleteFile}
                       onSaveCheckpoint={handleSaveCheckpoint}
                       onInsertFiles={isMarkdown || isMarkdownDeck ? insertFiles : undefined}
                       onScrollTop={reportScroll}
                       onLocationChange={({ line }) =>
                         collab.sendPresence({
                           activeLine: line,
-                          status: `Editing ${activeFile || artifact.entryFile} · L${line}`,
+                          status: `Editing ${activeFile} · L${line}`,
                         })
                       }
                       jumpToLine={jumpToLine}
@@ -1546,7 +1509,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                     setQuickPinBody("");
                   }
                 }}
-                placeholder="Write a quick note on this pin… (⌘↵ to post)"
+                placeholder={`Write a quick note on this pin… (${MOD}↵ to post)`}
                 className="sp-textarea resize-none text-[16px] md:text-[12.5px] flex-1"
               />
               <button
@@ -1822,9 +1785,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       {shareOpen && (
         <ShareDialog
           artifact={artifact}
-          onSaved={(saved) => {
-            setArtifact((prev) => prev && { ...prev, ...saved, files: prev.files });
+          onSaved={async (saved) => {
             void workspace.refresh();
+            await refresh();
             // Same page, new name: keep the address bar and history in step without a reload.
             if (saved.slug !== artifact.slug) {
               window.history.replaceState(

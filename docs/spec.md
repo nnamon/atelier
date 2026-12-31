@@ -225,7 +225,9 @@ Exposed on the same server:
 Multiple humans (e.g. desktop + phone, or teammates on a shared instance) and AI agents can work on the same artifact simultaneously without stepping on each other or complicating agent tool calls:
 
 - **Conflict-Free Simultaneous Editing (Yjs CRDT):**
-  - Each open artifact maintains a server-hosted **Yjs** document (`Y.Map<Y.Text>` keyed by file path) synced over `/ws`.
+  - Each open artifact maintains a server-hosted **Yjs** document (`Y.Map<Y.Text>` keyed by file path) synced over `/ws`. It is stored next to the artifact's versions, so tabs continue with the same one after a restart.
+  - **No lost edits:** The server confirms every change and reports when it is saved as a version. Until then the tab keeps it, and `localStorage` does in case the tab closes. After any interruption the tab sends whatever the server is missing.
+  - **Without a connection** the page stays as it is and can be edited. The studio says "Offline" next to the title, and explains it once if there are unsent edits. All code is loaded shortly after the start, so other pages and editors open too.
   - Multiple browser editors bind directly via `y-codemirror.next` for instant character-level collaboration, live remote cursors, and selection highlights.
   - Live preview rebundles automatically (debounced ~150ms) as edits stream in, while clean immutable SQLite **revisions (`v1, v2, v3...`)** are snapshotted on every agent mutation, explicit `⌘S` / `Save Version`, or after collaborative idle pauses (keeping revision history readable rather than noisy per-keystroke snapshots).
 - **Live Presence & "What Everyone Is Looking At" (Awareness):**
