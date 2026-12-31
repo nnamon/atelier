@@ -266,6 +266,8 @@ docker run -d \
   navuln/atelier:latest
 ```
 
+Safari, and every browser on an iPhone or iPad, runs the scripts of a plain `http` page from another computer several times slower. `tailscale serve --bg 4173` gives you `https`: put `https://<your-host>.ts.net` into both addresses above, and leave out the second `-p`.
+
 ### Home network (other computers, phone, tablet)
 
 Atelier only answers on the computer it runs on, because `local` mode has no sign-in: whoever can reach it can read and change everything. To open it to your network, turn the sign-in on in `.env`:
@@ -278,7 +280,7 @@ ATELIER_OWNER_SECRET=<what you sign in with>
 ATELIER_API_KEY=<what agents send as a Bearer token>
 ```
 
-Then run `docker compose up -d` and open that address on the other device. Without Docker, set `ATELIER_HOST=0.0.0.0` instead of `ATELIER_BIND_IP`. Plain `http` is not encrypted, so do this only in a network you trust.
+Then run `docker compose up -d` and open that address on the other device. Without Docker, set `ATELIER_HOST=0.0.0.0` instead of `ATELIER_BIND_IP`. Plain `http` is not encrypted, so do this only in a network you trust. It is also slower in Safari and on iPhones and iPads.
 
 ### Production VPS
 
