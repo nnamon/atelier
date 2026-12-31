@@ -155,6 +155,7 @@ function logStart(dbPath: string): string {
  * Copies a database that Atelier may be writing to, without opening it. Some folders have no working file locks, such as
  * those that Docker Desktop shares with a container. There SQLite would take this process for the only user of the
  * database, and throw away the log that Atelier is still writing to.
+ * Nor can Atelier's own process do this: when it closes a file, its locks on that file are gone.
  */
 export function copyDatabase(dbPath: string, copy: string): void {
   const giveUpAt = Date.now() + COPY_TIMEOUT_MS;

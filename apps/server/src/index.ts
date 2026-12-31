@@ -32,6 +32,16 @@ function step<T>(run: () => T, settings: AtelierConfig | null = config): T {
 }
 
 const config: AtelierConfig = step(() => loadConfig(), null);
+
+let close = () => {};
+// Before anything else, so that nothing stays behind either when it is stopped while it starts.
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    close();
+    process.exit(0);
+  });
+}
+
 step(() => holdDataFolder(config.dataDir));
 await backupBeforeUpgrade(config);
 const ctx = step(() => createAtelierApp(config));
@@ -123,6 +133,10 @@ const server = step(() =>
   })
 );
 
+close = () => {
+  server.stop();
+  ctx.close();
+};
 ctx.backups.start();
 ctx.repo.searchIndex.start();
 ctx.events.onWorkspaceChange(() => server.publish(WORKSPACE_TOPIC, encode({ type: "changed" })));
@@ -130,11 +144,3 @@ ctx.events.onWorkspaceChange(() => server.publish(WORKSPACE_TOPIC, encode({ type
 console.log(
   `[navuln-atelier] v${ATELIER_VERSION} listening on http://${server.hostname}:${server.port} (mode=${config.mode}, mcp=${config.publicUrl}/mcp)`
 );
-
-const shutdown = () => {
-  server.stop();
-  ctx.close();
-  process.exit(0);
-};
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);

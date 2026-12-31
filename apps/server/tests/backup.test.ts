@@ -203,14 +203,16 @@ describe("snapshots", () => {
     const { config, backups } = setup();
     const ctx = open(config);
     make(ctx, "Live");
-    snap(config);
+    // In processes of their own, as in real use.
+    const backup = (...args: string[]) =>
+      Bun.spawnSync({
+        cmd: [process.execPath, "run", join(import.meta.dir, "../src/backup/cli.ts"), ...args],
+        env: { ...process.env, ATELIER_DATA_DIR: config.dataDir, ATELIER_BACKUP_DIR: backups },
+        stderr: "pipe",
+      });
+    expect(backup("create").exitCode).toBe(0);
     make(ctx, "Newer");
-    // A second process, as in real use.
-    const run = Bun.spawnSync({
-      cmd: [process.execPath, "run", join(import.meta.dir, "../src/backup/cli.ts"), "restore", "latest"],
-      env: { ...process.env, ATELIER_DATA_DIR: config.dataDir, ATELIER_BACKUP_DIR: backups },
-      stderr: "pipe",
-    });
+    const run = backup("restore", "latest");
     expect(run.exitCode).toBe(1);
     expect(run.stderr.toString()).toContain("still running");
     expect(titles(ctx)).toEqual(["Live", "Newer"]);
