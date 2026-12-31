@@ -4,7 +4,7 @@ import type { AnnotationAnchor, AnnotationThread, PresenceActor } from "@atelier
 import { colorForAuthor, shortActorLabel } from "../lib/actor.js";
 import { labelAt, labelIn } from "../lib/articleText.js";
 import { sanitizeSvg } from "../lib/markdown.js";
-import { drawnMermaid, renderMermaid } from "../lib/markdownEnhance.js";
+import { drawnMermaid, redrawMermaid, renderMermaid } from "../lib/markdownEnhance.js";
 
 export interface DiagramHandle {
   capturePng(): Promise<string>;
@@ -139,13 +139,16 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
       return () => observer.disconnect();
     }, [svgMarkup, kind]);
 
+    const requested = useRef<string | null>(null);
     useEffect(() => {
       if (kind === "svg") return setError(null);
 
       let cancelled = false;
-      renderMermaid(content, theme)
+      const isChange = requested.current !== null && requested.current !== content;
+      requested.current = content;
+      (isChange ? redrawMermaid(content, theme, () => !cancelled) : renderMermaid(content, theme))
         .then((svg) => {
-          if (cancelled) return;
+          if (cancelled || svg === null) return;
           setLastDrawn(svg);
           setError(null);
         })
@@ -313,12 +316,18 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
           annotateMode ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"
         }`}
       >
-        {error ? (
-          <div className="p-6 max-w-lg mono text-xs text-[var(--danger)] border border-[var(--border)] bg-[var(--bg-subtle)]">
+        {error && (
+          <div
+            className={`p-4 max-w-lg max-h-[60%] overflow-auto mono text-xs text-[var(--danger)] border border-[var(--border)] bg-[var(--bg-subtle)] ${
+              svgMarkup ? "absolute z-10 left-4 bottom-20" : ""
+            }`}
+          >
             <div className="font-semibold mb-1">Diagram syntax error</div>
-            <pre className="whitespace-pre-wrap">{error}</pre>
+            <pre className="whitespace-pre-wrap m-0">{error}</pre>
+            {svgMarkup && <div className="mt-2 text-[var(--fg-muted)]">The diagram is the last one that worked.</div>}
           </div>
-        ) : (
+        )}
+        {(!error || svgMarkup) && (
           /* Pins live inside the same transformed wrapper so zoom & pan never drift */
           <div
             ref={svgWrapRef}
