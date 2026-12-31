@@ -144,7 +144,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   const [viewMode, setViewMode] = useState<ViewMode>("preview");
   const [markdownEditMode, setMarkdownEditMode] = useState(false);
-  /** Edit was chosen before the live text arrived. Until it does, what is read stays on screen. */
+  /** Edit was chosen before the live text or the editor arrived. Until they do, what is read stays on screen. */
   const [isEditPending, setEditPending] = useState(false);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   /** The past version on screen, or null for the live text. */
@@ -331,17 +331,28 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   });
   const { isSynced } = collab;
 
+  const switchEditMode = useCallback(
+    (isEditing: boolean) => {
+      carryOver();
+      setDiffRange(null);
+      setEditPending(false);
+      setMarkdownEditMode(isEditing);
+    },
+    [carryOver]
+  );
   const toggleMarkdownEditMode = useCallback(() => {
-    if (!markdownEditMode && !isSynced) return setEditPending(!isEditPending);
-    carryOver();
-    setDiffRange(null);
-    setEditPending(false);
-    setMarkdownEditMode(!markdownEditMode);
-  }, [markdownEditMode, isSynced, isEditPending, carryOver]);
+    if (markdownEditMode || (isSynced && ObsidianMarkdownEditor.isLoaded())) switchEditMode(!markdownEditMode);
+    else setEditPending(!isEditPending);
+  }, [markdownEditMode, isSynced, isEditPending, switchEditMode]);
 
   useEffect(() => {
-    if (isEditPending && isSynced) toggleMarkdownEditMode();
-  }, [isEditPending, isSynced, toggleMarkdownEditMode]);
+    if (!isEditPending || !isSynced) return;
+    let isWanted = true;
+    const open = () => isWanted && switchEditMode(true);
+    // If the editor can't be loaded, showing it says so.
+    void ObsidianMarkdownEditor.load().then(open, open);
+    return () => void (isWanted = false);
+  }, [isEditPending, isSynced, switchEditMode]);
   const files = useMemo(
     () => past?.files ?? collab.files ?? bundle?.artifact.files ?? {},
     [past, collab.files, bundle]
@@ -1296,7 +1307,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                   }
                 >
                   {markdownEditMode ? <BookOpen size={12} /> : <Pencil size={12} className={isEditPending ? "animate-pulse" : ""} />}
-                  {isDesktop && <span>{markdownEditMode ? "Reading" : isEditPending ? "Connecting…" : "Edit"}</span>}
+                  {isDesktop && <span>{markdownEditMode ? "Reading" : !isEditPending ? "Edit" : isSynced ? "Loading…" : "Connecting…"}</span>}
                 </button>
               )}
 
