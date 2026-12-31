@@ -1,55 +1,16 @@
 import { Marked, Renderer, type Token, type Tokens } from "marked";
 import markedFootnote from "marked-footnote";
 import DOMPurify from "dompurify";
-import { decodeName, findFile } from "@atelier/shared";
+import { PROPERTIES, decodeName, findFile } from "@atelier/shared";
 import { isHtmlTag } from "./htmlTags.js";
 
-/**
- * Splits a Markdown presentation deck on `---` horizontal rules, normalizing CRLF,
- * dropping frontmatter, and ignoring `---` lines inside fenced code blocks.
- */
-export function splitMarkdownSlides(raw: string): string[] {
-  const lines = splitFrontmatter(raw).body.split("\n");
-  const slides: string[] = [];
-  let current: string[] = [];
-  let inFence = false;
-  let fenceChar = "";
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!inFence && (trimmed.startsWith("```") || trimmed.startsWith("~~~"))) {
-      inFence = true;
-      fenceChar = trimmed.slice(0, 3);
-      current.push(line);
-      continue;
-    }
-    if (inFence) {
-      if (trimmed.startsWith(fenceChar)) inFence = false;
-      current.push(line);
-      continue;
-    }
-    if (/^---+\s*$/.test(trimmed)) {
-      const joined = current.join("\n").trim();
-      if (joined) slides.push(joined);
-      current = [];
-      continue;
-    }
-    current.push(line);
-  }
-  const tail = current.join("\n").trim();
-  if (tail) slides.push(tail);
-  return slides.length > 0 ? slides : ["# Empty Deck\n\nSeparate slides with `---`."];
-}
-
-const FRONTMATTER = /^---[ \t]*\n((?:[ \t]*#.*\n|[ \t]*\n)*[\w-]+[ \t]*:[\s\S]*?)\n---[ \t]*(?:\n|$)/;
-
 /** How many characters at the start of a document are YAML frontmatter. */
-export const propertiesLength = (text: string): number => FRONTMATTER.exec(text)?.[0].trimEnd().length ?? 0;
+export const propertiesLength = (text: string): number => PROPERTIES.exec(text)?.[0].trimEnd().length ?? 0;
 
 /** Splits YAML frontmatter off a document. Values stay as written; this only feeds a properties table. */
 export function splitFrontmatter(raw: string): { properties: Array<[string, string]>; body: string } {
   const src = raw.replace(/\r\n/g, "\n");
-  const match = src.match(FRONTMATTER);
+  const match = src.match(PROPERTIES);
   if (!match) return { properties: [], body: src };
   const properties: Array<[string, string]> = [];
   for (const line of match[1]!.split("\n")) {
@@ -105,6 +66,8 @@ export interface MarkdownOptions {
   linkBase?: "/a/" | "/s/";
   /** Render task checkboxes enabled, for a view that handles toggling them. */
   interactiveTasks?: boolean;
+  /** The line of the file on which this text begins, when it is only a part of it. */
+  firstLine?: number;
 }
 
 /** Finds what an artifact's text names: its other files, which come as `data:` URIs, its assets, and its project's shared files. */
@@ -425,7 +388,7 @@ export function renderUnsanitizedMarkdown(src: string, opts: MarkdownOptions = {
   slugCounts = new Map();
   sourceLines = new WeakMap();
   parsedLines = text.split("\n");
-  let line = src.replace(/\r\n/g, "\n").split("\n").length - body.split("\n").length;
+  let line = (opts.firstLine ?? 1) - 1 + src.replace(/\r\n/g, "\n").split("\n").length - body.split("\n").length;
   lineNumbers = parsedLines.map((it) => {
     const number = ++line;
     for (const [, i] of it.matchAll(/@@MATH_(\d+)@@/g)) line += mathLines[Number(i)] ?? 0;

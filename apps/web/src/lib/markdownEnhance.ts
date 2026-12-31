@@ -3,11 +3,11 @@ import { loadKatex, MATH_PENDING, renderSafeMarkdown, type MarkdownOptions } fro
 
 /** Rendered, sanitized HTML; re-renders once KaTeX arrives if the document needed it. */
 export function useRenderedMarkdown(content: string, opts: MarkdownOptions = {}): string {
-  const { resolveUrl, linkBase, interactiveTasks } = opts;
+  const { resolveUrl, linkBase, interactiveTasks, firstLine } = opts;
   const [mathReady, bump] = useReducer((n: number) => n + 1, 0);
   const html = useMemo(
-    () => renderSafeMarkdown(content, { resolveUrl, linkBase, interactiveTasks }),
-    [content, resolveUrl, linkBase, interactiveTasks, mathReady]
+    () => renderSafeMarkdown(content, { resolveUrl, linkBase, interactiveTasks, firstLine }),
+    [content, resolveUrl, linkBase, interactiveTasks, firstLine, mathReady]
   );
   const pending = html.includes(MATH_PENDING);
   useEffect(() => {

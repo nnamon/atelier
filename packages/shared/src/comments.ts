@@ -90,18 +90,28 @@ class Sources {
   }
 }
 
-const NOTES = {
+export const QUOTE_NOTES = {
   changed: "These words were changed since. The line is where they were.",
   gone: "These words are not in the text anymore.",
   unclear: "These words are in the text more than once. The line is the most likely one.",
 };
 
+/** What Atelier before 0.9 took for the words of a comment that was only about a place on a slide. */
+const SLIDE_NUMBER = /^slide \d+( \/ \d+)?\s*/i;
+
 /** Tells for open comments where their words are now, for whoever only knows the source of an artifact. */
-export function locateComments<T extends AnnotationThread>(threads: T[], artifact: Commented): T[] {
+export function locateComments<T extends AnnotationThread>(
+  threads: T[],
+  artifact: Commented,
+  which: "open" | "all" = "open"
+): T[] {
   const sources = new Sources(artifact);
-  return threads.map((thread) => {
+  return threads.map((it) => {
+    const isOnSlide = it.anchor.slideIndex !== undefined && it.anchor.xPct !== undefined;
+    const quote = isOnSlide ? it.anchor.quote?.replace(SLIDE_NUMBER, "") : it.anchor.quote;
+    const thread: T = { ...it, anchor: { ...it.anchor, quote: quote || undefined }, quoteNote: undefined };
     const { anchor, status } = thread;
-    if (!anchor.quote || status !== "open") return thread;
+    if (!anchor.quote || (status !== "open" && which === "open")) return thread;
     const locate = (path: string) => {
       const source = sources.at(path);
       const found = source?.find(quoteOf(anchor));
@@ -120,11 +130,11 @@ export function locateComments<T extends AnnotationThread>(threads: T[], artifac
     const path = sources.pathOf(anchor);
     if (sources.has(path) && !sources.at(path)) return thread;
     const at = locate(path);
-    if (!at) return { ...thread, anchor: { ...anchor, filePath: path, line: undefined }, quoteNote: NOTES.gone };
+    if (!at) return { ...thread, anchor: { ...anchor, filePath: path, line: undefined }, quoteNote: QUOTE_NOTES.gone };
     const { found, place } = at;
     const slide = sources.isDeck(path) ? { slideIndex: sources.slideAt(place.line) } : {};
-    const note = !found.isSame ? NOTES.changed : !found.isClear ? NOTES.unclear : undefined;
-    return { ...thread, anchor: { ...anchor, ...place, ...slide }, ...(note ? { quoteNote: note } : {}) };
+    const note = !found.isSame ? QUOTE_NOTES.changed : !found.isClear ? QUOTE_NOTES.unclear : undefined;
+    return { ...thread, anchor: { ...anchor, ...place, ...slide }, quoteNote: note };
   });
 }
 

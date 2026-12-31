@@ -335,7 +335,7 @@ afterPage("keydown", (e) => {
     e.metaKey || e.ctrlKey
       ? !e.shiftKey && (key === "k" || key === "s")
       : key === "escape"
-        ? annotateEnabled
+        ? comments?.isAnnotating()
         : ["a", "c", "n", "r", "?"].includes(key) && !isTyping && !answersKeys();
   if (!isForStudio) return;
   e.preventDefault();
@@ -560,7 +560,6 @@ function applyInset(px) {
   if (px > 0) body.style.paddingTop = `${parseFloat(getComputedStyle(body).paddingTop) + px}px`;
   root.style.scrollPaddingTop = px > 0 ? `${px}px` : "";
   inset.px = px;
-  scheduleRepositionPins();
 }
 
 /** The studio resizes the frame in the same moment. Doing both at once keeps everything where it is on screen. */

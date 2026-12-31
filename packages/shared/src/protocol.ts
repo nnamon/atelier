@@ -115,6 +115,8 @@ export type SandboxToHostPayload =
   | { type: "storage"; area: "local" | "session"; changes: Array<[key: string, value: string | null]> }
   | { type: "runtime_error"; message: string }
   | { type: "annotate_pick"; anchor: AnnotationAnchor }
+  /** Answers `show_anchor`. */
+  | { type: "anchor_shown"; isThere: boolean }
   | { type: "select_annotation"; annotationId: string }
   | { type: "pointer_move"; xPct: number; yPct: number }
   | { type: "top_edge" }
@@ -150,7 +152,8 @@ export type HostToSandboxPayload =
   | { type: "kv_response"; requestId: string; ok: boolean; result?: unknown; error?: string }
   | { type: "set_theme"; theme: "light" | "dark" }
   | { type: "set_annotate_mode"; enabled: boolean }
-  | { type: "highlight_anchor"; anchor: AnnotationAnchor | null }
+  /** Go to what a comment is about. */
+  | { type: "show_anchor"; anchor: AnnotationAnchor }
   | { type: "sync_pins"; pins: SandboxPinItem[] }
   | { type: "set_chrome_inset"; topPx: number }
   /** Answered with `settled`. */

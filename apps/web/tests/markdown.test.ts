@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { findTaskMarks, slugifyHeading, splitFrontmatter, renderUnsanitizedMarkdown, splitMarkdownSlides, urlResolver } from "../src/lib/markdown.js";
+import { findTaskMarks, slugifyHeading, splitFrontmatter, renderUnsanitizedMarkdown, urlResolver } from "../src/lib/markdown.js";
 
 describe("splitFrontmatter", () => {
   test("reads scalars, quoted values, and lists", () => {
@@ -12,10 +12,6 @@ describe("splitFrontmatter", () => {
       expect(splitFrontmatter(src)).toEqual({ properties: [], body: src });
     }
   });
-});
-
-test("deck frontmatter does not become a slide", () => {
-  expect(splitMarkdownSlides("---\ntitle: X\n---\n# One\n\n---\n\n# Two")).toEqual(["# One", "# Two"]);
 });
 
 test("heading slugs match GitHub", () => {

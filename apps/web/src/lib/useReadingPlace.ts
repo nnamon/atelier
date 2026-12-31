@@ -21,7 +21,8 @@ interface Target {
 let lastNonce = 0;
 const SAVE_MS = 200;
 
-function partInAddress(): string {
+/** The heading or footnote that the address names. */
+export function partInAddress(): string {
   const raw = window.location.hash.slice(1);
   try {
     return decodeURIComponent(raw);

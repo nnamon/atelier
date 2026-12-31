@@ -8,6 +8,7 @@ import { urlResolver } from "../lib/markdown.js";
 import { lazyPart } from "../lib/parts.js";
 import { useSlide } from "../lib/places.js";
 import { useServerData } from "../lib/serverData.js";
+import { useFullscreen } from "../lib/useFullscreen.js";
 import { usePageBar } from "../lib/usePageBar.js";
 import { useReadingPlace } from "../lib/useReadingPlace.js";
 import { useScrollChrome } from "../lib/useScrollChrome.js";
@@ -36,7 +37,7 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
   const [activeSourceFile, setActiveSourceFile] = useState<string | null>(null);
   const [copiedSource, setCopiedSource] = useState(false);
   const [slideIndex, setSlideIndex] = useSlide(slug);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const { isFullscreen, toggle: toggleFullscreen } = useFullscreen(() => document.documentElement);
 
   const isMarkdown = artifact?.kind === "markdown";
   const isMarkdownDeck = artifact?.kind === "deck" && !/\.(tsx|ts|jsx|js)$/i.test(artifact.entryFile);
@@ -62,20 +63,6 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
       document.title = "Navuln Atelier";
     };
   }, [artifact?.title]);
-
-  useEffect(() => {
-    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener("fullscreenchange", onFs);
-    return () => document.removeEventListener("fullscreenchange", onFs);
-  }, []);
-
-  const toggleFullscreen = () => {
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
-    } else {
-      document.documentElement.requestFullscreen?.().catch(() => {});
-    }
-  };
 
   const resolveUrl = useMemo(
     () => (artifact ? urlResolver(artifact) : undefined),
@@ -127,15 +114,17 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
       <button type="button" onClick={onToggleTheme} className={buttonClass} title="Toggle theme" aria-label="Toggle theme">
         {theme === "dark" ? <Sun size={12} /> : <Moon size={12} />}
       </button>
-      <button
-        type="button"
-        onClick={toggleFullscreen}
-        className={buttonClass}
-        title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
-        aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
-      >
-        {isFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
-      </button>
+      {toggleFullscreen && (
+        <button
+          type="button"
+          onClick={toggleFullscreen}
+          className={buttonClass}
+          title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+          aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+        >
+          {isFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+        </button>
+      )}
     </>
   );
   const fullTitle = `${artifact.title} — Navuln Atelier v${ATELIER_VERSION}`;
@@ -254,6 +243,7 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
                   slideIndex={slideIndex}
                   onSlideChange={setSlideIndex}
                   resolveUrl={resolveUrl}
+                  publicMode
                 />
               ) : isDiagram ? (
                 <DiagramView

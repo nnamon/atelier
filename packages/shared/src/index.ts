@@ -7,4 +7,5 @@ export * from "./protocol.js";
 export * from "./quotes.js";
 export * from "./slides.js";
 export * from "./text.js";
+export * from "./textOnPage.js";
 export * from "./version.js";

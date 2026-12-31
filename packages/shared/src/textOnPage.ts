@@ -1,0 +1,84 @@
+import { quoteFinder, type FoundQuote, type Quote } from "./quotes.js";
+
+/** Where a part of a text begins and ends. */
+export interface Passage {
+  from: number;
+  to: number;
+}
+
+/** Some of the words of a text, and what shows them: a text node, or an element that stands for them, such as a picture. */
+interface Piece extends Passage {
+  node: Text | Element;
+}
+
+/** What is written in a part of a web page, in one piece, and where on the page each of its words is. */
+export class TextOnPage {
+  text = "";
+  private readonly pieces: Piece[] = [];
+  private finder: ((quote: Quote) => FoundQuote | null) | undefined;
+
+  protected add(node: Text | Element, words: string): void {
+    const from = this.text.length;
+    this.text += words;
+    if (words) this.pieces.push({ node, from, to: this.text.length });
+  }
+
+  protected separate(by: string): void {
+    if (this.text && !/\s$/.test(this.text)) this.text += by;
+  }
+
+  find(quote: Quote): FoundQuote | null {
+    this.finder ??= quoteFinder(this.text);
+    return this.finder(quote);
+  }
+
+  pieceAt(place: number): Piece {
+    let [low, high] = [0, this.pieces.length - 1];
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (this.pieces[middle]!.from <= place) low = middle;
+      else high = middle - 1;
+    }
+    return this.pieces[low]!;
+  }
+
+  rangeOf({ from, to }: Passage): Range {
+    const range = document.createRange();
+    const first = this.pieceAt(from);
+    const last = this.pieceAt(Math.max(from, to - 1));
+    if (first.node instanceof Text) range.setStart(first.node, Math.min(from, first.to) - first.from);
+    else range.setStartBefore(first.node);
+    if (last.node instanceof Text) range.setEnd(last.node, Math.min(to, last.to) - last.from);
+    else range.setEndAfter(last.node);
+    return range;
+  }
+
+  /** The first piece for which this is true. It has to be true for all that follow, too. */
+  private indexOf(isTrue: (piece: Piece) => boolean): number {
+    let [low, high] = [0, this.pieces.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (isTrue(this.pieces[middle]!)) high = middle;
+      else low = middle + 1;
+    }
+    return low;
+  }
+
+  passageOf(range: Range): Passage | null {
+    const isHere = ({ node }: Piece) => node.getRootNode() === range.commonAncestorContainer.getRootNode();
+    const endOf = ({ node }: Piece) => (node instanceof Text ? node.length : 0);
+    const first = this.pieces[this.indexOf((it) => isHere(it) && range.comparePoint(it.node, endOf(it)) >= 0)];
+    const last = this.pieces[this.indexOf((it) => isHere(it) && range.comparePoint(it.node, 0) > 0) - 1];
+    if (!first || !last || first.from > last.from) return null;
+    return {
+      from: first.from + (range.startContainer === first.node ? range.startOffset : 0),
+      to: range.endContainer === last.node ? last.from + range.endOffset : last.to,
+    };
+  }
+
+  passageIn(el: Element): Passage | null {
+    const range = document.createRange();
+    range.selectNode(el);
+    return this.passageOf(range);
+  }
+}

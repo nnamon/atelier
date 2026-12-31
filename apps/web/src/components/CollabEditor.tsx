@@ -60,7 +60,9 @@ interface CollabEditorProps {
   onInsertFiles?: FileInserter;
   onScrollTop?: (scrollTop: number, maxScrollTop?: number, silent?: boolean) => void;
   onLocationChange?: (loc: { line: number }) => void;
-  jumpToLine?: { line: number; nonce: number } | null;
+  /** The line to go to, until `onJumped`. */
+  jumpToLine?: number | null;
+  onJumped?: () => void;
   initialAnchor?: ReadingAnchor | null;
   onRegisterAnchorCapture?: (fn: (() => ReadingPlace | null) | null) => void;
   /** Nothing else is on screen, so searching the page means searching here. */
@@ -148,6 +150,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
   onScrollTop,
   onLocationChange,
   jumpToLine = null,
+  onJumped,
   initialAnchor = null,
   onRegisterAnchorCapture,
   isAlone = false,
@@ -302,14 +305,10 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
   }, [onRegisterAnchorCapture]);
 
   useEffect(() => {
-    const view = viewRef.current;
-    if (!view || !jumpToLine) return;
-    const targetLn = Math.min(Math.max(1, jumpToLine.line), view.state.doc.lines);
-    const lineObj = view.state.doc.line(targetLn);
-    view.dispatch({
-      effects: EditorView.scrollIntoView(lineObj.from, { y: "center" }),
-    });
-  }, [jumpToLine]);
+    if (!placeRef.current || jumpToLine === null) return;
+    onJumped?.();
+    placeRef.current.goTo({ line: jumpToLine });
+  }, [jumpToLine, artifactId, activeFile, ytext, awareness, isReadOnly, readOnlyContent]);
 
   const submitNewFile = (e: React.FormEvent) => {
     e.preventDefault();

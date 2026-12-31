@@ -321,6 +321,9 @@ html, body {
   text-decoration: none;
   opacity: 0;
 }
+.swiss-prose.is-slide .md-anchor {
+  display: none;
+}
 .swiss-prose .md-anchor::before {
   content: "#";
 }
@@ -1053,7 +1056,7 @@ html[data-theme="dark"] {
   position: absolute;
   top: 0;
   left: 0;
-  width: 0;
+  width: 100%;
   height: 0;
   z-index: 5;
 }
@@ -1171,9 +1174,13 @@ button.note::after {
 .obs-spatial-pin.is-active {
   opacity: 1;
   z-index: 20;
+}
+.obs-spatial-pin.is-active {
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--pin-color, #2563eb);
+}
+.obs-spatial-pin:hover {
   padding: 2px 7px 2px 3px;
   gap: 4px;
-  transform: scale(1.06);
 }
 .obs-spatial-pin-dot {
   width: 16px;
@@ -1188,8 +1195,7 @@ button.note::after {
   font-weight: 600;
   white-space: nowrap;
 }
-.obs-spatial-pin:hover .obs-spatial-pin-who,
-.obs-spatial-pin.is-active .obs-spatial-pin-who {
+.obs-spatial-pin:hover .obs-spatial-pin-who {
   display: inline;
 }
 

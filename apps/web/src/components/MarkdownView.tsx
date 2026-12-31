@@ -1,10 +1,9 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { quoteOf, type AnnotationAnchor, type AnnotationThread, type PresenceActor } from "@atelier/shared";
-import { labelAt, useArticleText, type Passage } from "../lib/articleText.js";
+import { quoteOf, type AnnotationAnchor, type AnnotationThread, type Passage, type PresenceActor } from "@atelier/shared";
+import { BLOCKS, revealPassage, useArticleText } from "../lib/articleText.js";
 import { useMarkdownEnhancements, useRenderedMarkdown } from "../lib/markdownEnhance.js";
 import { copyText } from "../lib/clipboard.js";
 import { stage, takeKeyboard } from "../lib/keyboard.js";
-import { navigate } from "../lib/nav.js";
 import { patchBlocks } from "../lib/patchBlocks.js";
 import { holdPlace } from "../lib/places.js";
 import {
@@ -17,7 +16,9 @@ import {
   type ReadingAnchor,
   type ReadingPlace,
 } from "../lib/readingAnchor.js";
+import { handleTextClick } from "../lib/textClicks.js";
 import type { Part } from "../lib/useReadingPlace.js";
+import { CommentOnSelection } from "./CommentOnSelection.js";
 import { MarginNotes } from "./MarginNotes.js";
 import { Dialog, toast } from "./ui.js";
 
@@ -31,8 +32,12 @@ interface MarkdownViewProps {
   activeFile?: string;
   pinNumbers?: Map<string, number>;
   activeAnnotationId?: string | null;
-  focusNonce?: number;
-  jumpToLine?: { line: number; nonce: number } | null;
+  /** The comment that somebody wants to see, until `onShown` tells whether its words are there. */
+  wanted?: string | null;
+  onShown?: (isThere: boolean) => void;
+  /** The line to go to, until `onJumped`. */
+  jumpToLine?: number | null;
+  onJumped?: () => void;
   initialAnchor?: ReadingAnchor | null;
   onRegisterAnchorCapture?: (fn: (() => ReadingPlace | null) | null) => void;
   floatingHeader?: boolean;
@@ -81,9 +86,6 @@ function headingText(h: HTMLElement): string {
   return (clone.textContent ?? "").trim();
 }
 
-/** What a comment can be pinned to with a click. */
-const BLOCKS = "img, .atelier-mermaid, .md-math, p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, tr, summary, dt, dd, figcaption, [data-line]";
-
 export const MarkdownView: React.FC<MarkdownViewProps> = ({
   content,
   theme,
@@ -94,8 +96,10 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
   activeFile = "",
   pinNumbers,
   activeAnnotationId,
-  focusNonce = 0,
+  wanted,
+  onShown,
   jumpToLine = null,
+  onJumped,
   initialAnchor = null,
   onRegisterAnchorCapture,
   floatingHeader = false,
@@ -116,8 +120,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
   const articleWrapRef = useRef<HTMLDivElement>(null);
   const outlineRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
-  const lastFocusNonceRef = useRef<number>(0);
-  const lastJumpNonceRef = useRef<number>(0);
+  const openedAtRef = useRef(Date.now());
   const lastPartNonceRef = useRef<number>(0);
   const restoredAnchorNonceRef = useRef<number>(0);
   const releaseHoldRef = useRef<(() => void) | null>(null);
@@ -167,7 +170,6 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
   contentRef.current = content;
   const locCbRef = useRef(onLocationChange);
   locCbRef.current = onLocationChange;
-  const [selection, setSelection] = useState<{ top: number; left: number; range: Range } | null>(null);
   const articleText = useArticleText(articleRef);
 
   const html = useRenderedMarkdown(content, {
@@ -182,6 +184,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     const { top, bottom } = scroller.getBoundingClientRect();
     const passages = scroller.scrollTop > 0 ? passagesBetween(articleWrapRef.current!, top + (floatingHeader ? 40 : 0), bottom) : [];
     patchBlocks(article, html);
+    articleText.refresh();
     const by = shiftOf(articleWrapRef.current!, passages);
     if (Math.abs(by) >= 1) {
       suppressChromeUntilRef.current = Date.now() + 450;
@@ -292,13 +295,13 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
   useEffect(() => {
     const scroller = scrollRef.current;
     const root = articleWrapRef.current;
-    if (!scroller || !root || !jumpToLine || jumpToLine.nonce === lastJumpNonceRef.current) return;
-    lastJumpNonceRef.current = jumpToLine.nonce;
+    if (!scroller || !root || jumpToLine === null) return;
+    onJumped?.();
     releaseHoldRef.current?.();
 
     const totalLines = Math.max(1, contentRef.current.split("\n").length);
-    const ratio = Math.min(1, Math.max(0, (jumpToLine.line - 1) / Math.max(1, totalLines - 1)));
-    const matched = blockForLine(root, jumpToLine.line);
+    const ratio = Math.min(1, Math.max(0, (jumpToLine - 1) / Math.max(1, totalLines - 1)));
+    const matched = blockForLine(root, jumpToLine);
     if (matched) {
       matched.scrollIntoView({ behavior: "smooth", block: "center" });
     } else {
@@ -314,67 +317,24 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     };
   }, []);
 
-  const showPassage = (passage: Passage) => {
-    const scroller = scrollRef.current!;
-    const text = articleText.read();
-    const { startContainer } = text.rangeOf(passage);
-    for (let el = startContainer.parentElement; el && el !== articleRef.current; el = el.parentElement) {
-      if (el instanceof HTMLDetailsElement) el.open = true;
-    }
-    for (let el = startContainer.parentElement; el && el !== articleRef.current; el = el.parentElement) {
-      const [box, at] = [el.getBoundingClientRect(), text.boxOf(passage)];
-      const isAside = el.scrollWidth > el.clientWidth && (at.left < box.left || at.left > box.right - 40);
-      if (isAside && getComputedStyle(el).overflowX !== "visible") el.scrollLeft += at.left - box.left - 24;
-    }
-    const { top } = text.boxOf(passage);
-    const middle = scroller.getBoundingClientRect().top + scroller.clientHeight * 0.4;
-    scroller.scrollTo({ top: scroller.scrollTop + top - middle, behavior: "smooth" });
-  };
-
-  // Only when somebody asks for a comment, and never because the comments were loaded again.
-  useEffect(() => {
-    if (!activeAnnotationId || focusNonce <= 0 || focusNonce === lastFocusNonceRef.current) return;
-    lastFocusNonceRef.current = focusNonce;
-    releaseHoldRef.current?.();
-    const anchor = annotations.find((a) => a.id === activeAnnotationId)?.anchor;
+  // Somebody wants to see what a comment is about. A document that was opened for it shows that before anything else.
+  useLayoutEffect(() => {
+    const anchor = annotations.find(({ id }) => id === wanted)?.anchor;
     if (!anchor) return;
-    const place = anchor.quote ? articleText.read().find(quoteOf(anchor)) : null;
-    if (place) showPassage(place);
-    else if (anchor.quote) toast("What this comment is about isn't in the text anymore");
-    else if (anchor.line) blockForLine(articleRef.current!, anchor.line)?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [activeAnnotationId, focusNonce]);
-
-  // Follows the selection of a mouse, a finger or the keyboard.
-  useEffect(() => {
-    if (!onPickAnchor) return;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const update = () => {
-      const selected = window.getSelection();
-      const isInArticle = selected?.rangeCount && articleRef.current?.contains(selected.getRangeAt(0).commonAncestorContainer);
-      if (!isInArticle || selected.toString().trim().length < 2) return setSelection(null);
-      const range = selected.getRangeAt(0).cloneRange();
-      const box = range.getBoundingClientRect();
-      const wrap = articleWrapRef.current!.getBoundingClientRect();
-      const screen = scrollRef.current!.getBoundingClientRect();
-      const [top, bottom] = [screen.top + (floatingHeader ? 52 : 8), screen.bottom - 90];
-      // Next to the end of the selection when its beginning is further up than the screen.
-      const at = box.top - 36 >= top ? box.top - 36 : Math.min(bottom, Math.max(top, box.bottom + 8));
-      setSelection({
-        top: at - wrap.top,
-        left: Math.min(Math.max(8, wrap.width - 180), Math.max(8, box.left - wrap.left)),
-        range,
-      });
-    };
-    const onChange = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(update, 120);
-    };
-    document.addEventListener("selectionchange", onChange);
-    return () => {
-      if (timer) clearTimeout(timer);
-      document.removeEventListener("selectionchange", onChange);
-    };
-  }, [onPickAnchor, floatingHeader]);
+    const { quote, line } = anchor;
+    const isThere = !quote || articleText.read().find(quoteOf(anchor)) !== null;
+    onShown?.(isThere);
+    if (!isThere) return;
+    releaseHoldRef.current?.();
+    const behavior = Date.now() - openedAtRef.current < 500 ? "instant" : "smooth";
+    // The text takes up less room once the comments are next to it, and pictures arrive late.
+    releaseHoldRef.current = holdPlace(scrollRef.current!, articleWrapRef.current!, () => {
+      const text = articleText.read();
+      const place = quote ? text.find(quoteOf(anchor)) : null;
+      if (place) revealPassage(scrollRef.current!, text, place, behavior);
+      else if (line) blockForLine(articleRef.current!, line)?.scrollIntoView({ behavior, block: "center" });
+    });
+  }, [wanted, annotations]);
 
   const pick = (type: "text" | "element", passage: Passage | null) => {
     if (passage) onPickAnchor?.({ type, ...articleText.read().anchorAt(passage), filePath: activeFile || undefined });
@@ -391,34 +351,11 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
       return true;
     }
 
-    const copy = target.closest(".md-copy");
-    if (copy) {
-      const code = copy.closest(".md-code")?.querySelector("code")?.textContent ?? "";
-      copyText(code.replace(/\n$/, "")).then((ok) =>
-        toast(ok ? "Copied code" : "Your browser blocked the clipboard", { error: !ok })
-      );
-      return true;
-    }
-
-    const link = target.closest<HTMLAnchorElement>("a[href]");
-    if (link) {
-      if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return true;
-      const href = link.getAttribute("href")!;
-      if (href.startsWith("#")) {
-        e.preventDefault();
-        onJump(decodeURIComponent(href.slice(1)));
-        if (link.classList.contains("md-anchor")) {
-          copyText(location.href).then((ok) => ok && toast("Copied link to this section"));
-        }
-        return true;
-      }
-      const url = new URL(link.href, location.href);
-      if (!publicMode && url.origin === location.origin && /^\/[ap]\//.test(url.pathname) && link.target !== "_blank") {
-        e.preventDefault();
-        navigate(url.pathname + url.search + url.hash);
-      }
-      return true;
-    }
+    const onJumpTo = (slug: string, isAnchor: boolean) => {
+      onJump(slug);
+      if (isAnchor) void copyText(location.href).then((ok) => ok && toast("Copied link to this section"));
+    };
+    if (handleTextClick(e, { isPublic: publicMode, onJump: onJumpTo })) return true;
 
     const img = target.closest<HTMLImageElement>("img[data-zoomable]");
     if (img) {
@@ -437,8 +374,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     const block = articleRef.current!.contains(target) && target.closest(BLOCKS);
     if (!block) return;
     e.preventDefault();
-    const label = block.matches(".atelier-mermaid") ? labelAt(target, block) : undefined;
-    const passage = articleText.read().passageIn(block, label);
+    const passage = articleText.read().passageAt(target);
     if (passage) return pick("element", passage);
     // A picture without a name.
     const line = Number(block.closest<HTMLElement>("[data-line]")?.dataset.line);
@@ -490,22 +426,13 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     >
       {/* Relative wrapper around full article height */}
       <div ref={articleWrapRef} onClick={handleClick} className="relative min-h-full">
-        {selection && onPickAnchor && (
-          <button
-            type="button"
-            data-atelier-pin="1"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={(e) => {
-              e.stopPropagation();
-              pick("text", articleText.read().passageOf(selection.range));
-              setSelection(null);
-              window.getSelection()?.removeAllRanges();
-            }}
-            style={{ top: selection.top, left: selection.left }}
-            className="absolute z-20 sp-btn sp-btn-solid shadow-sm"
-          >
-            Comment on selection
-          </button>
+        {onPickAnchor && (
+          <CommentOnSelection
+            articleRef={articleRef}
+            scrollRef={scrollRef}
+            covered={floatingHeader ? 44 : 0}
+            onPick={(range) => pick("text", articleText.read().passageOf(range))}
+          />
         )}
 
         {wide && headings.length >= 3 && (

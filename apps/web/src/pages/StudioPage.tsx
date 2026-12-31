@@ -1,5 +1,11 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AnnotationAnchor, AnnotationThread, PresenceActor, VersionDiff } from "@atelier/shared";
+import {
+  locateComments,
+  type AnnotationAnchor,
+  type AnnotationThread,
+  type PresenceActor,
+  type VersionDiff,
+} from "@atelier/shared";
 import {
   ArrowLeft,
   BookOpen,
@@ -40,7 +46,7 @@ import { findTaskMarks, urlResolver } from "../lib/markdown.js";
 import { goBack, Link, navigate, projectPath, studioPath } from "../lib/nav.js";
 import { setPageCommands, type PaletteCommand } from "../lib/overlays.js";
 import { lazyPart } from "../lib/parts.js";
-import { placeOfStep, useSlide } from "../lib/places.js";
+import { hasSlide, placeOfStep, useSlide } from "../lib/places.js";
 import { usePref } from "../lib/prefs.js";
 import { print } from "../lib/print.js";
 import { useServerData } from "../lib/serverData.js";
@@ -131,7 +137,6 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const load = useMemo(() => artifactLoader(idOrSlug), [idOrSlug]);
   const { data: bundle, error, isUnreachable, reload: refresh } = useServerData(load, [load]);
   const artifact = bundle?.artifact ?? null;
-  const annotations = bundle?.annotations ?? NO_ANNOTATIONS;
   /** How often something stored in the artifact changed since this page opened. */
   const [storedChanges, setStoredChanges] = useState(0);
 
@@ -155,7 +160,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const [quickPinBody, setQuickPinBody] = useDraft(`pin-text:${idOrSlug}`, "");
   const [quickPinBusy, setQuickPinBusy] = useState(false);
   const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
-  const [focusNonce, setFocusNonce] = useState(0);
+  /** The comment that somebody wants to see. The view that shows it clears this, or it would go there again after each switch. */
+  const [wantedComment, setWantedComment] = useState<string | null>(null);
 
   const [railOpen, setRailOpen] = useState(false);
   // "auto" opens the panel only when there are comments to read; an explicit toggle is remembered.
@@ -170,7 +176,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const [outlineOpen, setOutlineOpen] = useState(false);
 
   const [followingActorId, setFollowingActorId] = useState<string | null>(null);
-  const [jumpToLine, setJumpToLine] = useState<{ line: number; nonce: number } | null>(null);
+  /** The line to go to, until a view did. */
+  const [jumpToLine, setJumpToLine] = useState<number | null>(null);
+  const onJumped = useCallback(() => setJumpToLine(null), []);
   const [showPointers, setShowPointers] = useState(true);
   const [presenceOpen, setPresenceOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
@@ -221,6 +229,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     setEditPending(false);
     setAnnotateMode(false);
     setActiveAnnotationId(null);
+    setWantedComment(null);
     setFollowingActorId(null);
     setJumpToLine(null);
     setPresenceOpen(false);
@@ -236,11 +245,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   useLayoutEffect(() => {
     if (!artifact || openedFor.current === artifact.id) return;
     openedFor.current = artifact.id;
-    const linked = threadId && annotations.some((a) => a.id === threadId) ? threadId : null;
+    const linked = annotations.find(({ id }) => id === threadId);
     if (linked) {
-      setActiveAnnotationId(linked);
+      setActiveAnnotationId(linked.id);
       // After a reload somebody may be reading elsewhere by now.
-      if (placeOfStep(artifact.id) === undefined) setFocusNonce((n) => n + 1);
+      if (placeOfStep(artifact.id) === undefined && !hasSlide(idOrSlug)) showComment(linked);
     }
     const hasComments = annotations.some((a) => a.status === "open") || hasDraft(commentDraft(artifact.id));
     setInspectorTab("comments");
@@ -349,7 +358,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     collab.sendPresence({
       activeView: viewMode === "preview" ? "canvas" : viewMode === "split" ? "split" : "code",
       activeFile: activeFile || undefined,
-      slideIndex: artifact?.kind === "deck" ? slideIndex : undefined,
+      slideIndex: artifact?.kind === "deck" ? (slideIndex ?? 0) : undefined,
     });
   }, [viewMode, activeFile, slideIndex, artifact?.kind, collab.sendPresence]);
 
@@ -381,10 +390,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       setSlideIndex(followedActor.slideIndex);
     }
     if (followedActor.activeLine !== undefined) {
-      setJumpToLine((prev) => ({
-        line: followedActor.activeLine!,
-        nonce: (prev?.nonce ?? 0) + 1,
-      }));
+      setJumpToLine(followedActor.activeLine);
     }
     if (followedActor.activeView === "code") {
       setViewMode("source");
@@ -464,6 +470,13 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   const filePaths = useMemo(() => Object.keys(files).sort(), [files]);
 
+  const threads = bundle?.annotations ?? NO_ANNOTATIONS;
+  /** On a deck, comments follow their words to another slide. */
+  const annotations = useMemo(
+    () => (isMarkdownDeck ? locateComments(threads, { kind: "deck", entryFile: artifact.entryFile, files }, "all") : threads),
+    [threads, isMarkdownDeck, artifact?.entryFile, files]
+  );
+
   // Single canonical 1-based pin numbering shared between canvas markers and Comments panel
   const pinNumbers = useMemo(() => {
     const map = new Map<string, number>();
@@ -481,6 +494,37 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   const isDirty = !isHistorical && collab.hasUnsaved;
   const currentEntryContent = (artifact && files[artifact.entryFile]) ?? "";
+
+  /** Opens the code at what a comment is about. */
+  const showInCode = ({ filePath = "", line }: AnnotationAnchor) => {
+    if (files[filePath] === undefined) return toast(`There is no file “${filePath}” anymore`);
+    carryOver();
+    setSelectedFile(filePath);
+    setJumpToLine(line ?? null);
+    if (showStage) switchViewMode(canSplit ? "split" : "source");
+  };
+  const onShown = (isThere: boolean) => {
+    const anchor = annotations.find(({ id }) => id === wantedComment)?.anchor;
+    setWantedComment(null);
+    if (isThere || !anchor) return;
+    // Agents can comment on code, which may not be seen anywhere. People point at something on the page.
+    if (anchor.line && !anchor.selector && !isMarkdown && !isMarkdownDeck) showInCode(anchor);
+    else toast(`What this comment is about isn't ${isWebPage ? "on the page right now" : "there anymore"}`);
+  };
+  /** Goes to what a comment is about. */
+  const showComment = (thread: AnnotationThread) => {
+    const { filePath } = thread.anchor;
+    setActiveAnnotationId(thread.id);
+    if ((isMarkdown || isMarkdownDeck) && filePath && filePath !== artifact?.entryFile) return showInCode(thread.anchor);
+    setWantedComment(thread.id);
+    showArtifact();
+  };
+  /** Somebody chose a comment next to what it is about, which should still be on screen with the panel open. */
+  const openComment = (id: string) => {
+    setActiveAnnotationId(id);
+    setWantedComment(id);
+    openPanel("comments");
+  };
 
   const handlePickAnchor = useCallback(
     (anchor: AnnotationAnchor) => {
@@ -516,16 +560,6 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       setQuickPinBusy(false);
     }
   }, [artifact?.id, pendingAnchor, quickPinBody, quickPinBusy, collab.localActorLabel, refresh]);
-
-  const handleFocusAnnotation = (ann: AnnotationThread) => {
-    setActiveAnnotationId(ann.id);
-    setFocusNonce((n) => n + 1);
-    showArtifact();
-    if (ann.anchor.slideIndex !== undefined) {
-      setSlideIndex(ann.anchor.slideIndex);
-    }
-    sandboxRef.current?.highlightAnchor(ann.anchor);
-  };
 
   const handleCapturePng = async () => {
     if (!artifact) return;
@@ -812,8 +846,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         pendingAnchor={pendingAnchor}
         onClearPendingAnchor={() => setPendingAnchor(null)}
         activeAnnotationId={activeAnnotationId}
-        onFocusAnnotation={(ann) => {
-          handleFocusAnnotation(ann);
+        onFocusAnnotation={(thread) => {
+          showComment(thread);
           reveal();
         }}
         onRefresh={refresh}
@@ -863,10 +897,12 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               annotations={documentAnnotations}
               pinNumbers={pinNumbers}
               activeAnnotationId={activeAnnotationId}
-              focusNonce={focusNonce}
+              wanted={wantedComment}
+              onShown={onShown}
               presence={collab.presence}
               remotePresence={remotePresence}
               jumpToLine={jumpToLine}
+              onJumped={onJumped}
               initialAnchor={reading.anchor}
               onRegisterAnchorCapture={reading.registerCapture}
               onLocationChange={({ line, section }) =>
@@ -879,12 +915,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               onSaveCheckpoint={handleSaveCheckpoint}
               onInsertFiles={insertFiles}
               onPickAnchor={handlePickAnchor}
-              onSelectAnnotation={(id) => {
-                setActiveAnnotationId(id);
-                setFocusNonce((n) => n + 1);
-                setInspectorTab("comments");
-                setRailOpen(true);
-              }}
+              onSelectAnnotation={openComment}
               onScrollTop={handleReadingScroll}
               floatingHeader={floatingChrome}
             />
@@ -902,18 +933,15 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           activeFile={artifact.entryFile}
           pinNumbers={pinNumbers}
           activeAnnotationId={activeAnnotationId}
-          focusNonce={focusNonce}
+          wanted={wantedComment}
+          onShown={onShown}
           jumpToLine={jumpToLine}
+          onJumped={onJumped}
           initialAnchor={reading.anchor}
           onRegisterAnchorCapture={reading.registerCapture}
           floatingHeader={floatingChrome && viewMode === "preview"}
           onPickAnchor={handlePickAnchor}
-          onSelectAnnotation={(id) => {
-            setActiveAnnotationId(id);
-            setFocusNonce((n) => n + 1);
-            setInspectorTab("comments");
-            setRailOpen(true);
-          }}
+          onSelectAnnotation={openComment}
           onScrollTop={handleReadingScroll}
           resolveUrl={resolveUrl}
           onToggleTask={isHistorical ? undefined : toggleTask}
@@ -936,18 +964,17 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           markdown={currentEntryContent}
           theme={theme}
           annotateMode={annotateMode}
-          annotations={annotations}
+          annotations={documentAnnotations}
           pinNumbers={pinNumbers}
           activeAnnotationId={activeAnnotationId}
+          wanted={wantedComment}
+          onShown={onShown}
+          presence={collab.presence}
           slideIndex={slideIndex}
           onSlideChange={setSlideIndex}
           resolveUrl={resolveUrl}
           onPickAnchor={handlePickAnchor}
-          onSelectAnnotation={(id) => {
-            setActiveAnnotationId(id);
-            setInspectorTab("comments");
-            setRailOpen(true);
-          }}
+          onSelectAnnotation={openComment}
         />
       );
     }
@@ -971,12 +998,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           annotations={annotations}
           pinNumbers={pinNumbers}
           activeAnnotationId={activeAnnotationId}
+          wanted={wantedComment}
+          onShown={onShown}
+          presence={collab.presence}
           onPickAnchor={handlePickAnchor}
-          onSelectAnnotation={(id) => {
-            setActiveAnnotationId(id);
-            setInspectorTab("comments");
-            setRailOpen(true);
-          }}
+          onSelectAnnotation={openComment}
         />
       );
     }
@@ -994,13 +1020,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         annotations={annotations}
         pinNumbers={pinNumbers}
         activeAnnotationId={activeAnnotationId}
+        wanted={wantedComment}
+        onShown={onShown}
         remotePresence={remotePresence}
         onPickAnchor={handlePickAnchor}
-        onSelectAnnotation={(id) => {
-          setActiveAnnotationId(id);
-          setInspectorTab("comments");
-          setRailOpen(true);
-        }}
+        onSelectAnnotation={openComment}
         onPointerMove={(pointerPct) => collab.sendPresence({ pointerPct })}
         onScrollTop={reportScroll}
         onTopEdge={reveal}
@@ -1433,6 +1457,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                     })
                   }
                   jumpToLine={jumpToLine}
+                  onJumped={onJumped}
                   initialAnchor={isDocumentSource ? reading.anchor : null}
                   onRegisterAnchorCapture={
                     isDocumentSource && viewMode === "source" ? reading.registerCapture : undefined
@@ -1758,12 +1783,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                             setFollowingActorId(null);
                           } else {
                             setFollowingActorId(actor.actorId);
-                            if (actor.activeLine) {
-                              setJumpToLine((prev) => ({
-                                line: actor.activeLine!,
-                                nonce: (prev?.nonce ?? 0) + 1,
-                              }));
-                            }
+                            if (actor.activeLine) setJumpToLine(actor.activeLine);
                           }
                           setPresenceOpen(false);
                         }}

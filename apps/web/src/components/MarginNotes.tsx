@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { quoteOf, type AnnotationThread, type PresenceActor } from "@atelier/shared";
 import { shortActorLabel } from "../lib/actor.js";
-import type { useArticleText } from "../lib/articleText.js";
+import type { CurrentText } from "../lib/articleText.js";
 import { layOutNotes, markStyles, markWords, type Box, type NotesLayout } from "../lib/notes.js";
 import { blockForLine } from "../lib/readingAnchor.js";
 
@@ -9,7 +9,8 @@ const ROOM_FOR_NAMES = 96;
 const DOT = 15;
 
 interface NotesLayerProps {
-  layout: NotesLayout;
+  ref?: React.Ref<HTMLDivElement>;
+  layout: NotesLayout | null;
   theme: "light" | "dark";
   pinNumbers?: Map<string, number>;
   activeAnnotationId?: string | null;
@@ -20,6 +21,7 @@ interface NotesLayerProps {
 
 /** Comments and people next to the text they are at. Nothing here takes up space in the text, so it never moves for them. */
 export const NotesLayer: React.FC<NotesLayerProps> = ({
+  ref,
   layout,
   theme,
   pinNumbers,
@@ -27,10 +29,10 @@ export const NotesLayer: React.FC<NotesLayerProps> = ({
   onSelectAnnotation,
   onPoint,
 }) => {
-  const { left, right, room, notes, bars } = layout;
+  const { left, right, room, notes, bars } = layout ?? { left: 0, right: 0, room: 0, notes: [], bars: [] };
   const hasRoom = room >= ROOM_FOR_NAMES;
   return (
-    <div data-noprint className="notes">
+    <div ref={ref} data-noprint className="notes">
       <style>{markStyles(theme)}</style>
       {bars.map(({ id, color, top, height }) => (
         <span key={id} className="notes-bar" style={{ top, height, left: Math.max(1, left - 12), background: color }} />
@@ -87,9 +89,9 @@ export const NotesLayer: React.FC<NotesLayerProps> = ({
   );
 };
 
-interface MarginNotesProps extends Omit<NotesLayerProps, "layout" | "onPoint"> {
+interface MarginNotesProps extends Omit<NotesLayerProps, "ref" | "layout" | "onPoint"> {
   articleRef: RefObject<HTMLElement | null>;
-  articleText: ReturnType<typeof useArticleText>;
+  articleText: CurrentText;
   annotations: AnnotationThread[];
   /** Everybody who is here, for the colours of their comments. */
   presence?: PresenceActor[];
@@ -107,6 +109,7 @@ export const MarginNotes: React.FC<MarginNotesProps> = ({
   ...props
 }) => {
   const { activeAnnotationId } = props;
+  const layerRef = useRef<HTMLDivElement>(null);
   const [pointedId, setPointedId] = useState<string | null>(null);
   const [layout, setLayout] = useState<NotesLayout | null>(null);
 
@@ -142,7 +145,7 @@ export const MarginNotes: React.FC<MarginNotesProps> = ({
       const box = blockOf(article, actor)?.getBoundingClientRect();
       return box?.height ? [{ actor, box }] : [];
     });
-    setLayout(layOutNotes(article, article.parentElement!.getBoundingClientRect(), comments, people, presence));
+    setLayout(layOutNotes(article, layerRef.current!.getBoundingClientRect(), comments, people, presence));
   };
   useLayoutEffect(measure, [places, presence, others]);
 
@@ -154,7 +157,7 @@ export const MarginNotes: React.FC<MarginNotesProps> = ({
     return () => observer.disconnect();
   }, [articleRef]);
 
-  return layout && <NotesLayer {...props} layout={layout} onPoint={setPointedId} />;
+  return <NotesLayer {...props} ref={layerRef} layout={layout} onPoint={setPointedId} />;
 };
 
 /** The block that somebody has on screen or is writing in. */

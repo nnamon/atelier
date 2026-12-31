@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   formatBytes,
+  QUOTE_NOTES,
   type AnnotationAnchor,
   type AnnotationThread,
   type ArtifactDetail,
@@ -60,6 +61,20 @@ interface InspectorPanelProps {
   onPinnedCommentPosted?: (notifiedWatchers: number) => void;
   onClose?: () => void;
 }
+
+/** Where a comment is, if its words don't tell. */
+function placeLabel({ slideIndex, filePath, line, selector, quote, tagName }: AnnotationAnchor, artifact: ArtifactDetail): string {
+  if (slideIndex !== undefined) return `Slide ${slideIndex + 1}`;
+  const isInDocument = artifact.kind === "markdown" && filePath === artifact.entryFile;
+  if (filePath && !selector && !isInDocument) return line ? `${filePath}:${line}` : filePath;
+  return quote ? "" : (tagName ?? "");
+}
+
+/** What became of the words of a comment. */
+const WORDS_NOW: Record<string, string> = {
+  [QUOTE_NOTES.changed]: "Changed since",
+  [QUOTE_NOTES.gone]: "Not in the text anymore",
+};
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   artifact,
@@ -320,12 +335,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {pendingAnchor && (
               <div className="flex items-start justify-between gap-2 px-2 py-1.5 bg-[var(--bg-subtle)] border border-[var(--border)] text-[11px]">
                 <div className="min-w-0">
-                  <div className="mono text-[11px] uppercase text-[var(--live)] font-semibold">
-                    Pinned · {pendingAnchor.type}
-                    {pendingAnchor.selector ? ` · ${pendingAnchor.selector}` : ""}
-                    {pendingAnchor.slideIndex !== undefined
-                      ? ` · slide ${pendingAnchor.slideIndex + 1}`
-                      : ""}
+                  <div className="mono text-[11px] text-[var(--live)] font-semibold">
+                    {["Pinned", placeLabel(pendingAnchor, artifact)].filter(Boolean).join(" · ")}
                   </div>
                   {pendingAnchor.quote && (
                     <div className="text-[var(--fg-muted)] truncate mt-0.5">
@@ -380,8 +391,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   "No resolved comments."
                 ) : (
                   <>
-                    No {filter === "open" ? "open " : ""}comments. Use <strong>Annotate</strong> to point at
-                    something, or select text and comment on it.
+                    No {filter === "open" ? "open " : ""}comments. Use <strong>Annotate</strong>, then click
+                    something or select the words you mean.
                   </>
                 )}
               </div>
@@ -423,18 +434,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           resolved
                         </span>
                       )}
-                      {ann.status === "open" && ann.anchor.slideIndex !== undefined && (
-                        <span className="mono text-[11px] text-[var(--fg-muted)] ml-auto">
-                          S{ann.anchor.slideIndex + 1}
+                      {ann.status === "open" && (
+                        <span className="mono text-[11px] text-[var(--fg-muted)] truncate min-w-0 ml-auto">
+                          {placeLabel(ann.anchor, artifact)}
                         </span>
                       )}
-                      {ann.status === "open" &&
-                        ann.anchor.slideIndex === undefined &&
-                        ann.anchor.selector && (
-                          <span className="mono text-[11px] text-[var(--fg-muted)] truncate max-w-[90px] ml-auto">
-                            {ann.anchor.selector}
-                          </span>
-                        )}
                     </div>
 
                     {ann.anchor.quote && (
@@ -445,6 +449,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       >
                         “{ann.anchor.quote}”
                       </button>
+                    )}
+                    {ann.quoteNote && WORDS_NOW[ann.quoteNote] && (
+                      <div className="text-[11px] text-[var(--fg-muted)]">{WORDS_NOW[ann.quoteNote]}</div>
                     )}
 
                     <div className="text-[12px] leading-relaxed whitespace-pre-wrap">

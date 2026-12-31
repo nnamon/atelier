@@ -1,7 +1,7 @@
 import { StateEffect, StateField, type ChangeDesc, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
-import { quoteAt, quoteFinder, quoteOf, type AnnotationThread, type PresenceActor } from "@atelier/shared";
-import { ArticleText, labelAt, type Passage } from "./articleText.js";
+import { quoteAt, quoteFinder, quoteOf, type AnnotationThread, type Passage, type PresenceActor } from "@atelier/shared";
+import { ArticleText, labelAt } from "./articleText.js";
 import { overviewOf } from "./blockPreview.js";
 import { layOutNotes, markWords, type Box, type MarkedWords, type NotesLayout } from "./notes.js";
 

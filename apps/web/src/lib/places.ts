@@ -56,11 +56,16 @@ function useSavePlace<T>(subject: string): (place: T) => void {
   );
 }
 
-/** The slide somebody is on in a deck. */
-export function useSlide(deck: string): [index: number, setIndex: (index: number) => void] {
-  const subject = `slide:${deck}`;
-  return [openingPlace<number>(subject) ?? 0, useSavePlace(subject)];
-}
+const slideSubject = (deck: string) => `slide:${deck}`;
+
+/** The slide somebody is on in a deck, or undefined if nobody has been to one yet. */
+export const useSlide = (deck: string): [index: number | undefined, setIndex: (index: number) => void] => [
+  openingPlace<number>(slideSubject(deck)),
+  useSavePlace(slideSubject(deck)),
+];
+
+/** Whether somebody has moved on to another slide in this step already. */
+export const hasSlide = (deck: string) => placeOfStep(slideSubject(deck)) !== undefined;
 
 /** `useState` for something like a search, which Back and a reload return to. */
 export function useStepState<T>(subject: string, initial: T): [T, (next: T) => void] {

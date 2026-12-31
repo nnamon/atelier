@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import * as esbuild from "esbuild";
 import { folderOf, normalizeFilePath, SANDBOX_STATE_MARK, type ArtifactDetail } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
 import type { PreviewWanted } from "../db/previews.js";
@@ -25,6 +27,28 @@ const FRAME_SCRIPT = script("frame");
 const FILES_SCRIPT = script("files");
 const BRIDGE_SCRIPT = script("bridge");
 const PICTURE_SCRIPT = script("picture");
+
+const NO_COMMENTS = "  const atelierComments = null;";
+let commentsScript: string | undefined;
+/** Comments on a page of the studio. They find words in the same way as those on documents, so this shares code with the app. */
+function commentsOnPage(): string {
+  try {
+    commentsScript ??= esbuild.buildSync({
+      entryPoints: [fileURLToPath(new URL("./comments.client.ts", import.meta.url))],
+      bundle: true,
+      write: false,
+      format: "iife",
+      globalName: "atelierComments",
+      target: "es2022",
+      minify: true,
+      charset: "utf8",
+    }).outputFiles[0]!.text;
+    return commentsScript;
+  } catch (err) {
+    console.error("[sandbox] Pages open without comments:", err);
+    return NO_COMMENTS;
+  }
+}
 
 /**
  * Safely neutralizes any closing `</script` sequence (including whitespace/newlines)
@@ -105,6 +129,7 @@ ${safeScriptText(PICTURE_SCRIPT)}
   const CFG = ${bootstrapData};
 ${opts.standaloneExport ? "" : `  const STATE = ${SANDBOX_STATE_MARK};\n${safeScriptText(FRAME_SCRIPT)}`}
 ${needsFiles ? safeScriptText(FILES_SCRIPT) : "  const findFile = () => null, followLink = () => false;"}
+${opts.studioMode ? safeScriptText(commentsOnPage()) : NO_COMMENTS}
 ${safeScriptText(BRIDGE_SCRIPT)}${picture}})();
 </script>`;
 }

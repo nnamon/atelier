@@ -77,6 +77,8 @@ const INPUTS = ["wheel", "touchstart", "pointerdown", "keydown"];
 
 export interface EditorPlace {
   capture(): ReadingPlace;
+  /** Goes to a line, or a position in the text, instead. */
+  goTo(to: { line: number } | { position: number }): void;
   release(): void;
 }
 
@@ -109,6 +111,12 @@ export function openEditorAt(
     capture() {
       const isStill = topAtStart === null || topAtStart === scroller.scrollTop;
       return place && isStill ? place : captureEditorAnchor(view, margin);
+    },
+    goTo(to) {
+      start();
+      const { doc } = view.state;
+      const position = "position" in to ? to.position : doc.line(Math.min(Math.max(1, to.line), doc.lines)).from;
+      view.dispatch({ effects: EditorView.scrollIntoView(position, { y: "center" }) });
     },
     release() {
       cancelAnimationFrame(frame);

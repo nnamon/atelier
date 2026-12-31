@@ -5,8 +5,16 @@ import type { Awareness } from "y-protocols/awareness";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, drawSelection, dropCursor, keymap } from "@codemirror/view";
 import { defaultKeymap } from "@codemirror/commands";
-import { quoteAt, quoteFinder, quoteOf, type AnnotationAnchor, type AnnotationThread, type PresenceActor } from "@atelier/shared";
-import type { Passage } from "../lib/articleText.js";
+import {
+  quoteAt,
+  quoteFinder,
+  quoteOf,
+  type AnnotationAnchor,
+  type AnnotationThread,
+  type Passage,
+  type PresenceActor,
+} from "@atelier/shared";
+import { isInView } from "../lib/articleText.js";
 import { editorNotes, passageAt, placeOfComment, setNotes } from "../lib/editorNotes.js";
 import { catchSearchKey, editorSearch } from "../lib/editorSearch.js";
 import { fileDropExtension, type FileInserter } from "../lib/fileDrop.js";
@@ -17,7 +25,6 @@ import { markdownKeys } from "../lib/markdownKeys.js";
 import type { NotesLayout } from "../lib/notes.js";
 import type { ReadingAnchor, ReadingPlace } from "../lib/readingAnchor.js";
 import { NotesLayer } from "./MarginNotes.js";
-import { toast } from "./ui.js";
 
 interface ObsidianMarkdownEditorProps {
   ytext: Y.Text | null;
@@ -28,10 +35,14 @@ interface ObsidianMarkdownEditorProps {
   annotations: AnnotationThread[];
   pinNumbers?: Map<string, number>;
   activeAnnotationId?: string | null;
-  focusNonce?: number;
+  /** The comment that somebody wants to see, until `onShown` tells whether its words are there. */
+  wanted?: string | null;
+  onShown?: (isThere: boolean) => void;
   presence: PresenceActor[];
   remotePresence?: PresenceActor[];
-  jumpToLine?: { line: number; nonce: number } | null;
+  /** The line to go to, until `onJumped`. */
+  jumpToLine?: number | null;
+  onJumped?: () => void;
   initialAnchor?: ReadingAnchor | null;
   onRegisterAnchorCapture?: (fn: (() => ReadingPlace | null) | null) => void;
   onLocationChange?: (loc: { line: number; section?: string }) => void;
@@ -65,10 +76,12 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
   annotations,
   pinNumbers,
   activeAnnotationId,
-  focusNonce = 0,
+  wanted,
+  onShown,
   presence,
   remotePresence,
   jumpToLine = null,
+  onJumped,
   initialAnchor = null,
   onRegisterAnchorCapture,
   onLocationChange,
@@ -93,7 +106,6 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
   const locCbRef = useRef(onLocationChange);
   locCbRef.current = onLocationChange;
   const lastReportedLineRef = useRef<number>(0);
-  const lastFocusNonceRef = useRef<number>(0);
   const initialAnchorRef = useRef<ReadingAnchor | null>(initialAnchor);
   initialAnchorRef.current = initialAnchor;
   const usedAnchorRef = useRef(0);
@@ -284,14 +296,10 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
 
   // Jump straight to a collaborator's line when tapping their avatar in the header
   useEffect(() => {
-    const view = viewRef.current;
-    if (!view || !jumpToLine) return;
-    const targetLn = Math.min(Math.max(1, jumpToLine.line), view.state.doc.lines);
-    const lineObj = view.state.doc.line(targetLn);
-    view.dispatch({
-      effects: EditorView.scrollIntoView(lineObj.from, { y: "center" }),
-    });
-  }, [jumpToLine]);
+    if (!placeRef.current || jumpToLine === null) return;
+    onJumped?.();
+    placeRef.current.goTo({ line: jumpToLine });
+  }, [scrollerEl, jumpToLine]);
 
   // Reconfigure editable & theme compartments cleanly without losing scroll/cursor/undo!
   useEffect(() => {
@@ -309,17 +317,17 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
     });
   }, [editorTheme, theme, resolveUrl]);
 
-  // Only when somebody asks for a comment, and never because the comments were loaded again.
+  // Somebody wants to see what a comment is about.
   useEffect(() => {
     const view = viewRef.current;
-    if (!view || !activeAnnotationId || focusNonce <= 0 || focusNonce === lastFocusNonceRef.current) return;
-    lastFocusNonceRef.current = focusNonce;
-    const anchor = annotations.find((a) => a.id === activeAnnotationId)?.anchor;
-    if (!anchor?.quote && !anchor?.line) return;
-    const place = placeOfComment(view.state, activeAnnotationId) ?? quoteFinder(view.state.doc.toString())(quoteOf(anchor));
-    if (place) view.dispatch({ effects: EditorView.scrollIntoView(place.from, { y: "center" }) });
-    else toast("What this comment is about isn't in the text anymore");
-  }, [scrollerEl, activeAnnotationId, focusNonce]);
+    const anchor = annotations.find(({ id }) => id === wanted)?.anchor;
+    if (!view || !anchor) return;
+    const place = placeOfComment(view.state, wanted!) ?? quoteFinder(view.state.doc.toString())(quoteOf(anchor));
+    onShown?.(place !== null || (!anchor.quote && !anchor.line));
+    if (!place) return;
+    const at = view.coordsAtPos(place.from);
+    if (!at || !isInView(view.scrollDOM, at)) placeRef.current!.goTo({ position: place.from });
+  }, [scrollerEl, wanted, annotations]);
 
   // Follows the selection of a mouse, a finger or the keyboard.
   useEffect(() => {
