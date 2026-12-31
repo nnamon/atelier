@@ -220,10 +220,10 @@ Agents can block on a single HTTP request (or SSE stream) and wake up the moment
 
 ```bash
 # One-shot blocking wait (returns JSON with events, open comments, diff, and resume cursor)
-curl --fail-with-body -sS "http://127.0.0.1:4173/api/artifacts/<slug>/wait?agent=Agent&timeout=600"
+curl --fail-with-body -sS "http://127.0.0.1:4173/api/artifacts/<slug>/wait?agent=Agent&timeout=1700"
 
 # Re-arm using the returned cursor
-curl --fail-with-body -sS "http://127.0.0.1:4173/api/artifacts/<slug>/wait?after=<cursor>&agent=Agent&timeout=600"
+curl --fail-with-body -sS "http://127.0.0.1:4173/api/artifacts/<slug>/wait?after=<cursor>&agent=Agent&timeout=1700"
 
 # Continuous Server-Sent Events stream
 curl -N "http://127.0.0.1:4173/api/artifacts/<slug>/events?agent=Agent"
@@ -291,7 +291,34 @@ ATELIER_OWNER_SECRET=replace-with-long-random-secret
 ATELIER_API_KEY=replace-with-agent-mcp-token
 ```
 
-A file can have up to 50 MB. `ATELIER_MAX_ASSET_BYTES` changes that, for example `209715200` for 200 MB.
+With Caddy, this is all it needs, `https` included:
+
+```caddyfile
+atelier.yourdomain.com {
+  reverse_proxy 127.0.0.1:4173
+}
+```
+
+Nginx has to pass on WebSockets, which live editing uses, and refuses files over 1 MB unless told otherwise:
+
+```nginx
+server {
+  server_name atelier.yourdomain.com;
+  client_max_body_size 80m;
+
+  location / {
+    proxy_pass http://127.0.0.1:4173;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+}
+```
+
+A file can have up to 50 MB. `ATELIER_MAX_ASSET_BYTES` changes that, for example `209715200` for 200 MB. The proxy then has to accept half as much again.
 
 ### Security model
 

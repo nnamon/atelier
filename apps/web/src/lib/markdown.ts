@@ -2,6 +2,7 @@ import { Marked, Renderer, type Token, type Tokens } from "marked";
 import markedFootnote from "marked-footnote";
 import DOMPurify from "dompurify";
 import { decodeName, findFile } from "@atelier/shared";
+import { isHtmlTag } from "./htmlTags.js";
 
 /**
  * Splits a Markdown presentation deck on `---` horizontal rules, normalizing CRLF,
@@ -41,6 +42,9 @@ export function splitMarkdownSlides(raw: string): string[] {
 }
 
 const FRONTMATTER = /^---[ \t]*\n((?:[ \t]*#.*\n|[ \t]*\n)*[\w-]+[ \t]*:[\s\S]*?)\n---[ \t]*(?:\n|$)/;
+
+/** How many characters at the start of a document are YAML frontmatter. */
+export const propertiesLength = (text: string): number => FRONTMATTER.exec(text)?.[0].trimEnd().length ?? 0;
 
 /** Splits YAML frontmatter off a document. Values stay as written; this only feeds a properties table. */
 export function splitFrontmatter(raw: string): { properties: Array<[string, string]>; body: string } {
@@ -177,6 +181,18 @@ const CALLOUTS: Record<string, string> = {
   failure: "danger",
 };
 
+/** The colour of a callout such as `[!NOTE]`, or undefined when it is none. */
+export const calloutTone = (kind: string): string | undefined => CALLOUTS[kind.toLowerCase()];
+
+/** `[[slug#section|label]]` */
+export const WIKILINK = /\[\[([a-z0-9][a-z0-9-]{1,62})(#[^\]|\n]*)?(?:\|([^\]\n]+))?\]\]/gi;
+const WIKILINK_HERE = new RegExp(`^${WIKILINK.source}`, "i");
+
+/** `$x^2$`, without a space just inside the dollars and without a digit after them. */
+export const INLINE_MATH = /(?<![\\$\d])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g;
+/** Whether text between two dollars is a number, or a range of them, as in "$5 to $10". */
+export const isPrice = (expr: string): boolean => /^\d[\d,.\s]*(?:and|to|or|-)?\s*$/i.test(expr);
+
 // Parsing is synchronous, so the current call's options and counters can live in module scope.
 let options: MarkdownOptions = {};
 let taskCount = 0;
@@ -252,7 +268,7 @@ const markdown = new Marked({
       level: "inline",
       start: (src: string) => src.indexOf("[["),
       tokenizer(src: string) {
-        const m = src.match(/^\[\[([a-z0-9][a-z0-9-]{1,62})(#[^\]|\n]*)?(?:\|([^\]\n]+))?\]\]/i);
+        const m = src.match(WIKILINK_HERE);
         if (!m) return undefined;
         return { type: "wikilink", raw: m[0], slug: m[1]!, hash: m[2] ?? "", label: m[3] ?? m[1]! };
       },
@@ -291,11 +307,14 @@ const markdown = new Marked({
     blockquote(token) {
       const inner = this.parser.parse(token.tokens);
       const m = inner.match(/^<p[^>]*>\[!(\w+)\][+-]?[ \t]*([^\n<]*)(?:\n|<br>|(?=<\/p>))/);
-      const tone = m && CALLOUTS[m[1]!.toLowerCase()];
+      const tone = m && calloutTone(m[1]!);
       if (!m || !tone) return `<blockquote${lineAttr(token)}>\n${inner}</blockquote>\n`;
       const label = m[2]!.trim() || m[1]![0]!.toUpperCase() + m[1]!.slice(1).toLowerCase();
       const rest = `<p>${inner.slice(m[0].length)}`.replace(/^<p>\s*<\/p>\s*/, "");
       return `<div class="md-callout" data-tone="${tone}"${lineAttr(token)}><p class="md-callout-title">${label}</p>${rest}</div>\n`;
+    },
+    html({ text }) {
+      return text.replace(/<\/?([a-z][^\s/>]*)[^<>]*>/gi, (tag, name: string) => (isHtmlTag(name) ? tag : escapeHtml(tag)));
     },
     checkbox({ checked }) {
       return `<input type="checkbox" class="md-task" data-task="${taskCount++}"${checked ? " checked" : ""}${
@@ -375,10 +394,7 @@ export function renderUnsanitizedMarkdown(src: string, opts: MarkdownOptions = {
   text = text.replace(/\$\$([\s\S]+?)\$\$/g, (source, expr: string) =>
     stash(`<span class="md-math">${renderMath(expr.trim(), true)}</span>`, source)
   );
-  // Currency-safe: no space just inside the dollars, no digit after, and not a bare number range.
-  text = text.replace(/(?<![\\$\d])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g, (match, expr: string) =>
-    /^\d[\d,.\s]*(?:and|to|or|-)?\s*$/i.test(expr) ? match : stash(renderMath(expr.trim(), false))
-  );
+  text = text.replace(INLINE_MATH, (match, expr: string) => (isPrice(expr) ? match : stash(renderMath(expr.trim(), false))));
   text = text.replace(/@@SHIELD_(\d+)@@/g, (_, i: string) => shielded[Number(i)] ?? "");
 
   options = opts;

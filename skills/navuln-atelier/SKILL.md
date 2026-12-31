@@ -97,13 +97,14 @@ Do **not** ask the user to manually copy/paste comments back to you or poll in a
 
 1. **Arm a zero-token background watcher** right after sharing an artifact for review (using your background shell/command tool, e.g. `WaitMsBeforeAsync: 500` or background bash):
    ```bash
-   curl --fail-with-body -sS "http://127.0.0.1:4173/api/artifacts/<slug>/wait?agent=Agent&timeout=600"
+   curl --fail-with-body -sS --retry 5 --retry-connrefused "http://127.0.0.1:4173/api/artifacts/<slug>/wait?agent=Agent&timeout=1700"
    ```
+   - `timeout` is in seconds, up to a day. Choose the longest that fits the time limit of your background commands, so that you are woken up less often.
    - While this request waits, the Studio UI automatically displays **`● Agent listening`** to the user.
    - By default it wakes immediately on any human **`annotation_created`**, **`annotation_replied`**, or **`feedback_dispatched`** (**Send to agent** click)—and ignores your own agent-authored replies so it never self-triggers.
    - To wait only until the user finishes batching multiple comments and clicks **Send to agent**, pass `&events=feedback_dispatched`.
    - For continuous streaming consumers, subscribe to the Server-Sent Events stream: `GET http://127.0.0.1:4173/api/artifacts/<slug>/events`.
-2. **When the watcher exits with JSON**, it already includes `events`, `openAnnotations`, `diff`, `prompt`, and the next `cursor`. (You can also call **`read_feedback`** `{ idOrSlug }` anytime.)
+2. **When the watcher exits with JSON**, it already includes `events`, `openAnnotations`, `diff`, `prompt`, and the next `cursor`. (You can also call **`read_feedback`** `{ idOrSlug }` anytime.) `"timedOut": true` means that nothing has happened yet: just re-arm. Do the same if it ends without JSON, because then the connection broke.
 3. Apply requested changes via **`patch_artifact`** / **`update_artifact`**.
 4. Reply directly inside each comment thread via **`reply_annotation`** and resolve addressed threads via **`resolve_annotation`** (`{ annotationId, resolved: true, note: "Fixed in v4..." }`).
 5. **Re-arm with `&after=<cursor>`** (passing the `cursor` returned by the previous `/wait` call) if collaboration is ongoing—any comments posted while you were editing are returned immediately so nothing is ever missed!

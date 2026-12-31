@@ -5,7 +5,7 @@ import { api, ApiError, isTemporary } from "./api.js";
 import { CollabSession, NOT_CONNECTED, type CollabSessionOptions, type LocalPresence } from "./collabSession.js";
 import { socketUrl } from "./socketUrl.js";
 
-interface UseCollabOptions extends Pick<CollabSessionOptions, "onArtifactEvent" | "onConnected"> {
+interface UseCollabOptions extends Pick<CollabSessionOptions, "onArtifactEvent" | "onCatchUp"> {
   /** Null while there is nothing to edit. */
   artifactId: string | null;
 }
@@ -47,7 +47,7 @@ export function useCollabRoom(options: UseCollabOptions) {
       openSocket: () => new WebSocket(socketUrl("artifact", `?artifactId=${encodeURIComponent(artifactId)}`)),
       onState: (next) => setOpened({ artifactId, state: next }),
       onArtifactEvent: (event) => latest.current.onArtifactEvent(event),
-      onConnected: () => latest.current.onConnected(),
+      onCatchUp: () => latest.current.onCatchUp(),
       probe: () => probe(artifactId),
     });
     session.current = own;

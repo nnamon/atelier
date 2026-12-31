@@ -153,7 +153,8 @@ export function requireOwnerAuth(config: AtelierConfig): MiddlewareHandler {
     const origin = c.req.header("origin");
     const host = c.req.header("host");
     if (origin && !isOriginAllowed(origin, config, host)) {
-      return c.json({ error: "Cross-origin request forbidden", code: "FORBIDDEN" }, 403);
+      const error = `Requests from ${origin} are not allowed. If this Atelier has that address, add it to ATELIER_ALLOWED_ORIGINS.`;
+      return c.json({ error, code: "FORBIDDEN" }, 403);
     }
     if (isRequestAuthenticated(c, config)) {
       await next();

@@ -132,8 +132,8 @@ class Wire {
   ) {
     world.wires.add(this);
     this.later(() => {
-      if (this.readyState !== 0) return;
-      if (!world.isUp || tab.isOffline) return this.cut();
+      if (this.readyState !== 0 || tab.blocked === "swallowed") return;
+      if (!world.isUp || tab.isOffline || tab.blocked) return this.cut();
       this.readyState = 1;
       this.onopen?.();
       const { collab } = world.ctx;
@@ -185,13 +185,18 @@ class Tab {
   sent = 0;
   isOffline = false;
   events = 0;
-  connections = 0;
+  catchUps = 0;
   obstacle: "signed-out" | "trashed" | null = null;
   probes = 0;
   readonly wires: Wire[] = [];
   readonly session: CollabSession;
 
-  constructor(readonly world: World, name = "Ada") {
+  constructor(
+    readonly world: World,
+    name = "Ada",
+    /** What a proxy does with WebSockets. Requests get through. */
+    public blocked: "refused" | "swallowed" | null = null
+  ) {
     this.session = new CollabSession({
       artifactId: world.artifactId,
       presence: { actorId: name, label: name, color: "#2563EB", activeView: "code" },
@@ -202,7 +207,7 @@ class Tab {
       },
       onState: (state) => (this.state = state),
       onArtifactEvent: () => this.events++,
-      onConnected: () => this.connections++,
+      onCatchUp: () => this.catchUps++,
       probe: async () => {
         this.probes++;
         return this.obstacle ?? (world.isUp && !this.isOffline ? "ready" : "unreachable");
@@ -440,6 +445,18 @@ test("being signed out is told apart from being offline", async () => {
   tab.obstacle = null;
   tab.isOffline = false;
   await until(() => tab.state.trouble === null && tab.state.isConnected);
+});
+
+test("where no WebSocket gets through, the page says so, looks for changes, and connects once it can", async () => {
+  const world = new World("One\n");
+  const tabs = [new Tab(world, "Ada", "refused"), new Tab(world, "Grace", "swallowed")];
+  await until(() => tabs.every((tab) => tab.state.trouble?.kind === "blocked"), 60_000);
+  const before = tabs.map((tab) => tab.catchUps);
+  await wait(60_000);
+  for (const [i, tab] of tabs.entries()) expect(tab.catchUps - before[i]!).toBeGreaterThanOrEqual(3);
+  for (const tab of tabs) tab.blocked = null;
+  await until(() => isSettled(...tabs));
+  expect(tabs.map((tab) => tab.state.trouble)).toEqual([null, null]);
 });
 
 test("a paste of several megabytes arrives", async () => {

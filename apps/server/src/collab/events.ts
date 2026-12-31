@@ -46,6 +46,8 @@ interface Subscriber {
   types: ReadonlySet<ArtifactEventType>;
   includeAgent: boolean;
   onEvent: (event: ArtifactEventRecord) => void;
+  /** Nothing more will come. */
+  onEnd: () => void;
 }
 
 const EVENT_RETENTION_DAYS = 90;
@@ -209,17 +211,11 @@ export class ArtifactEventBus {
       types: ReadonlySet<ArtifactEventType>;
       includeAgent: boolean;
       onEvent: (event: ArtifactEventRecord) => void;
+      onEnd: () => void;
     }
   ): { watcherId: string; unsubscribe: () => void } {
     const watcherId = `watch_${++this.subCounter}`;
-    const sub: Subscriber = {
-      id: watcherId,
-      artifactId,
-      agentLabel: opts.agentLabel,
-      types: opts.types,
-      includeAgent: opts.includeAgent,
-      onEvent: opts.onEvent,
-    };
+    const sub: Subscriber = { id: watcherId, artifactId, ...opts };
     let subs = this.subscribers.get(artifactId);
     if (!subs) {
       subs = new Set();
@@ -245,7 +241,15 @@ export class ArtifactEventBus {
     return { count: subs.size, agents: Array.from(unique) };
   }
 
+  /** Tells everybody who watches an artifact that it is gone. */
   clearArtifact(artifactId: string): void {
+    const subs = this.subscribers.get(artifactId);
     this.subscribers.delete(artifactId);
+    for (const sub of subs ?? []) sub.onEnd();
+  }
+
+  /** Before the server stops: who waits gets an answer and can ask again, instead of a broken connection. */
+  close(): void {
+    for (const artifactId of [...this.subscribers.keys()]) this.clearArtifact(artifactId);
   }
 }

@@ -1,26 +1,25 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import * as Y from "yjs";
+import type * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, drawSelection, dropCursor, keymap } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { markdown } from "@codemirror/lang-markdown";
-import { yCollab } from "y-codemirror.next";
+import { defaultKeymap } from "@codemirror/commands";
 import type { AnnotationAnchor, AnnotationThread, PresenceActor } from "@atelier/shared";
-import { obsidianLivePreviewExtension } from "../lib/obsidianMarkdown.js";
 import {
   obsidianCollabOverlayExtension,
   setCollabOverlayEffect,
 } from "../lib/obsidianCollabOverlay.js";
+import { catchSearchKey, editorSearch } from "../lib/editorSearch.js";
 import { fileDropExtension, type FileInserter } from "../lib/fileDrop.js";
 import { openEditorAt, type EditorPlace } from "../lib/editorAnchor.js";
+import { livePreview } from "../lib/livePreview.js";
+import { liveText } from "../lib/liveText.js";
+import { markdownKeys } from "../lib/markdownKeys.js";
 import type { ReadingAnchor, ReadingPlace } from "../lib/readingAnchor.js";
 
 interface ObsidianMarkdownEditorProps {
   ytext: Y.Text | null;
-  readOnlyContent?: string;
   activeFile: string;
-  synced: boolean;
   awareness: Awareness | null;
   theme: "light" | "dark";
   annotateMode: boolean;
@@ -34,6 +33,8 @@ interface ObsidianMarkdownEditorProps {
   onRegisterAnchorCapture?: (fn: (() => ReadingPlace | null) | null) => void;
   onLocationChange?: (loc: { line: number; section?: string }) => void;
   onSaveCheckpoint: () => void;
+  /** Finds the files that pictures and links name. */
+  resolveUrl?: (href: string) => string | null;
   /** Uploads pasted or dropped files; resolves to the text to insert. */
   onInsertFiles?: FileInserter;
   onPickAnchor?: (anchor: AnnotationAnchor) => void;
@@ -53,11 +54,10 @@ function nearestHeadingForLine(view: EditorView, lineNum: number): string | unde
 
 export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
   ytext,
-  readOnlyContent,
   activeFile,
-  synced,
   awareness,
   theme,
+  resolveUrl,
   annotateMode,
   annotations,
   pinNumbers,
@@ -106,9 +106,6 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
     left: number;
     quote: string;
   } | null>(null);
-
-  const isHistorical = readOnlyContent !== undefined;
-  const isReadOnly = isHistorical || annotateMode;
 
   const editorTheme = useMemo(
     () =>
@@ -162,20 +159,9 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
     [theme]
   );
 
-  // Mount CodeMirror Live Preview bound directly to Y.Text (or read-only historical content)
+  // Mount CodeMirror Live Preview bound directly to Y.Text
   useEffect(() => {
-    if (!hostRef.current) return;
-    if (!isHistorical && (!synced || !ytext)) return;
-
-    let undoManager: Y.UndoManager | null = null;
-    const collabExtensions = [];
-    if (!isHistorical && ytext) {
-      undoManager = new Y.UndoManager(ytext);
-      collabExtensions.push(yCollab(ytext, awareness, { undoManager }));
-    } else {
-      collabExtensions.push(history(), keymap.of(historyKeymap));
-    }
-
+    if (!hostRef.current || !ytext) return;
     const reportCursorLocation = (view: EditorView) => {
       const head = view.state.selection.main.head;
       const lineNum = view.state.doc.lineAt(head).number;
@@ -189,13 +175,14 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
     };
 
     const state = EditorState.create({
-      doc: isHistorical ? readOnlyContent : ytext!.toString(),
+      doc: ytext.toString(),
       extensions: [
         EditorView.lineWrapping,
+        // The bars that float over the text cover this much of it, so the cursor has to stay in between.
+        EditorView.scrollMargins.of(({ documentPadding }) => ({ top: documentPadding.top, bottom: 80 })),
         fileDropExtension(() => insertFilesRef.current),
         drawSelection(),
         dropCursor(),
-        markdown(),
         obsidianCollabOverlayExtension(),
         EditorView.updateListener.of((update) => {
           if (update.selectionSet || update.docChanged) {
@@ -203,6 +190,7 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
           }
         }),
         keymap.of([
+          ...markdownKeys,
           ...defaultKeymap,
           {
             key: "Mod-s",
@@ -213,11 +201,12 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
           },
         ]),
         editableComp.current.of([
-          EditorState.readOnly.of(isReadOnly),
-          EditorView.editable.of(!isReadOnly),
+          EditorState.readOnly.of(annotateMode),
+          EditorView.editable.of(!annotateMode),
         ]),
-        themeComp.current.of([editorTheme, obsidianLivePreviewExtension(theme)]),
-        ...collabExtensions,
+        themeComp.current.of([editorTheme, livePreview(theme, resolveUrl)]),
+        editorSearch,
+        liveText(ytext, awareness),
       ],
     });
 
@@ -271,9 +260,10 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
       scroller.removeEventListener("scroll", onScroll);
       view.destroy();
       viewRef.current = null;
-      undoManager?.destroy();
     };
-  }, [ytext, synced, awareness, isHistorical, readOnlyContent]);
+  }, [ytext, awareness]);
+
+  useEffect(() => catchSearchKey(() => viewRef.current), []);
 
   // Register synchronous reading-place capture so toggling back to Reading / Raw keeps exact line!
   useEffect(() => {
@@ -309,7 +299,7 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
         activeFile,
       }),
     });
-  }, [overlayKey, annotations, pinNumbers, activeAnnotationId, remotePresence, activeFile, synced, isHistorical]);
+  }, [ytext, overlayKey, annotations, pinNumbers, activeAnnotationId, remotePresence, activeFile]);
 
   // Jump straight to a collaborator's line when tapping their avatar in the header
   useEffect(() => {
@@ -326,17 +316,17 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
   useEffect(() => {
     viewRef.current?.dispatch({
       effects: editableComp.current.reconfigure([
-        EditorState.readOnly.of(isReadOnly),
-        EditorView.editable.of(!isReadOnly),
+        EditorState.readOnly.of(annotateMode),
+        EditorView.editable.of(!annotateMode),
       ]),
     });
-  }, [isReadOnly]);
+  }, [annotateMode]);
 
   useEffect(() => {
     viewRef.current?.dispatch({
-      effects: themeComp.current.reconfigure([editorTheme, obsidianLivePreviewExtension(theme)]),
+      effects: themeComp.current.reconfigure([editorTheme, livePreview(theme, resolveUrl)]),
     });
-  }, [editorTheme, theme]);
+  }, [editorTheme, theme, resolveUrl]);
 
   // Scroll & highlight anchored quote ONLY when the user explicitly clicks a thread (focusNonce increments),
   // NEVER when annotations refetch in the background while reading!
@@ -399,7 +389,7 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
   const handleContainerClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
     const annEl = target.closest<HTMLElement>(
-      isReadOnly ? "[data-ann-id]" : "[data-atelier-pin][data-ann-id]"
+      annotateMode ? "[data-ann-id]" : "[data-atelier-pin][data-ann-id]"
     );
     if (annEl && !annotateMode && selectAnnRef.current) {
       const annId = annEl.dataset.annId;
@@ -460,16 +450,10 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
         </button>
       )}
 
-      {!isHistorical && !synced ? (
-        <div className="flex-1 min-h-0 w-full flex items-center justify-center mono text-xs text-[var(--fg-muted)]">
-          Syncing live Markdown…
-        </div>
-      ) : (
-        <div
-          ref={hostRef}
-          className={`obsidian-editor ${floatingHeader ? "obsidian-floating" : ""} flex-1 min-h-0 w-full overflow-hidden`}
-        />
-      )}
+      <div
+        ref={hostRef}
+        className={`obsidian-editor ${floatingHeader ? "obsidian-floating" : ""} flex-1 min-h-0 w-full overflow-hidden`}
+      />
     </div>
   );
 };

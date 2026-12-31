@@ -68,7 +68,9 @@ function scrollEditorToAnchor(view: EditorView, anchor: ReadingPlace, margin: nu
     const tr = tableRows(view, block)[row - 1];
     into = tr ? tr.getBoundingClientRect().top - view.documentTop - block.top : 0;
   }
-  view.dispatch({ effects: EditorView.scrollIntoView(block.from, { y: "start", yMargin: margin - into }) });
+  // CodeMirror adds this by itself.
+  const covered = Math.max(0, ...view.state.facet(EditorView.scrollMargins).map((of) => of(view)?.top ?? 0));
+  view.dispatch({ effects: EditorView.scrollIntoView(block.from, { y: "start", yMargin: margin - covered - into }) });
 }
 
 const INPUTS = ["wheel", "touchstart", "pointerdown", "keydown"];

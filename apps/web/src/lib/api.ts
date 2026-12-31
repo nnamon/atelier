@@ -108,6 +108,13 @@ async function send(url: string, init: RequestInit): Promise<{ res: Response; te
 
 const LOGIN = "/api/auth/login";
 
+/** Atelier says why it refuses something. An error without a reason comes from a server in front of it. */
+function withoutReason(status: number): string {
+  if (status === 413) return "The server in front of Atelier doesn't let files this large through";
+  if ([502, 503, 504].includes(status)) return `The server isn't answering right now (HTTP ${status})`;
+  return `HTTP ${status}`;
+}
+
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   const options: RequestInit = {
     credentials: "include",
@@ -129,7 +136,7 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const error = data?.error;
-    const message = typeof error === "string" ? error : error ? JSON.stringify(error) : `HTTP ${res.status}`;
+    const message = typeof error === "string" ? error : error ? JSON.stringify(error) : withoutReason(res.status);
     const failure = new ApiError(message, res.status, data?.code);
     // The server's own words are for agents.
     if (isSignedOut(failure) && url !== LOGIN) failure.message = "You're signed out. Sign in from another tab, then try again.";

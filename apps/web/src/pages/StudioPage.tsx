@@ -87,6 +87,12 @@ function describeTrouble(trouble: CollabTrouble): { label: string; detail: strin
   switch (trouble.kind) {
     case "offline":
       return { label: "Offline", detail: "Can't reach the server. Your edits are kept here and saved once it's back." };
+    case "blocked":
+      return {
+        label: "No live connection",
+        detail:
+          "The server answers, but live editing can't connect. A proxy in front of Atelier has to pass WebSockets on, and ATELIER_PUBLIC_URL has to be the address you opened.",
+      };
     case "signed-out":
       return { label: "Signed out", detail: "You're signed out. Sign in from another tab to save your edits." };
     case "too-large":
@@ -131,6 +137,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   const [viewMode, setViewMode] = useState<ViewMode>("preview");
   const [markdownEditMode, setMarkdownEditMode] = useState(false);
+  /** Edit was chosen before the live text arrived. Until it does, what is read stays on screen. */
+  const [isEditPending, setEditPending] = useState(false);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   /** The past version on screen, or null for the live text. */
   const [past, setPast] = useState<{ version: number; files: Record<string, string> } | null>(null);
@@ -184,16 +192,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     (next: ViewMode | ((prev: ViewMode) => ViewMode)) => {
       carryOver();
       setDiffRange(null);
+      setEditPending(false);
       setViewMode(next);
     },
     [carryOver]
   );
-
-  const toggleMarkdownEditMode = useCallback(() => {
-    carryOver();
-    setDiffRange(null);
-    setMarkdownEditMode((prev) => !prev);
-  }, [carryOver]);
 
   const showChanges = (from: number, to: number) => {
     carryOver();
@@ -215,6 +218,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     setCustomDiff(null);
     setDiffError(null);
     setMarkdownEditMode(false);
+    setEditPending(false);
     setAnnotateMode(false);
     setActiveAnnotationId(null);
     setFollowingActorId(null);
@@ -312,8 +316,21 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       else if (event === "kv_updated") setStoredChanges((n) => n + 1);
       else void refresh();
     },
-    onConnected: () => void refresh(),
+    onCatchUp: () => void refresh(),
   });
+  const { isSynced } = collab;
+
+  const toggleMarkdownEditMode = useCallback(() => {
+    if (!markdownEditMode && !isSynced) return setEditPending(!isEditPending);
+    carryOver();
+    setDiffRange(null);
+    setEditPending(false);
+    setMarkdownEditMode(!markdownEditMode);
+  }, [markdownEditMode, isSynced, isEditPending, carryOver]);
+
+  useEffect(() => {
+    if (isEditPending && isSynced) toggleMarkdownEditMode();
+  }, [isEditPending, isSynced, toggleMarkdownEditMode]);
   const files = useMemo(
     () => past?.files ?? collab.files ?? bundle?.artifact.files ?? {},
     [past, collab.files, bundle]
@@ -438,12 +455,12 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         switchViewMode((m) => (m === "source" ? "preview" : "source"));
       } else if (keyName(e) === "e" && isMarkdown && !isHistorical) {
         switchViewMode("preview");
-        setMarkdownEditMode((v) => !v);
+        toggleMarkdownEditMode();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleSaveCheckpoint, isMarkdown, isHistorical, switchViewMode, showArtifact, toggleRail]);
+  }, [handleSaveCheckpoint, isMarkdown, isHistorical, switchViewMode, showArtifact, toggleRail, toggleMarkdownEditMode]);
 
   const filePaths = useMemo(() => Object.keys(files).sort(), [files]);
 
@@ -833,11 +850,10 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           >
             <ObsidianMarkdownEditor
               ytext={collab.getYText(artifact.entryFile)}
-              readOnlyContent={isHistorical ? currentEntryContent : undefined}
               activeFile={artifact.entryFile}
-              synced={collab.isSynced}
               awareness={collab.awareness}
               theme={theme}
+              resolveUrl={resolveUrl}
               annotateMode={annotateMode}
               annotations={annotations}
               pinNumbers={pinNumbers}
@@ -1232,8 +1248,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                       : "Edit directly in Obsidian Live Preview (E)"
                   }
                 >
-                  {markdownEditMode ? <BookOpen size={12} /> : <Pencil size={12} />}
-                  {isDesktop && <span>{markdownEditMode ? "Reading" : "Edit"}</span>}
+                  {markdownEditMode ? <BookOpen size={12} /> : <Pencil size={12} className={isEditPending ? "animate-pulse" : ""} />}
+                  {isDesktop && <span>{markdownEditMode ? "Reading" : isEditPending ? "Connecting…" : "Edit"}</span>}
                 </button>
               )}
 
@@ -1392,8 +1408,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                   filePaths={filePaths}
                   activeFile={activeFile}
                   theme={theme}
-                  readOnlyContent={isHistorical ? (files[activeFile] ?? "") : undefined}
-                  synced={collab.isSynced}
+                  readOnlyContent={isHistorical || !isSynced ? (files[activeFile] ?? "") : undefined}
                   awareness={collab.awareness}
                   onSelectFile={(path) => {
                     carryOver();
@@ -1416,6 +1431,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                   onRegisterAnchorCapture={
                     isDocumentSource && viewMode === "source" ? reading.registerCapture : undefined
                   }
+                  isAlone={viewMode === "source"}
                   saving={saving}
                   dirty={isDirty}
                 />

@@ -18,6 +18,7 @@ interface WsData {
 const WORKSPACE_TOPIC = "workspace";
 /** With more than this waiting for its network, a tab gets the latest document later instead of every step now. */
 const BEHIND_BYTES = 1024 * 1024;
+const GOODBYE_MS = 200;
 const encode = (message: WorkspaceWsMessage) => JSON.stringify(message);
 
 /** Runs one step of the start. If it fails, the log gets the reason in a line, and Atelier ends. */
@@ -33,11 +34,13 @@ function step<T>(run: () => T, settings: AtelierConfig | null = config): T {
 
 const config: AtelierConfig = step(() => loadConfig(), null);
 
-let close = () => {};
+let close = async () => {};
+let closing: Promise<void> | undefined;
 // Before anything else, so that nothing stays behind either when it is stopped while it starts.
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, () => {
-    close();
+  process.on(signal, async () => {
+    // Ctrl+C can arrive twice, and both have to wait until everything is saved.
+    await (closing ??= close());
     process.exit(0);
   });
 }
@@ -133,8 +136,10 @@ const server = step(() =>
   })
 );
 
-close = () => {
-  server.stop();
+close = async () => {
+  ctx.events.close();
+  // Browsers keep their connections, so this only waits as long as the answers to agents take to get out.
+  await Promise.race([server.stop(), Bun.sleep(GOODBYE_MS)]);
   ctx.close();
 };
 ctx.backups.start();

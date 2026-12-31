@@ -63,17 +63,21 @@ export class LiveSocket<Message> {
 
   /** The server has something to answer. When it says nothing at all for this long, the connection is dead. */
   expectAnswer(ms = ANSWER_MS): void {
+    this.giveUpAfter(ms * this.patience);
+  }
+
+  get isAnswerDue(): boolean {
+    return this.answerTimer !== undefined;
+  }
+
+  private giveUpAfter(ms: number): void {
     clearTimeout(this.answerTimer);
     this.answerTimer = setTimeout(() => {
       this.patience = Math.min(this.patience * 2, 8);
       const { socket } = this;
       this.onLost();
       socket?.close();
-    }, ms * this.patience);
-  }
-
-  get isAnswerDue(): boolean {
-    return this.answerTimer !== undefined;
+    }, ms);
   }
 
   private stopWaiting(): void {
@@ -88,7 +92,7 @@ export class LiveSocket<Message> {
     this.lastHeard = Date.now();
     previous?.close();
     let hasAnswered = false;
-    this.expectAnswer(CONNECT_MS);
+    this.giveUpAfter(CONNECT_MS);
     socket.onopen = () => {
       if (this.socket !== socket) return;
       this.ping(FIRST_ANSWER_MS);

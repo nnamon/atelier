@@ -59,7 +59,7 @@ import { PageFiles } from "../runtime/page.js";
 import { collectResources } from "../runtime/resources.js";
 import type { BackupScheduler } from "../backup/scheduler.js";
 import { dispatchToT3Bridge } from "../t3/dispatch.js";
-import { apiError, saveError, zodError } from "./http.js";
+import { apiError, eventualJson, saveError, zodError } from "./http.js";
 import { artifactReceipt, checkArtifact } from "../runtime/check.js";
 import { serveFile, serveText } from "./serve.js";
 import { readForm, type UploadedFile } from "./uploads.js";
@@ -88,6 +88,7 @@ const SandboxPostSchema = z.object({
 
 /** An agent that was away for long gets the latest. What is open is in the same answer anyway. */
 const MAX_WATCH_EVENTS = 100;
+const MAX_WAIT_SEC = 24 * 60 * 60;
 const MAX_PREVIEW_BYTES = 1024 * 1024;
 const MAX_PREVIEW_PX = 1600;
 const PreviewQuerySchema = z.object({
@@ -312,10 +313,12 @@ export function createApiRouter(
 
   authed.get("/backups", (c) => c.json(backups.status()));
 
-  authed.post("/backups", async (c) => {
+  authed.post("/backups", (c) => {
     if (!config.backupDir) return apiError(c, 400, "BACKUPS_OFF", "Backups are not turned on");
-    await backups.run("manual");
-    return c.json(backups.status());
+    return eventualJson(c, async () => {
+      await backups.run("manual");
+      return backups.status();
+    });
   });
 
   authed.get("/artifacts", (c) => {
@@ -1006,23 +1009,18 @@ export function createApiRouter(
 
   // -------------------- Agent Event Subscriptions (SSE + Blocking /wait) --------------------
 
-  const buildWatchSnapshot = (
-    artifactId: string,
-    slug: string,
-    title: string,
-    req: Request,
-    matchedEvents: ArtifactEventRecord[],
-    timedOut: boolean
-  ) => {
+  const buildWatchSnapshot = (artifactId: string, req: Request, matchedEvents: ArtifactEventRecord[], timedOut: boolean) => {
+    const artifact = repo.getArtifact(artifactId);
+    if (!artifact) return { error: "This artifact was moved to Trash", code: "IN_TRASH" };
+    const { slug, title, latestVersion } = artifact;
     const liveFiles = collab.getLiveFiles(artifactId) ?? undefined;
     const openAnnotations = repo.listAnnotations(artifactId, "open");
     const edits = repo.getDiff(artifactId, undefined, undefined, liveFiles);
-    const artifact = repo.getArtifact(artifactId);
     const prompt = formatFeedbackPrompt({
       artifactId,
       slug,
       title,
-      version: artifact?.latestVersion ?? 1,
+      version: latestVersion,
       studioUrl: `${effectivePublicOrigin(req, config)}/a/${slug}`,
       summary: matchedEvents.flatMap((e) => (e.type === "feedback_dispatched" && e.payload?.summary) || []).join("\n\n"),
       annotations: openAnnotations,
@@ -1053,39 +1051,29 @@ export function createApiRouter(
    * One-shot blocking watch endpoint for coding agents (zero polling, zero idle tokens).
    * Wakes immediately on human comments, replies, or "Send to agent" dispatches.
    */
-  authed.get("/artifacts/:id/wait", async (c) => {
-    const idParam = c.req.param("id");
-    if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
-    const row = repo.findArtifactRow(idParam);
+  authed.get("/artifacts/:id/wait", (c) => {
+    const row = repo.findArtifactRow(c.req.param("id"));
     if (!row) return missingArtifact(c);
 
     const types = parseEventFilter(c.req.query("events"));
     const includeAgent = c.req.query("includeAgent") === "1" || c.req.query("includeAgent") === "true";
     const position = events.positionOf(row.id, c.req.query("after") ?? c.req.header("last-event-id"));
-    const timeoutSec = Math.min(
-      600,
-      Math.max(1, Number(c.req.query("timeout") ?? 300) || 300)
-    );
+    const timeoutSec = Math.min(MAX_WAIT_SEC, Math.max(1, Number(c.req.query("timeout")) || 300));
     const agentLabel = (c.req.query("agent") ?? "Agent").trim().slice(0, 60) || "Agent";
 
-    // Immediate catch-up if matching events occurred since `after`
     const news = () => events.getSince(row.id, position, types, includeAgent);
+    // Immediate catch-up if matching events occurred since `after`
     const missed = news();
-    if (missed.length > 0) {
-      return c.json(buildWatchSnapshot(row.id, row.slug, row.title, c.req.raw, missed, false));
-    }
+    if (missed.length > 0) return c.json(buildWatchSnapshot(row.id, c.req.raw, missed, false));
 
-    const timedOut = await new Promise<boolean>(
-      (resolve) => {
-        let settled = false;
-        let timer: ReturnType<typeof setTimeout> | null = null;
-        let heartbeat: ReturnType<typeof setInterval> | null = null;
-
+    return eventualJson(c, async (signal) => {
+      const timedOut = await new Promise<boolean>((resolve) => {
         const { watcherId, unsubscribe } = events.subscribe(row.id, {
           agentLabel,
           types,
           includeAgent,
           onEvent: () => finish(false),
+          onEnd: () => finish(true),
         });
         const actorId = `watcher:${watcherId}`;
 
@@ -1097,37 +1085,23 @@ export function createApiRouter(
             activeView: "review",
           });
         touchPresence();
-        heartbeat = setInterval(touchPresence, 20_000);
-        if (typeof heartbeat.unref === "function") heartbeat.unref();
-
-        const cleanup = () => {
-          if (timer) clearTimeout(timer);
-          if (heartbeat) clearInterval(heartbeat);
-          unsubscribe();
-          collab.removeAgentPresence(row.id, actorId);
-          c.req.raw.signal.removeEventListener("abort", onAbort);
-        };
+        const heartbeat = setInterval(touchPresence, 20_000);
+        const timer = setTimeout(() => finish(true), timeoutSec * 1000);
+        heartbeat.unref();
+        timer.unref();
 
         const finish = (timedOut: boolean) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
+          clearTimeout(timer);
+          clearInterval(heartbeat);
+          unsubscribe();
+          collab.removeAgentPresence(row.id, actorId);
           resolve(timedOut);
         };
-
-        const onAbort = () => finish(true);
-        c.req.raw.signal.addEventListener("abort", onAbort, { once: true });
-        if (c.req.raw.signal.aborted) {
-          finish(true);
-          return;
-        }
-
-        timer = setTimeout(() => finish(true), timeoutSec * 1000);
-        if (typeof timer.unref === "function") timer.unref();
-      }
-    );
-
-    return c.json(buildWatchSnapshot(row.id, row.slug, row.title, c.req.raw, news(), timedOut));
+        signal.addEventListener("abort", () => finish(true), { once: true });
+        if (signal.aborted) finish(true);
+      });
+      return buildWatchSnapshot(row.id, c.req.raw, news(), timedOut);
+    });
   });
 
   /**
@@ -1166,6 +1140,7 @@ export function createApiRouter(
           onEvent: (ev) => {
             push(`id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
           },
+          onEnd: () => close(),
         });
         const actorId = `watcher:${watcherId}`;
 

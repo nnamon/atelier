@@ -58,9 +58,12 @@ describe("starting", () => {
       stdout: "pipe",
       stderr: "pipe",
     });
+  /** The address of a server, once it is there. */
   const started = async (server: ReturnType<typeof run>) => {
     const { value } = await server.stdout.getReader().read();
-    expect(new TextDecoder().decode(value)).toContain("listening on");
+    const line = new TextDecoder().decode(value);
+    expect(line).toContain("listening on");
+    return /http:\S+/.exec(line)![0];
   };
 
   it("says in one line why it can't", async () => {
@@ -136,6 +139,18 @@ describe("starting", () => {
     const outcomes = await Promise.all(starts.map((start) => new Response(start.stdout).text()));
     expect(outcomes.map((text) => text.trim()).sort()).toEqual(["in", "out", "out"]);
   }, 20_000);
+
+  it("answers the agents that wait before it stops", async () => {
+    const server = run({ ATELIER_DATA_DIR: folder("waiting") });
+    const url = `${await started(server)}/api/artifacts`;
+    const headers = { "content-type": "application/json" };
+    await fetch(url, { method: "POST", headers, body: JSON.stringify({ title: "Notes", slug: "notes", content: "One" }) });
+    // This much has arrived once it waits.
+    const answers = await Promise.all([1, 2, 3].map(() => fetch(`${url}/notes/wait`)));
+    server.kill();
+    for (const answer of answers) expect(await answer.json()).toMatchObject({ timedOut: true, slug: "notes", events: [] });
+    expect(await server.exited).toBe(0);
+  });
 
   it("leaves what it needs to start on a full disk", () => {
     const dir = folder("full");
