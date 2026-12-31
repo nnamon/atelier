@@ -137,7 +137,7 @@ export function createAtelierMcpServer(
         `- Replace or add a source file: \`${send}-T index.html ${base}/api/artifacts/<slug>/files/\`; download it: \`${download}-o index.html ${base}/api/artifacts/<slug>/files/index.html\`\n` +
         `- Shared project files, any number: \`${send}-F prefix=images -F file=@a.png -F file=@b.png ${base}/api/projects/<project>/files\`\n` +
         `- A whole folder: \`(cd <folder> && zip -qr - .) | ${send}-H "content-type: application/zip" --data-binary @- "${base}/api/projects/<project>/files?prefix=images"\`\n` +
-        `Full guide: ${base}/api/skill. HTTP reference: ${base}/api/docs.`,
+        `This is Atelier ${ATELIER_VERSION}. Its full guide, if you have none or one for another version: ${base}/api/skill. HTTP reference: ${base}/api/docs.`,
     }
   );
 

@@ -1,4 +1,4 @@
-# Navuln Atelier — API & Protocol Reference (v0.7.0)
+# Navuln Atelier — API & Protocol Reference (v0.8.0)
 
 This document defines the complete HTTP REST API, Streamable HTTP MCP interface, WebSocket multiplayer protocol, and `window.atelier` sandbox SDK.
 
@@ -13,6 +13,7 @@ This document defines the complete HTTP REST API, Streamable HTTP MCP interface,
 
 - **CORS & WebSocket Origin:** Restricted to `ATELIER_PUBLIC_URL` (plus `ATELIER_ALLOWED_ORIGINS` and local dev ports in `local` mode). Arbitrary cross-origin browser requests with credentials are rejected (`403`).
 - **Error Envelope:** All `/api` errors return JSON `{ "error": "<human-readable message>", "code": "<MACHINE_CODE>", "details"?: ... }`. Unknown fields in a create, update or patch body are errors, not ignored. `413 TOO_LARGE` means the request is longer than 70 MB, and `507 STORAGE` that the server could not write, for example because its disk is full. With `curl`, use `--fail-with-body` instead of `-f` to see `error`.
+- **Lengths:** A comment can have up to 100,000 characters. What only describes the rest is cut off with `…` when it is too long: titles after 200 characters, tags 40, author labels 80, version messages 2,000, statuses 120 and quoted passages 500.
 - **Reference:** `GET /api/docs` returns this document and `GET /api/skill` the agent guide, both matching the running version.
 
 ---
@@ -22,13 +23,13 @@ This document defines the complete HTTP REST API, Streamable HTTP MCP interface,
 ### Health & Session
 - `GET /api/health` → `{ ok, name, mode, version }`
 - `GET /api/auth/session` → `{ mode, authenticated, publicUrl, t3DispatchConfigured, maxFileBytes, version }`
-- `POST /api/auth/login` — Body: `{ secret }` (rate-limited: 10 attempts / 5 min) → sets `atelier_session` cookie.
+- `POST /api/auth/login` — Body: `{ secret }` (rate-limited: 10 attempts / 5 min) → sets the `atelier_session` cookie, which lasts until 30 days after the last visit.
 - `POST /api/auth/logout` → clears session cookie.
 
 ### Artifacts & Revisions (Owner Auth)
 - `GET /api/artifacts` — Query: `q`, `kind`, `project`, `threadId`, `visibility`, `starred=1`, `trashed=1`, `limit` → `{ artifacts: ArtifactSummary[], total, active }`. Without `limit` these are all of them, and `total` counts also those that `limit` leaves out. `q` finds words in titles, slugs, tags, and what one can read in the artifact, also what its scripts write. The best matches come first, each with a `snippet`.
 - `POST /api/artifacts` — Body: `CreateArtifactInput` (`title`, `content` for the main file and `files` for the others or all of them, optional `kind`, `entryFile`, `slug`, `project`, `threadId`, `tags`, `visibility`) → `201 { artifact, buildError?, warnings? }` (returns `409 CONFLICT` on duplicate slug). `kind` and `entryFile` go by the file names; `content` alone counts as `html`.
-- `POST /api/artifacts` as `multipart/form-data` — One or more `file` parts plus any of the fields above (`tags` comma-separated). UTF-8 text becomes source files and anything else becomes assets. `title` defaults to the first file name, and `kind` and `entryFile` are inferred. Two files of the same name are refused; `curl` drops folders unless you add `;filename=css/a.css`. Returns a **receipt**: `201 { id, slug, version, filePaths, studioUrl, shareUrl, filesUrl, …, buildError?, warnings?, failed? }`.
+- `POST /api/artifacts` as `multipart/form-data` — One or more `file` parts plus any of the fields above (`tags` comma-separated). Text in UTF-8, UTF-16 or windows-1252 becomes source files and anything else becomes assets. `title` defaults to the first file name, and `kind` and `entryFile` are inferred. Two files of the same name are refused; `curl` drops folders unless you add `;filename=css/a.css`. Returns a **receipt**: `201 { id, slug, version, filePaths, studioUrl, shareUrl, filesUrl, …, buildError?, warnings?, failed? }`.
 - `GET /api/artifacts/:idOrSlug/files/<path>?v=<version>` — One source file as plain text (live content unless `v` is given).
 - `PUT /api/artifacts/:idOrSlug/files/<path>?message=&authorLabel=&ifVersion=` — Replaces or adds one source file from the raw request body (`curl -T`) → receipt.
 - `GET /api/artifacts/:idOrSlug` — Query: `?v=<version>&have=<tag>,<tag>` → `{ artifact, fileTags, annotations, presence, watchers }`. `fileTags` names the text of each file, and `artifact.files` leaves out those that you list in `have`. Note `artifact.latestVersion` always reports the head version while `artifact.viewingVersion` reports the inspected revision.

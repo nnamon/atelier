@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zipSync, strToU8 } from "fflate";
+import { ATELIER_VERSION } from "@atelier/shared";
 import { createAtelierApp, type AtelierAppContext } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 
@@ -321,6 +322,8 @@ describe("trash and reference", () => {
     const skill = await ctx.app.request("http://my.host:9/api/skill");
     const text = await skill.text();
     expect(text).toContain("A=http://my.host:9 ");
+    // Agents have copies of it, and need to see when one is out of date.
+    expect(text).toContain(`For Navuln Atelier ${ATELIER_VERSION}.`);
     expect(text).not.toContain("127.0.0.1:4173");
     expect((await call(ctx, "GET", "/api/docs")).text).toContain("REST API");
   });

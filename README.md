@@ -184,6 +184,8 @@ bun run dev
 bun run typecheck && bun test && bun run build && bun run start
 ```
 
+Both ways read `.env`, if there is one, and keep their data in `./data`.
+
 ---
 
 ## Working with coding agents
@@ -229,11 +231,11 @@ curl -N "http://127.0.0.1:4173/api/artifacts/<slug>/events?agent=Agent"
 
 ### 4. Agent skill & self-hosted docs
 
-The server serves its own up-to-date skill and API reference at `/api/skill` and `/api/docs`. To install [skills/navuln-atelier/SKILL.md](skills/navuln-atelier/SKILL.md) globally on your machine:
+The server serves its own up-to-date skill and API reference at `/api/skill` and `/api/docs`. Install the skill from there, and again after an upgrade, so that it fits the version and the address of your server:
 
 ```bash
 mkdir -p ~/.agents/skills/navuln-atelier
-cp skills/navuln-atelier/SKILL.md ~/.agents/skills/navuln-atelier/SKILL.md
+curl -fsS http://127.0.0.1:4173/api/skill -o ~/.agents/skills/navuln-atelier/SKILL.md
 
 # Optional symlinks for Claude Code, Codex, or Antigravity
 ln -sfn ~/.agents/skills/navuln-atelier ~/.claude/skills/navuln-atelier
@@ -290,12 +292,13 @@ Automatic backups are off by default. Enable them with a host folder outside the
 
 ```bash
 mkdir -p ./backups
+sudo chown 1000 ./backups   # Linux only: Atelier runs as this user in its container
 ATELIER_BACKUP_PATH=./backups docker compose -f docker-compose.yml -f docker-compose.backups.yml up -d
 ```
 
-- Snapshots run hourly when data has changed (`ATELIER_BACKUP_INTERVAL_MINUTES`), before schema upgrades, and on demand from the sidebar.
+- Snapshots run hourly when data has changed (`ATELIER_BACKUP_INTERVAL_MINUTES`), before schema upgrades, and on demand from the sidebar. Texts and uploads are stored once for all of them, so each takes little room.
 - Retention keeps 24 hourly, 14 daily, 8 weekly, and the last 3 pre-upgrade snapshots. Each snapshot is verified after creation (unencrypted).
-- Restore with `scripts/restore.sh` (Docker) or `bun run backup list` / `bun run backup restore <id>` (non-Docker). Replaced databases are kept under `replaced-<timestamp>/`.
+- Restore with `scripts/restore.sh` (Docker) or `bun run backup list` / `bun run backup restore <id>` (non-Docker), using the version of Atelier that made the snapshot or a newer one. What was there before is kept under `replaced-<timestamp>/`.
 - For off-machine copies (iCloud Drive, Dropbox, rsync), back up to a normal local folder and sync from the host rather than mounting a cloud folder into Docker.
 
 ---
