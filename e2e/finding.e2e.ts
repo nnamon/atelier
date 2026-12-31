@@ -125,3 +125,18 @@ test("a link to something in the trash offers to take it out", async ({ atelier,
   await page.getByRole("button", { name: "Restore" }).click();
   await expect(page.locator("article")).toContainText("Plover");
 });
+
+test("a menu answers to the arrow keys and to Escape", async ({ atelier, page }) => {
+  await atelier.add("markdown", "# One", { title: "With a menu" });
+  await page.goto(`${atelier.url}/all`);
+  const button = page.getByRole("button", { name: "Actions for With a menu" });
+  await button.focus();
+  await page.keyboard.press("Enter");
+  const entries = page.getByRole("menuitem");
+  await expect(entries.first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(entries.nth(1)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(entries.first()).toBeHidden();
+  await expect(button).toBeFocused();
+});

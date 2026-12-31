@@ -146,3 +146,12 @@ for (const [device, viewport] of Object.entries(WINDOWS)) {
     });
   });
 }
+
+test("the tab of the open file is in sight among many", async ({ atelier, page }) => {
+  const files = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`assets/number-${i}.js`, `// ${i}`]));
+  const slug = await atelier.add("html", "<h1>Many files</h1>", { files });
+  await page.goto(`${atelier.url}/a/${slug}`);
+  await page.getByRole("button", { name: "Code", exact: true }).click();
+  await expect(page.locator(".cm-content")).toContainText("Many files");
+  await expect(page.getByRole("button", { name: "index.html" }).last()).toBeInViewport({ ratio: 1 });
+});

@@ -356,3 +356,11 @@ test("a tab that nobody looks at waits with a new version until somebody does", 
   await expect(words).toHaveText("Version four");
   expect(requests.filter((path) => path.endsWith("/sandbox"))).toHaveLength(1);
 });
+
+test("a script can use what a scroll method returns as it always could", async ({ atelier, page }) => {
+  // New browsers return a promise. React takes that for a clean-up, tries to call it, and leaves the page blank.
+  const returned = "[scrollTo(0, 0), document.body.scrollTo(0, 0), document.body.scrollIntoView()].map(String)";
+  const slug = await atelier.add("html", `<p></p><script>document.querySelector("p").textContent = ${returned}</script>`);
+  const text = await open(page, `${atelier.url}/a/${slug}`);
+  await expect(text.locator("p")).toHaveText("undefined,undefined,undefined");
+});
