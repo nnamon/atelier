@@ -89,3 +89,20 @@ test("a half-written reply in the inbox survives a reload", async ({ atelier, pa
   await page.reload();
   await expect(reply).toHaveValue("Half an answer");
 });
+
+test("every change in a very long file can be reached", async ({ atelier, page }) => {
+  const lines = Array.from({ length: 45_000 }, (_, i) => `Line ${i}.`);
+  const slug = await atelier.add("markdown", lines.join("\n"));
+  await atelier.update(slug, lines.map((line, i) => (i === 3 || i === 44_000 ? `${line} Changed.` : line)).join("\n"));
+  await open(page, `${atelier.url}/a/${slug}`);
+  await page.getByTitle("Version history").click();
+  await page.getByRole("button", { name: "2 saves" }).click();
+  await page.getByTitle("See what changed from v1 to v2").click();
+  const changes = page.getByTestId("revision-diff-view");
+  await expect(changes.getByText("1 / 2 changes")).toBeVisible();
+  await expect(changes.getByText("Line 3. Changed.")).toBeInViewport();
+  await expect(changes.getByRole("button", { name: "Show more (25,000 lines left)" })).toBeAttached();
+  await page.keyboard.press("j");
+  await expect(changes.getByText("2 / 2 changes")).toBeVisible();
+  await expect(changes.getByText("Line 44000. Changed.")).toBeInViewport();
+});

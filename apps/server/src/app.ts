@@ -1,5 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+import * as zlib from "node:zlib";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import type { AtelierConfig } from "./config.js";
@@ -34,6 +36,7 @@ const MIME_BY_EXT: Record<string, string> = {
   ".wasm": "application/wasm",
 };
 
+const gzip = promisify(zlib.gzip);
 const COMPRESSIBLE = /^(text\/(?!event-stream)|application\/(javascript|json|manifest\+json)|image\/svg)/;
 
 function acceptsGzip(req: Request): boolean {
@@ -114,7 +117,8 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
       headers.delete("content-length");
     }
     c.res = undefined;
-    c.res = new Response(compress ? Bun.gzipSync(body) : body, { status, headers });
+    // In another thread: a page of many megabytes would hold up everybody else.
+    c.res = new Response(compress ? await gzip(body) : body, { status, headers });
   });
 
   // Strict origin-checked CORS (never reflects arbitrary origins with credentials)

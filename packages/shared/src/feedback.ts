@@ -1,5 +1,5 @@
 import type { AnnotationThread } from "./schemas.js";
-import type { VersionDiff } from "./diff.js";
+import { unifiedDiff, type VersionDiff } from "./diff.js";
 import { firstLines } from "./text.js";
 
 /** People's edits are usually short. A page they pasted would fill the context of the agent that reads this. */
@@ -59,7 +59,8 @@ export function formatFeedbackPrompt(opts: FormatFeedbackOptions): string {
   const { fromVersion, diff } = opts.edits ?? {};
   const hasEdits = diff !== undefined && diff.files.length > 0;
   if (hasEdits) {
-    const { additions, deletions, files, unified } = diff;
+    const { additions, deletions, files } = diff;
+    const unified = unifiedDiff(files);
     const shown = firstLines(unified, MAX_FEEDBACK_DIFF_CHARS);
     const count = `${files.length} file${files.length === 1 ? "" : "s"}`;
     lines.push("");

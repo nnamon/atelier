@@ -11,6 +11,7 @@ import {
   VisibilitySchema,
   formatFeedbackPrompt,
   normalizeFilePath,
+  unifiedDiff,
   type ArtifactDetail,
   type ProjectFile,
 } from "@atelier/shared";
@@ -684,6 +685,7 @@ export function createAtelierMcpServer(
       const only = args.filePath ? result.diff.files.find((f) => f.path === args.filePath) : undefined;
       if (args.filePath && !only) return errText(`No changes in "${args.filePath}" between these versions.`);
       const shown = only ?? result.diff;
+      const files = only ? [only] : result.diff.files;
       const isUntouched = args.fromVersion === undefined && args.toVersion === undefined && result.diff.files.length === 0;
       return okJson({
         ...(isUntouched ? { note: `Nobody changed anything since v${result.fromVersion}. Pass \`toVersion\` to see what a version changed.` } : {}),
@@ -691,13 +693,13 @@ export function createAtelierMcpServer(
         toVersion: result.toVersion,
         additions: shown.additions,
         deletions: shown.deletions,
-        changedFiles: (only ? [only] : result.diff.files).map((f) => ({
+        changedFiles: files.map((f) => ({
           path: f.path,
           status: f.status,
           additions: f.additions,
           deletions: f.deletions,
         })),
-        ...cappedDiff(shown.unified),
+        ...cappedDiff(unifiedDiff(files)),
       });
     }
   );

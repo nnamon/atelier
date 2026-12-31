@@ -41,7 +41,6 @@ export interface FileDiff {
   status: "added" | "modified" | "deleted" | "unchanged";
   additions: number;
   deletions: number;
-  unified: string;
   lines: DiffLine[];
 }
 
@@ -49,7 +48,6 @@ export interface TreeDiff {
   additions: number;
   deletions: number;
   files: FileDiff[];
-  unified: string;
 }
 
 /** What changed from one version to another. 0 is before the first one. */
@@ -185,7 +183,11 @@ export function diffLines(oldText: string, newText: string): DiffLine[] {
   return out;
 }
 
-function renderUnifiedHunks(path: string, lines: DiffLine[], contextRadius = 3): string {
+/** The changes in the format of `diff -u`. */
+export const unifiedDiff = (files: FileDiff[]): string =>
+  files.map(({ path, lines }) => unifiedHunks(path, lines)).filter(Boolean).join("\n\n");
+
+function unifiedHunks(path: string, lines: DiffLine[], contextRadius = 3): string {
   const changedIdx: number[] = [];
   for (let i = 0; i < lines.length; i++) {
     if (lines[i]!.type !== "context") changedIdx.push(i);
@@ -233,7 +235,6 @@ export function computeFileDiff(
       additions: lines.length,
       deletions: 0,
       lines,
-      unified: renderUnifiedHunks(path, lines),
     };
   }
   if (oldText !== undefined && newText === undefined) {
@@ -244,13 +245,12 @@ export function computeFileDiff(
       additions: 0,
       deletions: lines.length,
       lines,
-      unified: renderUnifiedHunks(path, lines),
     };
   }
   const a = oldText ?? "";
   const b = newText ?? "";
   if (a === b) {
-    return { path, status: "unchanged", additions: 0, deletions: 0, lines: [], unified: "" };
+    return { path, status: "unchanged", additions: 0, deletions: 0, lines: [] };
   }
   const lines = diffLines(a, b);
   let additions = 0;
@@ -265,7 +265,6 @@ export function computeFileDiff(
     additions,
     deletions,
     lines,
-    unified: renderUnifiedHunks(path, lines),
   };
 }
 
@@ -287,12 +286,7 @@ export function computeTreeDiff(
     }
   }
 
-  return {
-    additions,
-    deletions,
-    files,
-    unified: files.map((f) => f.unified).filter(Boolean).join("\n\n"),
-  };
+  return { additions, deletions, files };
 }
 
 const INLINE_TOKEN_RE = /\s+|[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu;

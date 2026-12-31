@@ -19,6 +19,7 @@ import {
   formatFeedbackPrompt,
   hasSameFiles,
   normalizeFilePath,
+  unifiedDiff,
   type ArtifactDetail,
   type AssetItem,
   type UpdateArtifactInput,
@@ -1062,7 +1063,7 @@ export function createApiRouter(
             toVersion: edits.toVersion,
             additions: edits.diff.additions,
             deletions: edits.diff.deletions,
-            unified: firstLines(edits.diff.unified, MAX_FEEDBACK_DIFF_CHARS),
+            unified: firstLines(unifiedDiff(edits.diff.files), MAX_FEEDBACK_DIFF_CHARS),
           }
         : null,
       prompt,

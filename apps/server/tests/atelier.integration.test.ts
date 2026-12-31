@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { unzipSync, strFromU8 } from "fflate";
 import * as Y from "yjs";
-import { ATELIER_VERSION } from "@atelier/shared";
+import { ATELIER_VERSION, unifiedDiff } from "@atelier/shared";
 import { createAtelierApp, type AtelierAppContext } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { bundleReactFiles } from "../src/runtime/bundler.js";
@@ -103,7 +103,7 @@ describe("Navuln Atelier Production Integration Suite", () => {
     expect(diff?.toVersion).toBe(2);
     expect(diff?.diff.additions).toBe(2);
     expect(diff?.diff.deletions).toBe(1);
-    expect(diff?.diff.unified).toContain("+Line B updated by human");
+    expect(unifiedDiff(diff!.diff.files)).toContain("+Line B updated by human");
 
     // Once an agent has written v3, it knows what people changed before.
     ctx.repo.updateArtifact(created.id, {
@@ -120,7 +120,7 @@ describe("Navuln Atelier Production Integration Suite", () => {
     const stepDiff = ctx.repo.getDiff(created.id, 2, 3);
     expect(stepDiff?.fromVersion).toBe(2);
     expect(stepDiff?.toVersion).toBe(3);
-    expect(stepDiff?.diff.unified).toContain("+Line B finalized by agent");
+    expect(unifiedDiff(stepDiff!.diff.files)).toContain("+Line B finalized by agent");
 
     const v1Diff = ctx.repo.getDiff(created.id, 0, 1);
     expect(v1Diff?.fromVersion).toBe(0);
