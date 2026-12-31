@@ -141,7 +141,9 @@ export const DeckView: React.FC<DeckViewProps> = ({
   useLayoutEffect(() => {
     stageRef.current!.scrollTop = 0;
   }, [index]);
-  useLayoutEffect(() => currentCardRef.current?.scrollIntoView({ block: "nearest" }), [gridOpen, index]);
+  useLayoutEffect(() => {
+    currentCardRef.current?.scrollIntoView({ block: "nearest" });
+  }, [gridOpen, index]);
 
   // Somebody wants to see what a comment is about.
   useEffect(() => {
@@ -150,8 +152,9 @@ export const DeckView: React.FC<DeckViewProps> = ({
     const to = Math.min(anchor.slideIndex ?? index, slides.length - 1);
     if (to !== index) return onSlideChange(to);
     if (gridOpen) return setGridOpen(false);
-    const place = anchor.quote ? articleText.read().find(quoteOf(anchor)) : null;
-    onShown?.(place !== null || !anchor.quote);
+    const isAboutWords = anchor.type !== "point" && anchor.quote !== undefined;
+    const place = isAboutWords ? articleText.read().find(quoteOf(anchor)) : null;
+    onShown?.(place !== null || !isAboutWords);
     if (place) revealPassage(stageRef.current!, articleText.read(), place, "smooth");
   }, [wanted, annotations, index, gridOpen]);
 
@@ -194,9 +197,9 @@ export const DeckView: React.FC<DeckViewProps> = ({
     if (document.fullscreenElement) void document.exitFullscreen();
     onPickAnchor?.(anchor);
   };
-  const pickPassage = (type: "text" | "element", passage: Passage) => {
+  const pickPassage = (type: AnnotationAnchor["type"], passage: Passage, at?: { xPct: number; yPct: number }) => {
     const { near = 0, ...place } = articleText.read().anchorAt(passage);
-    pick({ type, slideIndex: index, ...place, near: (index + near) / slides.length });
+    pick({ type, slideIndex: index, ...place, near: (index + near) / slides.length, ...at });
   };
 
   const showPart = (slug: string) => {
@@ -213,27 +216,27 @@ export const DeckView: React.FC<DeckViewProps> = ({
     if (window.getSelection()?.toString().trim()) return;
     const passage = articleText.read().passageAt(e.target as Element);
     if (passage) return pickPassage("element", passage);
-    // There are no words there, so it is about the place.
+    // There are no words there, so it is about the place. The first line tells which slide that is, once others are put in before it.
     const box = contentRef.current!.getBoundingClientRect();
     const percent = (at: number, size: number) => Math.min(98, Math.max(2, Math.round((at / Math.max(1, size)) * 1000) / 10));
-    pick({
-      type: "point",
-      slideIndex: index,
-      xPct: percent(e.clientX - box.left, box.width),
-      yPct: percent(e.clientY - box.top, box.height),
-    });
+    const at = { xPct: percent(e.clientX - box.left, box.width), yPct: percent(e.clientY - box.top, box.height) };
+    const [title = ""] = articleText.read().text.split("\n", 1);
+    if (title) pickPassage("point", { from: 0, to: title.length }, at);
+    else pick({ type: "point", slideIndex: index, ...at });
   };
 
   const comments = useMemo(
     () => (isFullscreen ? NO_COMMENTS : annotations.filter(({ anchor }) => (anchor.slideIndex ?? 0) === index)),
     [annotations, index, isFullscreen]
   );
+  const isOnPlace = ({ anchor }: AnnotationThread) => anchor.type === "point";
+  const notes = useMemo(() => comments.filter((it) => !isOnPlace(it)), [comments]);
   /** Those that are about a place on the slide, or about words that are gone. */
   const pins = useMemo(
     () =>
-      comments.filter(({ status, anchor: { quote, xPct, yPct, ...anchor } }) => {
-        if (status !== "open" || xPct === undefined || yPct === undefined) return false;
-        return !quote || (articleText.version > 0 && !articleText.read().find(quoteOf({ ...anchor, quote })));
+      comments.filter((it) => {
+        if (it.status !== "open" || it.anchor.xPct === undefined || it.anchor.yPct === undefined) return false;
+        return isOnPlace(it) || (articleText.version > 0 && !articleText.read().find(quoteOf(it.anchor)));
       }),
     [comments, articleText.version]
   );
@@ -337,7 +340,7 @@ export const DeckView: React.FC<DeckViewProps> = ({
               articleRef={articleRef}
               articleText={articleText}
               theme={theme}
-              annotations={comments}
+              annotations={notes}
               pinNumbers={pinNumbers}
               activeAnnotationId={activeAnnotationId}
               presence={presence}

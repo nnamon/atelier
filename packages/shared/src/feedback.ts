@@ -45,7 +45,8 @@ export function formatFeedbackPrompt(opts: FormatFeedbackOptions): string {
         anchorBits.push(`\`${a.anchor.filePath}${a.anchor.line ? `:${a.anchor.line}` : ""}\``);
       }
       if (a.anchor.slideIndex !== undefined) anchorBits.push(`slide ${a.anchor.slideIndex + 1}`);
-      if (a.anchor.xPct !== undefined && a.anchor.yPct !== undefined) {
+      const isAboutPlace = a.anchor.type === "point" || !a.anchor.quote;
+      if (isAboutPlace && a.anchor.xPct !== undefined && a.anchor.yPct !== undefined) {
         anchorBits.push(`(${Math.round(a.anchor.xPct)}%, ${Math.round(a.anchor.yPct)}%)`);
       }
       const header = anchorBits.length > 0 ? ` [${anchorBits.join(" · ")}]` : "";

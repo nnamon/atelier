@@ -1,3 +1,12 @@
+// New versions of Chrome return a promise here. An effect such as `() => end.current.scrollIntoView()` hands that to React,
+// which takes it for a function and stops the whole page.
+for (const owner of [Element.prototype, window]) {
+  for (const name of ["scroll", "scrollTo", "scrollBy", "scrollIntoView"]) {
+    const native = owner[name];
+    if (native) owner[name] = function (...args) { native.apply(this, args); };
+  }
+}
+
 const themeListeners = new Set();
 const pendingKv = new Map();
 let currentTheme = CFG.theme;

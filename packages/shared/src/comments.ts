@@ -96,8 +96,16 @@ export const QUOTE_NOTES = {
   unclear: "These words are in the text more than once. The line is the most likely one.",
 };
 
-/** What Atelier before 0.9 took for the words of a comment that was only about a place on a slide. */
-const SLIDE_NUMBER = /^slide \d+( \/ \d+)?\s*/i;
+/**
+ * Before 0.9, a comment on a slide was always one on a place, with the words that were there. Those could begin with the
+ * number of the slide, or be nothing else.
+ */
+function upgradeAnchor(anchor: AnnotationAnchor): AnnotationAnchor {
+  const { type, quote, before, slideIndex } = anchor;
+  if (type !== "point" || slideIndex === undefined || !quote || before !== undefined) return anchor;
+  const words = quote.replace(/^slide \d+( \/ \d+)?\s*/i, "");
+  return words ? { ...anchor, type: "element", quote: words } : { ...anchor, quote: undefined };
+}
 
 /** Tells for open comments where their words are now, for whoever only knows the source of an artifact. */
 export function locateComments<T extends AnnotationThread>(
@@ -107,9 +115,7 @@ export function locateComments<T extends AnnotationThread>(
 ): T[] {
   const sources = new Sources(artifact);
   return threads.map((it) => {
-    const isOnSlide = it.anchor.slideIndex !== undefined && it.anchor.xPct !== undefined;
-    const quote = isOnSlide ? it.anchor.quote?.replace(SLIDE_NUMBER, "") : it.anchor.quote;
-    const thread: T = { ...it, anchor: { ...it.anchor, quote: quote || undefined }, quoteNote: undefined };
+    const thread: T = { ...it, anchor: upgradeAnchor(it.anchor), quoteNote: undefined };
     const { anchor, status } = thread;
     if (!anchor.quote || (status !== "open" && which === "open")) return thread;
     const locate = (path: string) => {
