@@ -113,7 +113,7 @@ export type SandboxToHostPayload =
   | { type: "kv_request"; requestId: string; op: "get" | "set" | "delete" | "list"; key?: string; value?: unknown }
   /** Null means removed. */
   | { type: "storage"; area: "local" | "session"; changes: Array<[key: string, value: string | null]> }
-  | { type: "runtime_error"; message: string; stack?: string }
+  | { type: "runtime_error"; message: string }
   | { type: "annotate_pick"; anchor: AnnotationAnchor }
   | { type: "select_annotation"; annotationId: string }
   | { type: "pointer_move"; xPct: number; yPct: number }

@@ -9,6 +9,7 @@ import { createAtelierApp, type AtelierAppContext } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { bundleReactFiles } from "../src/runtime/bundler.js";
 import { forwardStdioLine } from "../src/mcp/stdio.js";
+import { readable } from "./helpers.js";
 
 const tempDirs: string[] = [];
 const contexts: AtelierAppContext[] = [];
@@ -186,12 +187,12 @@ describe("Navuln Atelier Production Integration Suite", () => {
       "styles.css": `body { color: #000; } /* </style><script>alert(1)</script> */`,
     };
 
-    const first = await bundleReactFiles(files, "Scene.tsx");
+    const first = await bundleReactFiles({ texts: files, urls: {} }, "Scene.tsx");
     expect(first.cached).toBe(false);
     expect(first.code).toContain("ThermalCore");
     expect(first.code).toContain("https://esm.sh/three@0.176.0");
     expect(first.code).toContain("three@0.176.0,@react-three/fiber@9.1.2");
-    expect((await bundleReactFiles(files, "Scene.tsx")).cached).toBe(true);
+    expect((await bundleReactFiles({ texts: files, urls: {} }, "Scene.tsx")).cached).toBe(true);
 
     const created = ctx.repo.createArtifact({
       title: "3D Assembly $&",
@@ -249,8 +250,8 @@ describe("Navuln Atelier Production Integration Suite", () => {
       body: JSON.stringify({ theme: "light" }),
     });
     const htmlBody = (await htmlSandbox.json()) as { html: string };
-    expect(htmlBody.html).toContain(".box { border: 1px solid #000; }");
-    expect(htmlBody.html).toContain(`console.log("sibling-ok");`);
+    expect(readable(htmlBody.html)).toContain(".box { border: 1px solid #000; }");
+    expect(readable(htmlBody.html)).toContain(`console.log("sibling-ok");`);
 
     const mdArt = ctx.repo.createArtifact({
       title: "Script Escape Test",

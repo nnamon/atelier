@@ -1,6 +1,7 @@
 import { Marked, Renderer, type Token, type Tokens } from "marked";
 import markedFootnote from "marked-footnote";
 import DOMPurify from "dompurify";
+import { decodeName, findFile } from "@atelier/shared";
 
 /**
  * Splits a Markdown presentation deck on `---` horizontal rules, normalizing CRLF,
@@ -102,21 +103,24 @@ export interface MarkdownOptions {
   interactiveTasks?: boolean;
 }
 
-/** Resolver over an artifact's attached assets and its project's shared files. */
-export function urlResolver(
-  assets: Array<{ filename: string; url: string }>,
-  projectFiles: Array<{ path: string; url: string }>
-): (href: string) => string | null {
-  const byName = new Map(assets.map((a) => [a.filename, a.url]));
-  const byPath = new Map(projectFiles.map((f) => [`@project/${f.path}`, f.url]));
+/** Finds what an artifact's text names: its other files, which come as `data:` URIs, its assets, and its project's shared files. */
+export function urlResolver(artifact: {
+  files: Record<string, string>;
+  entryFile: string;
+  assets: Array<{ filename: string; url: string }>;
+  projectFiles: Array<{ path: string; url: string }>;
+}): (href: string) => string | null {
+  const { [artifact.entryFile]: _main, ...texts } = artifact.files;
+  const urls: Record<string, string> = {};
+  for (const { filename, url } of artifact.assets) urls[filename] = url;
+  for (const { path, url } of artifact.projectFiles) urls[`@project/${path}`] = url;
+  const names = { ...texts, ...urls };
   return (href) => {
-    let clean = href.replace(/^\.?\//, "");
-    try {
-      clean = decodeURIComponent(clean);
-    } catch {
-      // A literal % in the name: match it as written.
-    }
-    return byPath.get(clean) ?? byName.get(clean) ?? byName.get(clean.replace(/^assets\//, "")) ?? null;
+    const name = findFile(href, names);
+    if (name === undefined) return null;
+    const type = /\.svg$/i.test(name) ? "image/svg+xml" : "text/plain";
+    // Made once, though a document is rendered again with every letter that is typed.
+    return (urls[name] ??= `data:${type};charset=utf-8,${encodeURIComponent(texts[name]!)}`);
   };
 }
 
@@ -229,6 +233,10 @@ const resolve = (href: string) => options.resolveUrl?.(href) ?? href;
 
 function linkTag(href: string, title: string | null | undefined, inner: string): string {
   const url = resolve(href);
+  if (url !== href && url.startsWith("data:")) {
+    const name = decodeName(href.replace(/[?#].*$/, "")).replace(/^.*\//, "");
+    return `<a href="${escapeHtml(url)}" download="${escapeHtml(name)}">${inner}</a>`;
+  }
   const isExternal = url !== href || (/^https?:\/\//i.test(url) && !url.startsWith(`${globalThis.location?.origin}/`));
   return `<a href="${escapeHtml(url)}"${title ? ` title="${escapeHtml(title)}"` : ""}${
     isExternal ? ' target="_blank" rel="noopener noreferrer"' : ""
@@ -342,6 +350,7 @@ markdown.use({
 export function renderSafeMarkdown(src: string, opts: MarkdownOptions = {}): string {
   return DOMPurify.sanitize(renderUnsanitizedMarkdown(src, opts), {
     ADD_ATTR: ["aria-hidden", "style", "target"],
+    ADD_DATA_URI_TAGS: ["a"],
     FORBID_TAGS: ["script", "iframe", "object", "embed", "form", "style"],
   });
 }

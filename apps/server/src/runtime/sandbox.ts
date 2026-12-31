@@ -1,14 +1,15 @@
 import { readFileSync } from "node:fs";
 import { zipSync, strToU8 } from "fflate";
-import { normalizeFilePath, SANDBOX_STATE_MARK, type ArtifactDetail } from "@atelier/shared";
+import { folderOf, normalizeFilePath, SANDBOX_STATE_MARK, type ArtifactDetail } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
 import type { PreviewWanted } from "../db/previews.js";
-import { bundleReactFiles } from "./bundler.js";
-import { rewriteMarkdownUrls, rewriteHtmlAssetUrls, rewriteProjectUrls, type SandboxResources } from "./resources.js";
+import { bundleReactFiles, type SourceFiles } from "./bundler.js";
+import { PageFiles } from "./page.js";
 
 export interface SandboxRenderOptions {
   artifact: ArtifactDetail;
-  resources: SandboxResources;
+  /** What it can load by name, from `collectResources`. */
+  resources: SourceFiles;
   config: AtelierConfig;
   nonce: string;
   theme: "light" | "dark";
@@ -21,6 +22,7 @@ export interface SandboxRenderOptions {
 
 const script = (name: string) => readFileSync(new URL(`./${name}.client.js`, import.meta.url), "utf8");
 const FRAME_SCRIPT = script("frame");
+const FILES_SCRIPT = script("files");
 const BRIDGE_SCRIPT = script("bridge");
 const PICTURE_SCRIPT = script("picture");
 
@@ -44,8 +46,8 @@ function buildCsp(config: AtelierConfig, publicOrigin: string): string {
   if (config.sandboxOffline) {
     return [
       `default-src 'self' ${publicOrigin} data: blob: 'unsafe-inline'`,
-      `script-src 'unsafe-inline' 'unsafe-eval' blob:`,
-      `style-src 'unsafe-inline'`,
+      `script-src 'unsafe-inline' 'unsafe-eval' data: blob:`,
+      `style-src 'unsafe-inline' data: blob:`,
       `font-src 'self' ${publicOrigin} data: blob:`,
       `img-src 'self' ${publicOrigin} data: blob:`,
       `connect-src 'self' ${publicOrigin} data: blob:`,
@@ -57,18 +59,21 @@ function buildCsp(config: AtelierConfig, publicOrigin: string): string {
   const cdnList = config.allowedCdns.join(" ");
   return [
     `default-src 'self' ${publicOrigin} ${cdnList} data: blob: 'unsafe-inline'`,
-    `script-src 'unsafe-inline' 'unsafe-eval' ${cdnList} blob:`,
-    `style-src 'unsafe-inline' ${cdnList} https://fonts.googleapis.com`,
+    `script-src 'unsafe-inline' 'unsafe-eval' ${cdnList} data: blob:`,
+    `style-src 'unsafe-inline' ${cdnList} https://fonts.googleapis.com data: blob:`,
     `font-src 'self' ${publicOrigin} ${cdnList} https://fonts.gstatic.com data: blob:`,
     `img-src 'self' ${publicOrigin} ${cdnList} https: data: blob:`,
     // The font hosts are here so that a picture of the page can embed the fonts it uses.
     `connect-src 'self' ${publicOrigin} ${cdnList} https://fonts.googleapis.com https://fonts.gstatic.com data: blob:`,
-    `media-src 'self' ${publicOrigin} data: blob:`,
+    `media-src 'self' ${publicOrigin} https: data: blob:`,
     `worker-src blob: data:`,
   ].join("; ");
 }
 
-function buildBridgeScript(opts: SandboxRenderOptions): string {
+/** `assets` are the artifact's other files, for scripts that ask for them by name. */
+function buildBridgeScript(opts: SandboxRenderOptions, page: PageFiles, assets: Record<string, string>): string {
+  const needsFiles =
+    Object.keys(assets).length > 0 || Object.values(opts.artifact.files).some((text) => text.includes("@project/"));
   const bootstrapData = safeJsonForScript({
     nonce: opts.nonce,
     theme: opts.theme,
@@ -81,8 +86,10 @@ function buildBridgeScript(opts: SandboxRenderOptions): string {
       kind: opts.artifact.kind,
       version: opts.artifact.latestVersion,
     },
-    assets: opts.resources.assets,
-    projectFiles: opts.resources.projectUrls,
+    entryFile: opts.artifact.entryFile,
+    assets,
+    projectFiles: page.sharedFiles(),
+    problems: page.problems,
   });
 
   const picture = opts.picture
@@ -97,32 +104,9 @@ ${safeScriptText(PICTURE_SCRIPT)}
 (function() {
   const CFG = ${bootstrapData};
 ${opts.standaloneExport ? "" : `  const STATE = ${SANDBOX_STATE_MARK};\n${safeScriptText(FRAME_SCRIPT)}`}
+${needsFiles ? safeScriptText(FILES_SCRIPT) : "  const findFile = () => null, followLink = () => false;"}
 ${safeScriptText(BRIDGE_SCRIPT)}${picture}})();
 </script>`;
-}
-
-/**
- * Inlines sibling virtual CSS/JS files referenced by relative `<link>` or `<script>` tags
- * in multi-file `html` artifacts so they work cleanly inside opaque-origin `srcdoc` iframes.
- */
-function inlineSiblingHtmlAssets(html: string, files: Record<string, string>): string {
-  let out = html.replace(
-    /<link\b[^>]*rel=["']stylesheet["'][^>]*href=["'](?:\.\/)?([^"']+)["'][^>]*>/gi,
-    (match, href: string) => {
-      const content = files[href];
-      return content !== undefined ? `<style>\n${safeStyleText(content)}\n</style>` : match;
-    }
-  );
-  out = out.replace(
-    /<script\b([^>]*)src=["'](?:\.\/)?([^"']+)["']([^>]*)><\/script>/gi,
-    (match, pre: string, src: string, post: string) => {
-      const content = files[src];
-      return content !== undefined
-        ? `<script${pre}${post}>\n${safeScriptText(content)}\n</script>`
-        : match;
-    }
-  );
-  return out;
 }
 
 export async function renderSandboxHtml(opts: SandboxRenderOptions): Promise<{
@@ -130,27 +114,24 @@ export async function renderSandboxHtml(opts: SandboxRenderOptions): Promise<{
   compileMs: number;
   cached: boolean;
 }> {
-  const { artifact, config, publicOrigin } = opts;
+  const { artifact, config, publicOrigin, resources } = opts;
   const cspTag = `<meta http-equiv="Content-Security-Policy" content="${buildCsp(config, publicOrigin)}">`;
-  const bridge = buildBridgeScript(opts);
-  const { resources } = opts;
+  const page = new PageFiles(resources, artifact.entryFile);
+  const bridgeWith = (assets: Record<string, string>) => buildBridgeScript(opts, page, assets);
   const entry = artifact.files[artifact.entryFile] ?? Object.values(artifact.files)[0] ?? "";
 
-  // 1. Direct HTML artifacts (with multi-file sibling CSS/JS inlining)
+  // 1. Direct HTML artifacts
   if (artifact.kind === "html") {
-    const injectHead = `${cspTag}\n${bridge}`;
-    const inlinable = { ...artifact.files };
-    for (const [path, text] of Object.entries(resources.projectTexts)) inlinable[`@project/${path}`] = text;
-    let html = rewriteHtmlAssetUrls(
-      rewriteProjectUrls(inlineSiblingHtmlAssets(entry, inlinable), resources.projectUrls),
-      resources.assets
-    );
+    await page.bundleModules(entry);
+    let html = page.html(entry);
+    // Opened from disk, a page that doesn't say how it is written is read as something else by Safari.
+    const injectHead = `<meta charset="UTF-8">\n${cspTag}\n${bridgeWith(page.ownFiles())}`;
     if (/<head[^>]*>/i.test(html)) {
       html = html.replace(/<head([^>]*)>/i, (_m, attrs: string) => `<head${attrs}>\n${injectHead}`);
     } else if (/<html[^>]*>/i.test(html)) {
       html = html.replace(/<html([^>]*)>/i, (_m, attrs: string) => `<html${attrs}>\n<head>${injectHead}</head>`);
     } else {
-      html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">${injectHead}</head><body>${html}</body></html>`;
+      html = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">${injectHead}</head><body>${html}</body></html>`;
     }
     return { html, compileMs: 0, cached: true };
   }
@@ -161,10 +142,12 @@ export async function renderSandboxHtml(opts: SandboxRenderOptions): Promise<{
     artifact.kind === "3d" ||
     (artifact.kind === "deck" && /\.(tsx|ts|jsx|js)$/i.test(artifact.entryFile))
   ) {
-    const bundle = await bundleReactFiles(artifact.files, artifact.entryFile, {
-      texts: resources.projectTexts,
-      urls: resources.projectUrls,
-    });
+    const bundle = await bundleReactFiles(resources, artifact.entryFile);
+    await page.bundleModules();
+    // What it imports is in there already.
+    const isBuilt = (name: string) =>
+      !page.workers.has(name) && (bundle.files.includes(name) || /\.(?:[cm]?[jt]s|[jt]sx|css)$/i.test(name));
+    const styles = bundle.styles.map((name) => page.css(resources.texts[name]!, folderOf(name)));
     const tailwindCdn = config.sandboxOffline
       ? ""
       : `<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>`;
@@ -175,7 +158,7 @@ export async function renderSandboxHtml(opts: SandboxRenderOptions): Promise<{
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 ${cspTag}
-${bridge}
+${bridgeWith(page.ownFiles(isBuilt))}
 ${tailwindCdn}
 <style>
   *, *::before, *::after { box-sizing: border-box; }
@@ -195,7 +178,7 @@ ${tailwindCdn}
     background: #000000;
     color: #ffffff;
   }
-  ${safeStyleText(rewriteProjectUrls(bundle.css, resources.projectUrls))}
+  ${safeStyleText(styles.join("\n"))}
 </style>
 </head>
 <body>
@@ -207,6 +190,8 @@ ${safeScriptText(bundle.code)}
 </html>`;
     return { html, compileMs: bundle.compileMs, cached: bundle.cached };
   }
+
+  const bridge = bridgeWith(page.ownFiles());
 
   // 3. SVG standalone render
   if (artifact.kind === "svg") {
@@ -223,7 +208,7 @@ ${cspTag}
 </style>
 ${bridge}
 </head>
-<body>${entry}</body>
+<body>${page.html(entry)}</body>
 </html>`;
     return { html, compileMs: 0, cached: true };
   }
@@ -263,7 +248,7 @@ ${bridge}
 
   // 5. Markdown & Keynote Slide Deck standalone HTML export (safe JSON escaping + deck nav)
   const isDeck = artifact.kind === "deck";
-  const safeMd = safeJsonForScript(rewriteMarkdownUrls(entry, resources));
+  const safeMd = safeJsonForScript(page.markdown(entry));
   const katexLink = config.sandboxOffline
     ? ""
     : `<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css" />`;

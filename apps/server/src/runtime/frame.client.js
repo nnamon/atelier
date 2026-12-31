@@ -258,19 +258,24 @@ function destination(href) {
   if (!/^https?:$/.test(url.protocol)) return null;
   if (url.origin !== STUDIO_ORIGIN) return { elsewhere: url.href };
   if (/^\/([aps]\/[^/]+)?$/.test(url.pathname) && /^(\/|https?:)/i.test(href)) return { studio: url.href };
-  return /^(\/|https?:)/i.test(href) ? { elsewhere: url.href } : { missing: href };
+  if (/^(\/|https?:)/i.test(href)) return { elsewhere: url.href };
+  // "Home", in a page that was written as one of several.
+  const isThisPage = href.replace(/^\.\//, "").replace(/[?#].*$/s, "") === CFG.entryFile;
+  return isThisPage ? { here: url.hash || "#" } : { missing: href };
 }
 
 afterPage("click", (e) => {
   const link = e.composedPath().find((el) => el instanceof Element && el.matches("a, area"));
   const href = (link?.getAttribute("href") ?? link?.getAttribute("xlink:href"))?.trim();
-  if (href === undefined || link.hasAttribute("download") || !inThisFrame(link.getAttribute("target"))) return;
-  if (href.startsWith("#")) {
-    e.preventDefault();
-    return jumpTo(href);
-  }
-  const to = destination(href);
+  if (href === undefined) return;
+  if (followLink(link, href)) return e.preventDefault();
+  if (link.hasAttribute("download") || !inThisFrame(link.getAttribute("target"))) return;
+  const to = href.startsWith("#") ? { here: href } : destination(href);
   if (!to) return;
+  if (to.here) {
+    e.preventDefault();
+    return jumpTo(to.here);
+  }
   if (to.missing !== undefined || (to.studio && isPlainClick(e))) {
     e.preventDefault();
     postToHost(to.studio ? { type: "open", url: to.studio } : { type: "missing", href: to.missing });

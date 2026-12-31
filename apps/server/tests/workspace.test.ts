@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { unzipSync } from "fflate";
 import { createAtelierApp, type AtelierAppContext } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
+import { readable } from "./helpers.js";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -109,7 +110,7 @@ describe("projects", () => {
       content: `<link rel="stylesheet" href="@project/theme.css"><img src="@project/logo.png">`,
     });
     const html = await api(ctx, "POST", `/api/artifacts/${page.id}/sandbox`, {});
-    expect(html.body.html).toContain(".shared-theme{color:red}");
+    expect(readable(html.body.html)).toContain(".shared-theme{color:red}");
     expect(html.body.html).toMatch(/<img src="http:\/\/localhost\/blob\//);
 
     const broken = make(ctx, "Broken", { kind: "react", project: "Kit", content: `import x from "@project/nope"; export default () => x;` });

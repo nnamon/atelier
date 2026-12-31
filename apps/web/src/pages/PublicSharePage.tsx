@@ -78,8 +78,8 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
   };
 
   const resolveUrl = useMemo(
-    () => urlResolver(artifact?.assets ?? [], artifact?.projectFiles ?? []),
-    [artifact?.assets, artifact?.projectFiles]
+    () => (artifact ? urlResolver(artifact) : undefined),
+    [artifact?.files, artifact?.assets, artifact?.projectFiles]
   );
 
   if (isUnreachable) return <Unreachable />;

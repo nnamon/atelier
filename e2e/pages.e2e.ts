@@ -1,4 +1,5 @@
-import { type Page } from "@playwright/test";
+import { readFile, writeFile } from "node:fs/promises";
+import { type Locator, type Page } from "@playwright/test";
 import { expect, fakeOtherSites, longPage, open, scrollDown, test } from "./atelier.js";
 
 const bar = (page: Page) => page.locator("header");
@@ -10,8 +11,76 @@ const COUNTER = `<p>Visit <b></b></p>
   document.querySelector("b").textContent = localStorage.visits;
 </script>`;
 
+const SUN = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><circle cx="20" cy="15" r="9"/></svg>';
+/** A page made of several files, as somebody would have it in a folder. */
+const FOLDER = {
+  "index.html": `<link rel="stylesheet" href="css/page.css">
+    <p>Sum: <b></b></p><img src="sun.svg"><a href="table.csv" download>Table</a> <a href="notes.txt">Notes</a>
+    <script src="js/ready.js" onload="document.title = 'Ready'"></script>
+    <script type="module" src="./js/main.js"></script>
+    <script type="module">import { seen } from "./js/seen.js"; seen.push("page"); window.seen = seen;</script>`,
+  "css/page.css": `@import "more.css"; p { background: url(../sun.svg) }`,
+  "css/more.css": "p { color: rgb(1, 2, 3) }",
+  "js/ready.js": "window.isReady = true;",
+  "js/main.js": `import { seen } from "./seen.js";
+    seen.push("main");
+    const { count } = await (await fetch("data.json")).json();
+    const work = new Worker("js/work.js");
+    work.onmessage = ({ data }) => (document.querySelector("b").textContent = data);
+    work.postMessage(count);`,
+  "js/seen.js": "export const seen = [];",
+  "js/work.js": "onmessage = ({ data }) => postMessage(data + 2);",
+  "data.json": '{ "count": 40 }',
+  "table.csv": "a,b\n1,ü\n",
+  "notes.txt": "Notes",
+  "sun.svg": SUN,
+};
+
+async function expectDownload(page: Page, link: Locator, name: string, content: string): Promise<void> {
+  const download = page.waitForEvent("download");
+  await link.click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe(name);
+  expect(await readFile(await file.path(), "utf8")).toBe(content);
+}
+
+/** Checks that a page made of `FOLDER` has found all of its files. */
+async function expectWhole(page: Page, text: Locator): Promise<void> {
+  await expect(text).toContainText("Sum: 42");
+  await expect(text.locator("p")).toHaveCSS("color", "rgb(1, 2, 3)");
+  await expect(text.locator("p")).toHaveCSS("background-image", /^url\("data:image\/svg/);
+  await expect(text.locator("img")).toHaveJSProperty("naturalWidth", 40);
+  const state = await text.evaluate(() => {
+    const { isReady, seen } = window as unknown as { isReady: boolean; seen: string[] };
+    return { title: document.title, isReady, seen };
+  });
+  // The scripts in the page and next to it have imported the same module.
+  expect(state).toEqual({ title: "Ready", isReady: true, seen: ["main", "page"] });
+  await expectDownload(page, text.getByRole("link", { name: "Table" }), "table.csv", FOLDER["table.csv"]);
+  await expectDownload(page, text.getByRole("link", { name: "Notes" }), "notes.txt", "Notes");
+  await expect(text).toContainText("Sum: 42");
+}
+
 for (const section of ["a", "s"]) {
   test.describe(`a web page at /${section}/`, () => {
+    test("finds the files next to it by name", async ({ atelier, page }) => {
+      const { "index.html": main, ...files } = FOLDER;
+      const slug = await atelier.add("html", main, { files });
+      await expectWhole(page, await open(page, `${atelier.url}/${section}/${slug}`));
+    });
+
+    test("says what it needs and can't have", async ({ atelier, page }) => {
+      const see = async (html: string, message: string) => {
+        await page.goto(`${atelier.url}/${section}/${await atelier.add("html", html)}`);
+        await expect(page.getByText(message)).toBeVisible();
+      };
+      await see('<script src="js/gone.js"></script>', "This page needs js/gone.js, which is not part of this artifact");
+      await see('<script type="module">import "./gone.js"</script>', "File not found: ./gone.js");
+      const isBlocked = "This page needs example.com, which Atelier does not let pages load from";
+      await see('<script src="https://example.com/a.js"></script>', isBlocked);
+      await see('<script>fetch("https://example.com/a")</script>', isBlocked);
+    });
+
     test("is never under the bar at its own top", async ({ atelier, page }) => {
       const menu = '<nav style="position: sticky; top: 0">Its own menu</nav>';
       const text = await open(page, `${atelier.url}/${section}/${await atelier.add("html", longPage(menu))}`);
@@ -91,7 +160,7 @@ for (const section of ["a", "s"]) {
       await text.getByRole("link", { name: "Elsewhere" }).click();
       expect((await tab).url()).toBe("https://example.com/there");
       await text.getByRole("link", { name: "Page two" }).click();
-      await expect(page.getByText("“page-two.html” isn't part of this artifact")).toBeVisible();
+      await expect(page.getByText("“page-two.html” can't be opened from here")).toBeVisible();
       await expect(text.getByRole("link")).toHaveCount(2);
     });
 
@@ -102,6 +171,41 @@ for (const section of ["a", "s"]) {
       // Safari keeps the reason to its console.
       await expect(page.getByText(browserName === "webkit" ? "A script failed" : "Out of paint")).toBeVisible();
     });
+  });
+}
+
+test("a page finds its files when it was downloaded and is opened from there", async ({ atelier, page }, testInfo) => {
+  const { "index.html": main, ...files } = FOLDER;
+  const slug = await atelier.add("html", main, { files });
+  const copy = testInfo.outputPath("page.html");
+  await writeFile(copy, await (await fetch(`http://127.0.0.1:${new URL(atelier.url).port}/api/artifacts/${slug}/export/html`)).text());
+  await page.goto(`file://${copy}`);
+  await expectWhole(page, page.locator("body"));
+});
+
+test("a project for Vite works as it is", async ({ atelier, page }) => {
+  // React itself comes from another site, and tests do without those.
+  const main = '<div id="root"></div><script type="module" src="/src/main.ts"></script>';
+  const files = {
+    "src/main.ts": `import "./index.css"; import sun from "./assets/sun.svg"; import { greet } from "./greet";
+      document.querySelector<HTMLElement>("#root")!.innerHTML = \`<img src="\${sun}"><p>\${greet("Vite")}</p>\`;`,
+    "src/greet.ts": "export const greet = (name: string): string => `Hello ${name}`;",
+    "src/index.css": "p { color: rgb(1, 2, 3) }",
+    "src/assets/sun.svg": SUN,
+  };
+  const text = await open(page, `${atelier.url}/a/${await atelier.add("html", main, { files })}`);
+  await expect(text.locator("p")).toHaveText("Hello Vite");
+  await expect(text.locator("p")).toHaveCSS("color", "rgb(1, 2, 3)");
+  await expect(text.locator("img")).toHaveJSProperty("naturalWidth", 40);
+});
+
+for (const section of ["a", "s"]) {
+  test(`a document at /${section}/ has the files next to it`, async ({ atelier, page }) => {
+    const files = { "sun.svg": SUN, "table.csv": FOLDER["table.csv"] };
+    const slug = await atelier.add("markdown", "# Sums\n\n![Sun](sun.svg)\n\nIn [this table](./table.csv).", { files });
+    const text = await open(page, `${atelier.url}/${section}/${slug}`);
+    await expect(text.getByRole("img", { name: "Sun" })).toHaveJSProperty("naturalWidth", 40);
+    await expectDownload(page, text.getByRole("link", { name: "this table" }), "table.csv", FOLDER["table.csv"]);
   });
 }
 

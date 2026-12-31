@@ -83,9 +83,7 @@ window.atelier = {
     map: CFG.assets,
     url(filename) {
       if (!filename) return "";
-      if (CFG.assets[filename]) return CFG.assets[filename];
-      const clean = String(filename).replace(/^\.?\//, "");
-      return CFG.assets[clean] || filename;
+      return (Object.hasOwn(CFG.assets, filename) ? CFG.assets[filename] : findFile(filename)?.url) || filename;
     }
   },
   project: {
@@ -103,40 +101,65 @@ window.atelier = {
   }
 };
 
-/** The sites a script or stylesheet that could not be loaded comes from. A script in the page itself may import some. */
-function sitesOf(el) {
-  const own = el.src || el.href;
-  const urls = own ? [own] : [...el.textContent.matchAll(/(?:from|import)\s*\(?\s*["'](https?:[^"']+)/g)].map((m) => m[1]);
-  return [...new Set(urls.map((url) => new URL(url).host))];
+// ---------- What goes wrong ----------
+
+const report = (message) => postToHost({ type: "runtime_error", message });
+CFG.problems.forEach(report);
+
+const needs = (what, why) => `This page needs ${what.join(" and ")}, which ${why}`;
+const IS_BLOCKED = "Atelier does not let pages load from";
+/** Sites that the policy of this page keeps it from. */
+const blockedSites = new Set();
+document.addEventListener("securitypolicyviolation", ({ blockedURI, effectiveDirective }) => {
+  if (!/^https?:/i.test(blockedURI)) return;
+  const { host } = new URL(blockedURI);
+  blockedSites.add(host);
+  // Nothing else tells of these.
+  if (effectiveDirective === "frame-src") report(needs([host], IS_BLOCKED));
+});
+
+const PAGE_ORIGIN = new URL(document.baseURI).origin;
+/** Why a script or stylesheet could not be loaded. It may be there, and import from other sites. */
+function whatIsMissing(el) {
+  const address = el.getAttribute("src") || el.getAttribute("href");
+  const file = address ? findFile(address) : null;
+  let urls = [el.src || el.href];
+  if (!address || file) {
+    const text = file?.url.startsWith("data:") ? atob(file.url.replace(/^[^,]*,/, "")) : el.textContent;
+    urls = [...text.matchAll(/(?:from|import)\s*\(?\s*["'](https?:[^"']+)/g)].map((m) => m[1]);
+  } else if (new URL(urls[0]).origin === PAGE_ORIGIN) {
+    return needs([address], "is not part of this artifact");
+  }
+  const sites = [...new Set(urls.map((url) => new URL(url).host))];
+  const blocked = sites.filter((site) => blockedSites.has(site));
+  if (blocked.length > 0) return needs(blocked, IS_BLOCKED);
+  return sites.length > 0 ? needs(sites, "did not answer") : "";
 }
+
+/** Whether the policy is to blame may only be known a moment after something failed. */
+const inAMoment = (handler) => setTimeout(handler, 100);
 
 // Capturing, because the error of an element that fails to load does not bubble.
 window.addEventListener("error", (ev) => {
-  if (!(ev instanceof ErrorEvent)) {
-    const el = ev.target;
-    const isNeeded = el.localName === "script" || (el.localName === "link" && /stylesheet/i.test(el.rel));
-    const sites = isNeeded ? sitesOf(el) : [];
-    if (sites.length > 0) {
-      postToHost({ type: "runtime_error", message: "This page needs " + sites.join(" and ") + ", which did not answer" });
-    }
+  if (ev instanceof ErrorEvent) {
+    // Safari hides them for every script of a page like this one, others only for scripts from another site.
+    const isHidden = /^Script error\.?$/.test(ev.message);
+    report(isHidden ? "A script failed. This browser only gives details in its console" : ev.message || "Runtime error");
     return;
   }
-  // Safari hides them for every script of a page like this one, others only for scripts from another site.
-  const isHidden = /^Script error\.?$/.test(ev.message);
-  postToHost({
-    type: "runtime_error",
-    message: isHidden ? "A script failed. This browser only gives details in its console" : ev.message || "Runtime error",
-    stack: ev.error && ev.error.stack ? String(ev.error.stack) : undefined
+  const el = ev.target;
+  if (el.localName !== "script" && !(el.localName === "link" && /stylesheet/i.test(el.rel))) return;
+  inAMoment(() => {
+    const message = whatIsMissing(el);
+    if (message) report(message);
   });
 }, true);
 
-window.addEventListener("unhandledrejection", (ev) => {
-  const reason = ev.reason;
-  postToHost({
-    type: "runtime_error",
-    message: reason && reason.message ? reason.message : String(reason || "Unhandled promise rejection"),
-    stack: reason && reason.stack ? String(reason.stack) : undefined
-  });
+window.addEventListener("unhandledrejection", ({ reason }) => {
+  const message = reason?.message || String(reason || "Unhandled promise rejection");
+  // This is all that browsers say about a request, and not where it was to go.
+  if (!/^(Failed to fetch|NetworkError when|Load failed)/.test(message)) return report(message);
+  inAMoment(() => report(blockedSites.size > 0 ? needs([...blockedSites], IS_BLOCKED) : message));
 });
 
 // Forward console.error messages cleanly
@@ -145,7 +168,7 @@ console.error = function(...args) {
   origConsoleError(...args);
   try {
     const msg = args.map((a) => (a instanceof Error ? a.message : typeof a === "string" ? a : JSON.stringify(a))).join(" ").slice(0, 400);
-    if (msg) postToHost({ type: "runtime_error", message: msg });
+    if (msg) report(msg);
   } catch {}
 };
 

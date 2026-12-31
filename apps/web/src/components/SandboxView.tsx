@@ -395,7 +395,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
         return;
       }
       case "missing":
-        return toast(`“${msg.href}” isn't part of this artifact`, { error: true });
+        return toast(`“${msg.href}” can't be opened from here`, { error: true });
       case "key": {
         const { key, metaKey, ctrlKey, shiftKey } = msg;
         document.body.dispatchEvent(

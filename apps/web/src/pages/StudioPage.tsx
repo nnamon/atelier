@@ -553,8 +553,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   };
 
   const resolveUrl = useMemo(
-    () => urlResolver(artifact?.assets ?? [], artifact?.projectFiles ?? []),
-    [artifact?.assets, artifact?.projectFiles]
+    () => (artifact ? urlResolver(past ? { ...artifact, files: past.files } : artifact) : undefined),
+    [past, artifact?.files, artifact?.assets, artifact?.projectFiles]
   );
 
   const insertFiles = useCallback(
