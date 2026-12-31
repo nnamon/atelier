@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zipSync, strToU8 } from "fflate";
@@ -11,9 +11,9 @@ afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()!();
 });
 
-function context(): AtelierAppContext {
+function context(publicUrl = "http://atelier.test"): AtelierAppContext {
   const dir = mkdtempSync(join(tmpdir(), "atelier-api-"));
-  const ctx = createAtelierApp(loadConfig({ ATELIER_MODE: "local", ATELIER_DATA_DIR: dir, ATELIER_PUBLIC_URL: "http://atelier.test" }));
+  const ctx = createAtelierApp(loadConfig({ ATELIER_MODE: "local", ATELIER_DATA_DIR: dir, ATELIER_PUBLIC_URL: publicUrl }));
   cleanups.push(() => {
     ctx.close();
     rmSync(dir, { recursive: true, force: true });
@@ -246,6 +246,40 @@ describe("large replies", () => {
     const one = await tool(ctx, "get_diff", { idOrSlug: a.slug, fromVersion: 1, toVersion: 2, filePath: "index.html" });
     expect(one).toMatchObject({ additions: 1, deletions: 1 });
     expect(one.unified).not.toContain("data.csv");
+  });
+});
+
+describe("commands for the shell", () => {
+  it("do what they are for, whatever a file is called, and show why something is refused", async () => {
+    let ctx: AtelierAppContext;
+    const server = Bun.serve({ port: 0, fetch: (req) => ctx.app.fetch(req) });
+    ctx = context(String(server.url));
+    const dir = mkdtempSync(join(tmpdir(), "atelier-shell-"));
+    cleanups.push(() => {
+      void server.stop(true);
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const run = async (command: string) => {
+      const shell = Bun.spawn(["sh", "-c", command], { cwd: dir, stdout: "pipe", stderr: "inherit" });
+      return { output: await new Response(shell.stdout).text(), code: await shell.exited };
+    };
+
+    const [name, large] = ["it's $(touch harm).csv", "row\n".repeat(50_000)];
+    const a = await tool(ctx, "create_artifact", { title: "Page", files: { "index.html": "<p>one</p>", [name]: large } });
+    const { omittedFiles } = await tool(ctx, "get_artifact", { idOrSlug: a.slug });
+    expect(await run(omittedFiles[0].download)).toEqual({ output: "", code: 0 });
+    expect(readdirSync(dir)).toEqual([name]);
+    expect(readFileSync(join(dir, name), "utf8")).toBe(large);
+
+    const hello = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } } };
+    const { instructions } = (await call(ctx, "POST", "/mcp", hello, { accept: "application/json, text/event-stream" })).body.result;
+    const send = instructions.match(/`(curl [^`]*-T index\.html [^`]*)`/)[1].replace("<slug>", a.slug);
+    writeFileSync(join(dir, "index.html"), "<p>two</p>");
+    expect(JSON.parse((await run(send)).output)).toMatchObject({ version: 2 });
+    ctx.repo.updateArtifact(a.id, { files: { "index.html": "<p>two, and what a person has added</p>" }, authorType: "human", authorLabel: "Ada" } as any);
+    const refused = await run(send);
+    expect(refused.code).toBe(22);
+    expect(refused.output).toContain("and what a person has added");
   });
 });
 

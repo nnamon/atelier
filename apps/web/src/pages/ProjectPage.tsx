@@ -8,7 +8,7 @@ import { FilteredArtifacts, Toolbar, useArtifactFilter } from "../components/wor
 import { Menu, toast } from "../components/ui.js";
 import { api } from "../lib/api.js";
 import { copyText } from "../lib/clipboard.js";
-import { errorMessage, plural, relativeTime } from "../lib/format.js";
+import { byName, errorMessage, plural, relativeTime } from "../lib/format.js";
 import { Link, navigate } from "../lib/nav.js";
 import { openOverlay } from "../lib/overlays.js";
 import { useServerData } from "../lib/serverData.js";
@@ -196,7 +196,7 @@ export const ProjectPage: React.FC<AppChrome & { slug: string }> = ({ slug, ...c
 
   // Switching projects: the list already knows the basics, so there is no blank frame.
   const project = data?.project.slug === slug ? data.project : projects.find((p) => p.slug === slug);
-  const files = data?.project.slug === slug ? data.files : [];
+  const files = useMemo(() => (data?.project.slug === slug ? byName(data.files, (f) => f.path) : []), [data, slug]);
   const mine = useMemo(() => artifacts.filter((a) => a.project === project?.slug), [artifacts, project?.slug]);
   const filter = useArtifactFilter(mine, `p:${slug}`, { project: slug });
 

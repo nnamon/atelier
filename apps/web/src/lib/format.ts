@@ -27,6 +27,11 @@ export function relativeTime(iso: string): string {
   });
 }
 
+const names = new Intl.Collator(undefined, { numeric: true });
+/** In the order that people expect, with `p2.png` before `p10.png`. */
+export const byName = <T>(items: T[], nameOf: (item: T) => string): T[] =>
+  [...items].sort((a, b) => names.compare(nameOf(a), nameOf(b)));
+
 export function plural(n: number, noun: string): string {
   return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }

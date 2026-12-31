@@ -1,7 +1,7 @@
 services:
   atelier:
     build: .
-    image: navuln/atelier:0.6.0
+    image: navuln/atelier:0.7.0
     container_name: navuln-atelier
     restart: unless-stopped
     ports:
@@ -19,6 +19,7 @@ services:
       ATELIER_T3_DISPATCH_URL: ${ATELIER_T3_DISPATCH_URL:-}
       ATELIER_T3_DISPATCH_TOKEN: ${ATELIER_T3_DISPATCH_TOKEN:-}
       ATELIER_ALLOWED_CDNS: ${ATELIER_ALLOWED_CDNS:-}
+      ATELIER_MAX_ASSET_BYTES: ${ATELIER_MAX_ASSET_BYTES:-}
       ATELIER_SANDBOX_OFFLINE: ${ATELIER_SANDBOX_OFFLINE:-false}
     volumes:
       - atelier_data:/data

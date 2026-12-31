@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   formatBytes,
   type AnnotationAnchor,
@@ -24,7 +24,7 @@ import { colorForAuthor } from "../lib/actor.js";
 import { copyText } from "../lib/clipboard.js";
 import { commentDraft, useDraft } from "../lib/drafts.js";
 import { markdownReference } from "../lib/fileDrop.js";
-import { errorMessage, KIND_LABEL, MOD, plural, relativeTime } from "../lib/format.js";
+import { byName, errorMessage, KIND_LABEL, MOD, plural, relativeTime } from "../lib/format.js";
 import { Link, projectPath, studioPath } from "../lib/nav.js";
 import { openOverlay } from "../lib/overlays.js";
 import { droppedFiles, hasFiles, localFiles, uploadAll, type LocalFile } from "../lib/uploads.js";
@@ -225,6 +225,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     }
   };
 
+  const assets = useMemo(() => byName(artifact.assets, (asset) => asset.filename), [artifact.assets]);
+  const sharedFiles = useMemo(() => byName(artifact.projectFiles, (file) => file.path), [artifact.projectFiles]);
   const handleAssetUpload = async (files: LocalFile[]) => {
     if (files.length === 0) return;
     setBusy(true);
@@ -638,13 +640,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             />
           </label>
 
-          {artifact.assets.length === 0 ? (
+          {assets.length === 0 ? (
             <div className="text-[11.5px] text-[var(--fg-muted)] text-center py-4">
               No files yet. Images, audio, 3D models, and data all work.
             </div>
           ) : (
             <div className="divide-y divide-[var(--border-subtle)] border border-[var(--border)]">
-              {artifact.assets.map((asset) => (
+              {assets.map((asset) => (
                 <div key={asset.id} className="p-2.5 flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <a
@@ -712,13 +714,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   Manage
                 </Link>
               </div>
-              {artifact.projectFiles.length === 0 ? (
+              {sharedFiles.length === 0 ? (
                 <p className="m-0 text-[12px] text-[var(--fg-muted)]">
                   Upload files on the project page to use them from every artifact in it.
                 </p>
               ) : (
                 <div className="divide-y divide-[var(--border-subtle)] border border-[var(--border)]">
-                  {artifact.projectFiles.map((f) => (
+                  {sharedFiles.map((f) => (
                     <div key={f.id} className="p-2.5 flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="text-[12px] font-semibold truncate">{f.path}</div>

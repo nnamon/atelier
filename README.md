@@ -203,12 +203,12 @@ Instead of streaming large files or base64 images through LLM tokens, agents can
 
 ```bash
 # Publish a local page + images together
-curl -fsS -F 'title=Benchmarks' -F 'kind=html' -F 'project=kv-store' \
+curl --fail-with-body -sS -F 'title=Benchmarks' -F 'kind=html' -F 'project=kv-store' \
   -F 'file=@index.html' -F 'file=@chart.webp' \
   http://127.0.0.1:4173/api/artifacts
 
 # Upload a folder of shared assets into a project
-curl -fsS -F 'prefix=renders' -F 'file=@./out/frame1.webp' -F 'file=@./out/frame2.webp' \
+curl --fail-with-body -sS -F 'prefix=renders' -F 'file=@./out/frame1.webp' -F 'file=@./out/frame2.webp' \
   http://127.0.0.1:4173/api/projects/chassis-v2/files
 ```
 
@@ -218,10 +218,10 @@ Agents can block on a single HTTP request (or SSE stream) and wake up the moment
 
 ```bash
 # One-shot blocking wait (returns JSON with events, open comments, diff, and resume cursor)
-curl -fsS "http://127.0.0.1:4173/api/artifacts/<slug>/wait?agent=Agent&timeout=600"
+curl --fail-with-body -sS "http://127.0.0.1:4173/api/artifacts/<slug>/wait?agent=Agent&timeout=600"
 
 # Re-arm using the returned cursor
-curl -fsS "http://127.0.0.1:4173/api/artifacts/<slug>/wait?after=<cursor>&agent=Agent&timeout=600"
+curl --fail-with-body -sS "http://127.0.0.1:4173/api/artifacts/<slug>/wait?after=<cursor>&agent=Agent&timeout=600"
 
 # Continuous Server-Sent Events stream
 curl -N "http://127.0.0.1:4173/api/artifacts/<slug>/events?agent=Agent"
@@ -274,6 +274,8 @@ ATELIER_PUBLIC_URL=https://atelier.yourdomain.com
 ATELIER_OWNER_SECRET=replace-with-long-random-secret
 ATELIER_API_KEY=replace-with-agent-mcp-token
 ```
+
+A file can have up to 50 MB. `ATELIER_MAX_ASSET_BYTES` changes that, for example `209715200` for 200 MB.
 
 ### Security model
 

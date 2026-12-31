@@ -204,7 +204,7 @@ Exposed on the same server:
 | `delete_artifact` | Move an artifact to Trash for 30 days. |
 | `list_projects` / `manage_project` | List, create, rename, and describe projects. |
 | `project_files` | Manage files shared by every artifact in a project. |
-| `get_diff` | Return unified diff between any two revisions (defaults to latest `agent` revision vs latest `human` revision). |
+| `get_diff` | Return unified diff between any two revisions (defaults to what people changed since the latest `agent` revision). |
 | `read_feedback` | Fetch open/resolved pinned annotation threads (selectors, quotes, full human/agent reply history), pending human edits/diffs, and queued feedback dispatches. |
 | `reply_annotation` | Post an agent reply inside an existing comment/annotation thread without modifying artifact content. |
 | `resolve_annotation` | Mark an annotation thread `resolved` (or reopen it) with an optional final reply note. |
