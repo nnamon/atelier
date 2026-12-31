@@ -1520,7 +1520,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                   }
                 }}
                 placeholder={`Write a quick note on this pin… (${MOD}↵ to post)`}
-                className="sp-textarea resize-none text-[16px] md:text-[12.5px] flex-1"
+                className="sp-textarea text-[16px] md:text-[12.5px] flex-1"
               />
               <button
                 type="submit"
@@ -1777,6 +1777,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 <input
                   value={nameDraft}
                   onChange={(e) => setNameDraft(e.target.value)}
+                  maxLength={60}
                   placeholder="Anonymous Narwhal"
                   className="sp-input !py-1 !px-2 text-[16px] md:text-[11px]"
                 />

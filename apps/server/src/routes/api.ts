@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
   ATELIER_VERSION,
   ArtifactKindSchema,
+  AuthorLabelSchema,
   CreateAnnotationInputSchema,
   CreateArtifactInputSchema,
   CreateFeedbackDispatchInputSchema,
@@ -13,6 +14,7 @@ import {
   ReplyAnnotationInputSchema,
   ResolveAnnotationInputSchema,
   SetShareInputSchema,
+  TitleSchema,
   UpdateArtifactInputSchema,
   VisibilitySchema,
   MAX_FEEDBACK_DIFF_CHARS,
@@ -608,7 +610,7 @@ export function createApiRouter(
 
   authed.post("/artifacts/:id/duplicate", async (c) => {
     const parsed = z
-      .object({ title: z.string().trim().min(1).max(200).optional(), authorLabel: z.string().max(80).default("You") })
+      .object({ title: TitleSchema.optional(), authorLabel: AuthorLabelSchema.default("You") })
       .safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) return zodError(c, parsed.error);
     const row = repo.findArtifactRow(c.req.param("id"));

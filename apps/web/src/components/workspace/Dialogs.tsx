@@ -200,7 +200,7 @@ export const NewProjectDialog: React.FC<{ onCreated: (slug: string) => void; onC
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="Agents read this too, so say what the project is for."
-            className="sp-textarea resize-none"
+            className="sp-textarea"
           />
         </label>
         {error && (

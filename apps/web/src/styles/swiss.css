@@ -184,6 +184,17 @@ html, body, #root {
   padding: 7px 9px;
   outline: none;
 }
+/* Two lines, or as many as the text needs. */
+.sp-textarea {
+  display: block;
+  resize: none;
+  field-sizing: content;
+  min-height: calc(2lh + 16px);
+  max-height: 40vh;
+}
+.sp-textarea.is-line {
+  min-height: 0;
+}
 .sp-input:focus, .sp-textarea:focus, .sp-select:focus {
   border-color: var(--fg);
 }

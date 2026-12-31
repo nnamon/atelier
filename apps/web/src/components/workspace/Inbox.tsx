@@ -8,7 +8,7 @@ import { errorMessage, relativeTime } from "../../lib/format.js";
 import { Link, studioPath } from "../../lib/nav.js";
 import { useServerData } from "../../lib/serverData.js";
 import { useWorkspace } from "../../lib/workspace.js";
-import { toast } from "../ui.js";
+import { ReplyInput, toast } from "../ui.js";
 
 function describe(item: ActivityItem): string {
   const version = typeof item.payload?.version === "number" ? ` v${item.payload.version}` : "";
@@ -127,14 +127,14 @@ const ThreadCard: React.FC<{ thread: InboxThread; onChanged: () => void }> = ({ 
             setReply("");
           }, "Reply sent");
         }}
-        className="flex gap-1.5"
+        className="flex items-end gap-1.5"
       >
-        <input
+        <ReplyInput
           value={reply}
           onChange={(e) => setReply(e.target.value)}
           placeholder="Reply"
           aria-label={`Reply to ${thread.authorLabel}`}
-          className="sp-input !py-1.5"
+          className="!py-1.5"
         />
         {reply.trim() ? (
           <button type="submit" disabled={busy} className="sp-btn sp-btn-solid !px-3">

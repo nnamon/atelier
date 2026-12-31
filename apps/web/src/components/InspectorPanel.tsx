@@ -28,7 +28,7 @@ import { byName, errorMessage, KIND_LABEL, MOD, plural, relativeTime } from "../
 import { Link, projectPath, studioPath } from "../lib/nav.js";
 import { openOverlay } from "../lib/overlays.js";
 import { droppedFiles, hasFiles, localFiles, uploadAll, type LocalFile } from "../lib/uploads.js";
-import { toast } from "./ui.js";
+import { ReplyInput, toast } from "./ui.js";
 import { HistoryList } from "./studio/HistoryList.js";
 import { StoredData } from "./studio/StoredData.js";
 
@@ -359,7 +359,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   ? `Comment on this spot (${MOD}↵ to post)`
                   : `Add a comment (${MOD}↵ to post)`
               }
-              className="sp-textarea resize-none text-[16px] md:text-[12px]"
+              className="sp-textarea text-[16px] md:text-[12px]"
             />
             <div className="flex justify-end">
               <button
@@ -525,16 +525,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     {openReplyId === ann.id && (
                       <form
                         onSubmit={(e) => handleReply(ann.id, e)}
-                        className="flex gap-1.5 pt-1"
+                        className="flex items-end gap-1.5 pt-1"
                       >
-                        <input
+                        <ReplyInput
                           autoFocus
                           value={replyDrafts[ann.id] ?? ""}
                           onChange={(e) =>
                             setReplyDrafts((p) => ({ ...p, [ann.id]: e.target.value }))
                           }
                           placeholder="Write a reply…"
-                          className="sp-input !py-1.5 text-[16px] md:text-[11.5px]"
+                          className="!py-1.5 text-[16px] md:text-[11.5px]"
                         />
                         <button type="submit" className="sp-btn sp-btn-solid !px-2.5">
                           Send
@@ -560,11 +560,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   : "No agent listening. Comments wait for the next one."}
               </span>
             </div>
-            <input
+            <textarea
+              rows={1}
               value={dispatchSummary}
               onChange={(e) => setDispatchSummary(e.target.value)}
               placeholder="Note for your agent (optional)"
-              className="sp-input !py-1.5 text-[16px] md:text-[11.5px]"
+              className="sp-textarea is-line !py-1.5 text-[16px] md:text-[11.5px]"
             />
             <button
               type="button"

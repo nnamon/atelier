@@ -1,6 +1,6 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { CreateProjectInputSchema, UpdateProjectInputSchema, type ProjectFile } from "@atelier/shared";
+import { AuthorLabelSchema, CreateProjectInputSchema, UpdateProjectInputSchema, type ProjectFile } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
 import { syncBlobs } from "../db/blobs.js";
 import { ConflictError, describeError } from "../db/errors.js";
@@ -133,7 +133,7 @@ export function createProjectRouter(
           content: z.string().optional(),
           base64: z.string().optional(),
           mimeType: z.string().optional(),
-          authorLabel: z.string().max(80).default("You"),
+          authorLabel: AuthorLabelSchema.default("You"),
         })
         .refine((b) => b.content !== undefined || b.base64 !== undefined, "Provide `content` or `base64`")
         .safeParse(await c.req.json().catch(() => null));

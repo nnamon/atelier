@@ -7,7 +7,9 @@ import {
   ATELIER_VERSION,
   AnchorSchema,
   ArtifactKindSchema,
+  CommentSchema,
   SlugSchema,
+  TitleSchema,
   VisibilitySchema,
   formatFeedbackPrompt,
   normalizeFilePath,
@@ -163,7 +165,7 @@ export function createAtelierMcpServer(
     "create_artifact",
     "Create a new interactive artifact (html, react, markdown, svg, mermaid, deck, or 3d) in Navuln Atelier. `content` is the text of the main file; `files` holds the others, or all of them. Returns studio, embed (?embed=1 for T3 side-browser), and share URLs, plus `buildError` / `warnings` when something will not render. If the content is already on disk, upload it with curl instead (see the server instructions).",
     {
-      title: z.string().min(1).max(200),
+      title: TitleSchema,
       kind: ArtifactKindSchema.optional().describe("Goes by the file names if left out; `content` alone counts as html."),
       content: z.string().optional().describe("Text of the main file (HTML, Markdown, TSX, SVG, Mermaid)."),
       files: z.record(z.string(), z.string()).optional().describe("Files by path, e.g. {'App.tsx': '...', 'data.json': '...'}"),
@@ -556,7 +558,7 @@ export function createAtelierMcpServer(
     "Copy an artifact's latest files and assets into a new private artifact, e.g. to explore a variant without touching the original.",
     {
       idOrSlug: z.string().min(1),
-      title: z.string().min(1).max(200).optional(),
+      title: TitleSchema.optional(),
       authorLabel: z.string().default("T3 Agent"),
     },
     async (args) => {
@@ -799,7 +801,7 @@ export function createAtelierMcpServer(
     "Post an agent comment or question in the artifact's Comments panel without modifying artifact content.",
     {
       idOrSlug: z.string().min(1),
-      body: z.string().min(1).max(4000),
+      body: CommentSchema,
       anchor: AnchorSchema.optional(),
       authorLabel: z.string().default("T3 Agent"),
     },
@@ -827,7 +829,7 @@ export function createAtelierMcpServer(
     "Reply inside an existing comment or pinned annotation thread without changing artifact source.",
     {
       annotationId: z.string().min(1),
-      body: z.string().min(1).max(4000),
+      body: CommentSchema,
       authorLabel: z.string().default("T3 Agent"),
     },
     async (args) => {
