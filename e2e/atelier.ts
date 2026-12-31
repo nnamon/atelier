@@ -69,7 +69,7 @@ class Atelier {
   }
 
   /** Adds an artifact that anyone with the link can see, and returns its slug. */
-  async add(kind: "markdown" | "html" | "deck", content: string, more: Record<string, unknown> = {}): Promise<string> {
+  async add(kind: "markdown" | "html" | "deck" | "svg", content: string, more: Record<string, unknown> = {}): Promise<string> {
     const slug = `${kind}-${++this.count}`;
     await this.api("/artifacts", "POST", { slug, title: slug, kind, content, visibility: "unlisted", ...more });
     return slug;

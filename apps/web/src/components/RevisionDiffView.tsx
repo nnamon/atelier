@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 
-import { stage } from "../lib/keyboard.js";
+import { keyName, stage } from "../lib/keyboard.js";
 import { useRenderedMarkdown } from "../lib/markdownEnhance.js";
 
 interface RevisionDiffViewProps {
@@ -496,10 +496,10 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
         onClose();
         return;
       }
-      if (!inInput && ((e.altKey && e.key === "ArrowDown") || e.key === "j")) {
+      if (!inInput && ((e.altKey && e.key === "ArrowDown") || keyName(e) === "j")) {
         e.preventDefault();
         jumpToHunk(activeHunk + 1);
-      } else if (!inInput && ((e.altKey && e.key === "ArrowUp") || e.key === "k")) {
+      } else if (!inInput && ((e.altKey && e.key === "ArrowUp") || keyName(e) === "k")) {
         e.preventDefault();
         jumpToHunk(activeHunk - 1);
       }

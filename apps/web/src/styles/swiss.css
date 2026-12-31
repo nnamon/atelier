@@ -1339,29 +1339,47 @@ pre, code, kbd, .mono, .cm-editor {
   font-variant-ligatures: none;
 }
 
-/* Printing: the document only, at full height */
+/* Printing: the document only, at full height. What doesn't fit the width is lost, so everything has to. */
 @page {
   margin: 16mm;
 }
-@page slide {
+@page wide {
   size: landscape;
 }
 @media print {
-  html, body, #root, #root *:not(svg, svg *, .katex *, img) {
+  html, body, #root, #root *:not(svg, svg *, .katex *, img, .cm-gap) {
     height: auto !important;
     max-height: none !important;
     overflow: visible !important;
   }
-  html[data-theme="dark"], :root {
-    --bg: #ffffff;
+  :root {
     --bg-subtle: #f4f4f5;
-    --fg: #000000;
     --fg-muted: #444444;
     --border: #cccccc;
     --border-subtle: #dddddd;
   }
-  [data-noprint], .md-outline, .md-copy, .md-anchor, [data-atelier-pin], .obs-presence-pill {
+  [data-noprint], .md-outline, .md-code-bar, .md-anchor, [data-atelier-pin], [data-atelier-hud], .obs-presence-pill {
     display: none !important;
+  }
+  /* Still drawn for a dark screen: its lines are too light for paper. */
+  [data-drawn="dark"] {
+    background: #000000;
+    print-color-adjust: exact;
+  }
+  .print-slide, .print-wide {
+    page: wide;
+  }
+  .diagram-sheet {
+    flex: 1;
+    padding: 0 !important;
+    transform: none !important;
+  }
+  .diagram-sheet > div {
+    width: 100% !important;
+  }
+  .diagram-sheet svg {
+    height: auto !important;
+    max-height: 94vh;
   }
   .md-ann-block, .md-presence-block {
     background: none !important;
@@ -1378,14 +1396,50 @@ pre, code, kbd, .mono, .cm-editor {
   .swiss-prose :is(h1, h2, h3, h4) {
     break-after: avoid;
   }
-  .swiss-prose :is(pre, table, img, .md-callout, .atelier-mermaid) {
+  .swiss-prose :is(tr, img, .md-callout, .atelier-mermaid) {
     break-inside: avoid;
   }
   .swiss-prose pre {
     white-space: pre-wrap;
+    orphans: 4;
+    widows: 4;
+  }
+  .swiss-prose :is(pre code, td a), .cm-content {
+    overflow-wrap: anywhere;
+  }
+  #root .swiss-prose .overflow-x-auto, #root .obs-widget-table {
+    border: 0;
+  }
+  #root :is(.swiss-prose, .obs-widget-table) table {
+    width: 100%;
+    font-size: 10pt;
+  }
+  #root :is(.swiss-prose, .obs-widget-table) :is(th, td) {
+    min-width: 0;
+    padding: 4pt 6pt;
+    border: 1px solid var(--border);
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+  #root :is(.swiss-prose, .obs-widget-table) th {
+    font-size: 0.85em;
+  }
+  /* The more columns, the smaller. */
+  #root :is(.swiss-prose, .obs-widget-table) table:has(tr > :nth-child(7)) {
+    font-size: 8pt;
+  }
+  #root :is(.swiss-prose, .obs-widget-table) table:has(tr > :nth-child(11)) {
+    font-size: 6.5pt;
+  }
+  #root :is(.swiss-prose, .obs-widget-table) table:has(tr > :nth-child(11)) :is(th, td) {
+    min-width: 7ch;
+    padding: 2pt;
+    overflow-wrap: anywhere;
+  }
+  #root :is(.swiss-prose, .obs-widget-table) table:has(tr > :nth-child(17)) :is(th, td) {
+    min-width: 5ch;
   }
   .swiss-prose.print-slide {
-    page: slide;
     break-after: page;
     padding-top: 22vh !important;
     font-size: 20pt;

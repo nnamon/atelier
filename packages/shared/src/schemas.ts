@@ -28,21 +28,21 @@ export const DEFAULT_ENTRY_FILE: Record<ArtifactKind, string> = {
 };
 
 /** What a file is when nobody says so. */
-const KIND_BY_EXT: Record<string, ArtifactKind> = {
-  html: "html",
-  htm: "html",
-  md: "markdown",
-  mdx: "markdown",
-  markdown: "markdown",
-  txt: "markdown",
-  tsx: "react",
-  jsx: "react",
-  svg: "svg",
-  mmd: "mermaid",
-  mermaid: "mermaid",
-};
-export const ARTIFACT_EXTENSIONS = Object.keys(KIND_BY_EXT).map((extension) => `.${extension}`);
-export const kindOfFile = (path: string): ArtifactKind | undefined => KIND_BY_EXT[path.split(".").pop()!.toLowerCase()];
+const KINDS = new Map<string, ArtifactKind>([
+  [".html", "html"],
+  [".htm", "html"],
+  [".md", "markdown"],
+  [".mdx", "markdown"],
+  [".markdown", "markdown"],
+  [".txt", "markdown"],
+  [".tsx", "react"],
+  [".jsx", "react"],
+  [".svg", "svg"],
+  [".mmd", "mermaid"],
+  [".mermaid", "mermaid"],
+]);
+export const ARTIFACT_EXTENSIONS = [...KINDS.keys()];
+export const kindOfFile = (path: string): ArtifactKind | undefined => KINDS.get(path.toLowerCase().match(/\.\w+$/)?.[0] ?? "");
 
 export function normalizeFilePath(raw: string): string {
   // A Mac takes accents apart. What people type has them in one piece.

@@ -38,6 +38,12 @@ window.addEventListener(
   true
 );
 
+/** What a key is called in shortcuts. On a Greek or Cyrillic keyboard, `key` is a letter of that alphabet. */
+export function keyName(e: KeyboardEvent): string {
+  const isOtherLetter = e.key > "\x7f" && e.keyCode >= 65 && e.keyCode <= 90 && !e.altKey;
+  return (isOtherLetter ? String.fromCharCode(e.keyCode) : e.key).toLowerCase();
+}
+
 /** For a toolbar: its buttons work without taking the keyboard from what somebody reads or writes. */
 export function keepKeyboard(e: React.MouseEvent): void {
   if (!(e.target as Element).closest("input, textarea")) e.preventDefault();

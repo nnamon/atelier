@@ -15,7 +15,7 @@ import {
 } from "@codemirror/view";
 import katex from "katex";
 import DOMPurify from "dompurify";
-import { renderMermaid } from "./markdownEnhance.js";
+import { showMermaid } from "./markdownEnhance.js";
 import { provideKatex, renderSafeMarkdown } from "./markdown.js";
 
 provideKatex(katex);
@@ -359,17 +359,8 @@ class MermaidBlockWidget extends WidgetType {
     canvas.addEventListener("mousedown", openForEdit);
     wrap.append(bar, canvas);
 
-    const code = this.code;
-    renderMermaid(this.code, this.theme)
-      .then((svg) => {
-        canvas.innerHTML = svg;
-      })
-      .catch(() => {
-        const pre = document.createElement("pre");
-        pre.textContent = code;
-        canvas.replaceChildren(pre);
-      });
-
+    canvas.dataset.mermaid = encodeURIComponent(this.code);
+    showMermaid(canvas, this.code, this.theme);
     return wrap;
   }
   ignoreEvent() {

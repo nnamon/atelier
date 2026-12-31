@@ -169,9 +169,13 @@ test("a comment can be about a long passage, and a reply can have several lines"
   await page.getByPlaceholder("Comment on this spot").fill("Shorten this.");
   await page.getByRole("button", { name: "Comment", exact: true }).click();
   await page.getByRole("button", { name: "Reply" }).click();
-  await page.getByPlaceholder("Write a reply").fill("Two sentences:\n- one\n- two");
+  const reply = page.getByPlaceholder("Write a reply");
+  await reply.fill("Two sentences:\n- one\n- two");
+  // For a Japanese word, Enter picks how it is written.
+  await reply.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  await expect(reply).toHaveValue(/- two$/);
   await page.keyboard.press("Enter");
-  await expect(page.getByPlaceholder("Write a reply")).toBeHidden();
+  await expect(reply).toBeHidden();
 
   type Thread = { body: string; anchor: { quote: string }; replies: { body: string }[] };
   const { annotations } = await atelier.api<{ annotations: Thread[] }>(`/artifacts/${slug}/annotations`);

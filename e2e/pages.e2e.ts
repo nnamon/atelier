@@ -226,6 +226,14 @@ test("a page that answers to keys gets them, and the studio's own still work", a
   await expect(page.getByRole("dialog")).toBeVisible();
 });
 
+test("the studio's keys are the same on a Cyrillic keyboard", async ({ atelier, page }) => {
+  const text = await open(page, `${atelier.url}/a/${await atelier.add("html", "<p>Some text</p>")}`);
+  await text.dispatchEvent("keydown", { key: "ф", keyCode: 65 });
+  await expect(page.getByRole("button", { name: "Annotate" })).toHaveAttribute("data-active", "true");
+  await page.locator("header").dispatchEvent("keydown", { key: "л", keyCode: 75, ctrlKey: true });
+  await expect(page.getByRole("dialog")).toBeVisible();
+});
+
 test("a new version takes over without an empty moment", async ({ atelier, page }) => {
   const slug = await atelier.add("html", "<p>Version one</p>");
   const words = (await open(page, `${atelier.url}/a/${slug}`)).locator("p");

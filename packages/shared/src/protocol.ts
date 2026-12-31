@@ -155,6 +155,7 @@ export type HostToSandboxPayload =
   | { type: "set_chrome_inset"; topPx: number }
   /** Answered with `settled`. */
   | { type: "go_to"; hash: string; place: PagePlace | null }
+  | { type: "print" }
   | { type: "capture_request"; requestId: string };
 export type HostToSandboxMessage = { channel: "atelier-host"; nonce: string } & HostToSandboxPayload;
 

@@ -35,13 +35,14 @@ import type { CollabTrouble } from "../lib/collabSession.js";
 import { commentDraft, hasDraft, useDraft } from "../lib/drafts.js";
 import { markdownReference, uniqueFilename } from "../lib/fileDrop.js";
 import { errorMessage, MOD } from "../lib/format.js";
-import { keepKeyboard } from "../lib/keyboard.js";
+import { keepKeyboard, keyName } from "../lib/keyboard.js";
 import { findTaskMarks, urlResolver } from "../lib/markdown.js";
 import { goBack, Link, navigate, projectPath, studioPath } from "../lib/nav.js";
 import { setPageCommands, type PaletteCommand } from "../lib/overlays.js";
 import { lazyPart } from "../lib/parts.js";
 import { placeOfStep, useSlide } from "../lib/places.js";
 import { usePref } from "../lib/prefs.js";
+import { print } from "../lib/print.js";
 import { useServerData } from "../lib/serverData.js";
 import { useCollabRoom } from "../lib/useCollab.js";
 import { usePageBar } from "../lib/usePageBar.js";
@@ -412,7 +413,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   // Global keyboard shortcuts (Desktop ergonomics)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      if ((e.metaKey || e.ctrlKey) && keyName(e) === "s") {
         e.preventDefault();
         handleSaveCheckpoint();
         return;
@@ -428,14 +429,14 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         setPendingAnchor(null);
         setShareOpen(false);
         setPresenceOpen(false);
-      } else if (e.key.toLowerCase() === "a") {
+      } else if (keyName(e) === "a") {
         showArtifact();
         setAnnotateMode((v) => !v);
-      } else if (e.key.toLowerCase() === "r") {
+      } else if (keyName(e) === "r") {
         toggleRail();
-      } else if (e.key.toLowerCase() === "c") {
+      } else if (keyName(e) === "c") {
         switchViewMode((m) => (m === "source" ? "preview" : "source"));
-      } else if (e.key.toLowerCase() === "e" && isMarkdown && !isHistorical) {
+      } else if (keyName(e) === "e" && isMarkdown && !isHistorical) {
         switchViewMode("preview");
         setMarkdownEditMode((v) => !v);
       }
@@ -633,7 +634,6 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     setInspectorTab(tab);
     setRailOpen(true);
   };
-  const canPrint = isMarkdown || isMarkdownDeck;
   // The workspace list is live, so starring elsewhere shows here too.
   const starred = workspace.artifacts.find((a) => a.id === artifact?.id)?.starred ?? artifact?.starred ?? false;
 
@@ -679,20 +679,16 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           icon: <Download size={13} />,
           href: `/api/artifacts/${encodeURIComponent(artifact.id)}/export/html`,
         },
-        ...(canPrint
-          ? [
-              {
-                label: "Print or save as PDF",
-                icon: <Printer size={13} />,
-                onSelect: () => {
-                  switchViewMode("preview");
-                  setMarkdownEditMode(false);
-                  // One frame for the printable view to mount.
-                  setTimeout(() => window.print(), 120);
-                },
-              },
-            ]
-          : []),
+        {
+          label: "Print or save as PDF",
+          icon: <Printer size={13} />,
+          onSelect: () => {
+            switchViewMode("preview");
+            setMarkdownEditMode(false);
+            // One frame for the printable view to mount.
+            setTimeout(() => void print(), 120);
+          },
+        },
         "divider",
         {
           label: "Move to Trash",
@@ -1379,6 +1375,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
           {showEditor && (
             <div
+              data-noprint={viewMode === "split" || undefined}
               className={`h-full min-w-0 overflow-hidden ${
                 viewMode === "split" ? "w-1/2 border-r border-[var(--border)]" : "w-full"
               }`}
@@ -1432,7 +1429,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               key={artifact.id}
               className={
                 showStage
-                  ? `h-full min-w-0 overflow-hidden ${viewMode === "split" ? "w-1/2" : "w-full"}`
+                  ? `h-full min-w-0 overflow-hidden print:w-full ${viewMode === "split" ? "w-1/2" : "w-full"}`
                   : "absolute inset-0 invisible"
               }
             >

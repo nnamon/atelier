@@ -57,13 +57,22 @@ function highlight(root: HTMLElement, hljs: Highlighter): void {
 
 // -------------------- Mermaid --------------------
 
+type Theme = "light" | "dark";
 const diagramCache = new Map<string, string>();
 let diagramId = 0;
+let lastDrawing: Promise<unknown> = Promise.resolve();
 
-export async function renderMermaid(code: string, theme: "light" | "dark"): Promise<string> {
-  const key = `${theme}:${code}`;
-  const cached = diagramCache.get(key);
-  if (cached) return cached;
+/** A diagram that was drawn before. */
+export const drawnMermaid = (code: string, theme: Theme): string | undefined => diagramCache.get(`${theme}:${code}`);
+
+/** One after the other, because Mermaid has one theme for all that it is drawing. */
+export function renderMermaid(code: string, theme: Theme): Promise<string> {
+  const drawing = lastDrawing.then(() => drawnMermaid(code, theme) ?? drawMermaid(code, theme));
+  lastDrawing = drawing.catch(() => {});
+  return drawing;
+}
+
+async function drawMermaid(code: string, theme: Theme): Promise<string> {
   const { default: mermaid } = await import("mermaid");
   mermaid.initialize({
     startOnLoad: false,
@@ -77,15 +86,41 @@ export async function renderMermaid(code: string, theme: "light" | "dark"): Prom
   });
   const { svg } = await mermaid.render(`mmd-${++diagramId}`, code);
   if (diagramCache.size > 60) diagramCache.delete(diagramCache.keys().next().value!);
-  diagramCache.set(key, svg);
+  diagramCache.set(`${theme}:${code}`, svg);
   return svg;
+}
+
+/** Shows a diagram in `el`, at first maybe in the colors of the other theme. */
+export function showMermaid(el: HTMLElement, code: string, theme: Theme, isCurrent = () => true): void {
+  const show = (svg: string, drawnFor: Theme) => {
+    el.innerHTML = svg;
+    el.dataset.drawn = drawnFor;
+  };
+  const ready = drawnMermaid(code, theme);
+  if (ready) return show(ready, theme);
+  const otherTheme = theme === "dark" ? "light" : "dark";
+  const other = drawnMermaid(code, otherTheme);
+  if (other) show(other, otherTheme);
+  renderMermaid(code, theme).then(
+    (svg) => {
+      if (isCurrent()) show(svg, theme);
+    },
+    () => {
+      if (!isCurrent()) return;
+      const pre = document.createElement("pre");
+      const codeEl = document.createElement("code");
+      codeEl.textContent = code;
+      pre.appendChild(codeEl);
+      el.replaceChildren(pre);
+    }
+  );
 }
 
 /** Highlights code and draws diagrams inside freshly set Markdown HTML. Cached work applies before paint. */
 export function useMarkdownEnhancements(
   rootRef: RefObject<HTMLElement | null>,
   html: string,
-  theme: "light" | "dark"
+  theme: Theme
 ): void {
   useLayoutEffect(() => {
     const root = rootRef.current;
@@ -99,29 +134,7 @@ export function useMarkdownEnhancements(
 
     for (const el of root.querySelectorAll<HTMLElement>(".atelier-mermaid")) {
       const code = decodeURIComponent(el.dataset.mermaid ?? "");
-      if (!code || el.dataset.drawn === theme) continue;
-      const draw = (svg: string) => {
-        el.innerHTML = svg;
-        el.dataset.drawn = theme;
-      };
-      const cached = diagramCache.get(`${theme}:${code}`);
-      if (cached) {
-        draw(cached);
-        continue;
-      }
-      renderMermaid(code, theme).then(
-        (svg) => {
-          if (live) draw(svg);
-        },
-        () => {
-          if (!live) return;
-          const pre = document.createElement("pre");
-          const codeEl = document.createElement("code");
-          codeEl.textContent = code;
-          pre.appendChild(codeEl);
-          el.replaceChildren(pre);
-        }
-      );
+      if (code && el.dataset.drawn !== theme) showMermaid(el, code, theme, () => live);
     }
     return () => {
       live = false;

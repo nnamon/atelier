@@ -91,6 +91,7 @@ describe("files on disk", () => {
     expect(await make(["flow.mermaid"])).toMatchObject({ kind: "mermaid", entryFile: "flow.mermaid" });
     // A `.txt` that comes with a page is not the page.
     expect(await make(["robots.txt", "page.html"])).toMatchObject({ kind: "html", entryFile: "page.html" });
+    expect(await make(["constructor", "md"])).toMatchObject({ kind: "html", entryFile: "constructor" });
     expect(await make(["requirements.txt", "main.py"])).toMatchObject({ kind: "markdown", entryFile: "requirements.txt" });
     expect((await make(["a.html"], { kind: "nope" })).error).toContain("kind");
     expect((await make(["a.html"], { titel: "x" })).error).toContain("titel");

@@ -39,7 +39,7 @@ export const ReplyInput: React.FC<React.ComponentProps<"textarea">> = ({ classNa
   <textarea
     rows={1}
     onKeyDown={(e) => {
-      if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+      if (e.key !== "Enter" || e.shiftKey) return;
       e.preventDefault();
       e.currentTarget.form?.requestSubmit();
     }}

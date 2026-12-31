@@ -1,13 +1,16 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { ATELIER_VERSION } from "@atelier/shared";
 import { Centered, ConfirmDialog, isDialogOpen, Toaster, Unreachable } from "./components/ui.js";
 import { NewArtifactDialog, NewProjectDialog, ShortcutsDialog } from "./components/workspace/Dialogs.js";
 import { CommandPalette } from "./components/workspace/CommandPalette.js";
 import { api } from "./lib/api.js";
+import { keyName } from "./lib/keyboard.js";
 import { useLocation } from "./lib/nav.js";
 import { shouldReload } from "./lib/outdated.js";
 import { openOverlay, useOverlay } from "./lib/overlays.js";
 import { lazyPart, loadAllParts } from "./lib/parts.js";
+import "./lib/print.js";
 import { SIGNED_OUT, useServerData } from "./lib/serverData.js";
 import { remember } from "./lib/storage.js";
 import { WorkspaceProvider } from "./lib/workspace.js";
@@ -70,7 +73,7 @@ const Overlays: React.FC<{ onToggleTheme: () => void }> = ({ onToggleTheme }) =>
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && keyName(e) === "k") {
         e.preventDefault();
         e.stopPropagation();
         openOverlay({ type: "palette" });
@@ -82,7 +85,7 @@ const Overlays: React.FC<{ onToggleTheme: () => void }> = ({ onToggleTheme }) =>
       if (e.key === "?") {
         e.preventDefault();
         openOverlay({ type: "shortcuts" });
-      } else if (e.key.toLowerCase() === "n") {
+      } else if (keyName(e) === "n") {
         e.preventDefault();
         openOverlay({ type: "new-artifact", project: route.name === "project" ? route.slug : undefined });
       }
@@ -125,9 +128,12 @@ const AppInner: React.FC = () => {
     isUnreachable,
     reload: refreshSession,
   } = useServerData(async () => (isShare ? null : api.session()), [isShare]);
-  const [theme, setTheme] = useState<"light" | "dark">(() =>
+  const [chosenTheme, setChosenTheme] = useState<"light" | "dark">(() =>
     document.documentElement.dataset.theme === "dark" ? "dark" : "light"
   );
+  const [isPrinting, setIsPrinting] = useState(false);
+  // Paper is always light.
+  const theme = isPrinting ? "light" : chosenTheme;
 
   useEffect(() => {
     window.addEventListener(SIGNED_OUT, refreshSession);
@@ -142,13 +148,27 @@ const AppInner: React.FC = () => {
   }, [isSignedIn]);
 
   const toggleTheme = useCallback(() => {
-    setTheme((prev) => {
+    setChosenTheme((prev) => {
       const next = prev === "dark" ? "light" : "dark";
-      document.documentElement.dataset.theme = next;
-      document.documentElement.classList.toggle("dark", next === "dark");
       remember("localStorage", "atelier_theme", next);
       return next;
     });
+  }, []);
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.classList.toggle("dark", theme === "dark");
+  }, [theme]);
+
+  useEffect(() => {
+    const before = () => flushSync(() => setIsPrinting(true));
+    const after = () => setIsPrinting(false);
+    window.addEventListener("beforeprint", before);
+    window.addEventListener("afterprint", after);
+    return () => {
+      window.removeEventListener("beforeprint", before);
+      window.removeEventListener("afterprint", after);
+    };
   }, []);
 
   if (route.name === "share") {

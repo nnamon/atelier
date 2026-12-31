@@ -148,7 +148,7 @@ export const CommandPalette: React.FC<{ onToggleTheme: () => void; onClose: () =
               e.preventDefault();
               const step = e.key === "ArrowDown" ? 1 : -1;
               setIndex((at + step + rows.length) % Math.max(1, rows.length));
-            } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+            } else if (e.key === "Enter") {
               e.preventDefault();
               run(rows[at]);
             }
