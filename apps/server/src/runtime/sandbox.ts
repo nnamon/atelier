@@ -126,10 +126,10 @@ export async function renderSandboxHtml(opts: SandboxRenderOptions): Promise<{
     let html = page.html(entry);
     // Opened from disk, a page that doesn't say how it is written is read as something else by Safari.
     const injectHead = `<meta charset="UTF-8">\n${cspTag}\n${bridgeWith(page.ownFiles())}`;
-    if (/<head[^>]*>/i.test(html)) {
-      html = html.replace(/<head([^>]*)>/i, (_m, attrs: string) => `<head${attrs}>\n${injectHead}`);
-    } else if (/<html[^>]*>/i.test(html)) {
-      html = html.replace(/<html([^>]*)>/i, (_m, attrs: string) => `<html${attrs}>\n<head>${injectHead}</head>`);
+    if (/<head[^<>]*>/i.test(html)) {
+      html = html.replace(/<head([^<>]*)>/i, (_m, attrs: string) => `<head${attrs}>\n${injectHead}`);
+    } else if (/<html[^<>]*>/i.test(html)) {
+      html = html.replace(/<html([^<>]*)>/i, (_m, attrs: string) => `<html${attrs}>\n<head>${injectHead}</head>`);
     } else {
       html = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">${injectHead}</head><body>${html}</body></html>`;
     }

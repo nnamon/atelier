@@ -44,7 +44,9 @@ import { inferMimeFromFilename } from "./mime.js";
 import { PreviewStore, type PreviewWanted, type Theme } from "./previews.js";
 import { ProjectStore } from "./projects.js";
 import { undoneBy, type PersonalEdit } from "./overwrites.js";
-import { extractArtifactLinks, referencedProjectPaths, searchableText } from "./references.js";
+import { extractArtifactLinks, referencedProjectPaths } from "./references.js";
+import { excerpt, indexQuery, isShort, searchTerms } from "./search.js";
+import { SearchIndex } from "./searchIndex.js";
 
 export { ConflictError, PatchConflictError, inferMimeFromFilename };
 
@@ -61,12 +63,22 @@ const SUMMARY_COLUMNS = `a.*,
   r.author_type AS last_author_type, r.author_label AS last_author_label`;
 const SUMMARY_FROM = `artifacts a LEFT JOIN revisions r ON r.id = a.latest_revision_id`;
 
+interface ArtifactFilter {
+  project?: string;
+  threadId?: string;
+  kind?: ArtifactKind;
+  query?: string;
+  visibility?: Visibility;
+  starred?: boolean;
+  trashed?: boolean;
+  limit?: number;
+}
+
 interface SummaryRow extends ArtifactRow {
   open_count: number;
   previews_json: string;
   last_author_type: AuthorType | null;
   last_author_label: string | null;
-  snippet?: string;
 }
 
 interface ArtifactRow {
@@ -187,6 +199,7 @@ export class AtelierRepository {
   readonly projects: ProjectStore;
   readonly previews: PreviewStore;
   readonly collabDocs: CollabDocStore;
+  readonly searchIndex: SearchIndex;
 
   constructor(
     private readonly db: Database,
@@ -197,6 +210,7 @@ export class AtelierRepository {
     this.projects = new ProjectStore(db, blobsDir, maxAssetBytes);
     this.previews = new PreviewStore(db, blobsDir);
     this.collabDocs = new CollabDocStore(db);
+    this.searchIndex = new SearchIndex(db, (id) => this.latestText(id));
     this.purgeExpiredTrash();
     this.backfillIndexes();
   }
@@ -216,28 +230,30 @@ export class AtelierRepository {
     for (const { id } of missing) this.reindex(id);
   }
 
-  private reindex(artifactId: string): void {
+  private latestText(artifactId: string) {
     const row = this.db
       .query<ArtifactRow & { manifest_json: string | null }, [string]>(
         `SELECT a.*, r.manifest_json FROM ${SUMMARY_FROM} WHERE a.id = ?`
       )
       .get(artifactId);
-    if (!row) return;
-    const files = this.getFilesFromManifest(JSON.parse(row.manifest_json ?? "{}"));
+    return row && {
+      id: row.id,
+      title: row.title,
+      slug: row.slug,
+      tags: JSON.parse(row.tags_json) as string[],
+      entryFile: row.entry_file,
+      files: this.getFilesFromManifest(JSON.parse(row.manifest_json ?? "{}")),
+    };
+  }
+
+  private reindex(artifactId: string): void {
+    const artifact = this.latestText(artifactId);
+    if (!artifact) return;
     this.db.transaction(() => {
-      this.db.query(`DELETE FROM artifact_fts WHERE artifact_id = ?`).run(artifactId);
-      this.db
-        .query(`INSERT INTO artifact_fts (artifact_id, title, slug, tags, body) VALUES (?, ?, ?, ?, ?)`)
-        .run(
-          artifactId,
-          row.title,
-          row.slug,
-          (JSON.parse(row.tags_json) as string[]).join(" "),
-          searchableText(files)
-        );
+      this.searchIndex.update(artifact);
       this.db.query(`DELETE FROM artifact_links WHERE from_id = ?`).run(artifactId);
-      for (const slug of extractArtifactLinks(files)) {
-        if (slug === row.slug) continue;
+      for (const slug of extractArtifactLinks(artifact.files)) {
+        if (slug === artifact.slug) continue;
         this.db
           .query(`INSERT OR IGNORE INTO artifact_links (from_id, to_slug) VALUES (?, ?)`)
           .run(artifactId, slug);
@@ -252,7 +268,7 @@ export class AtelierRepository {
          JOIN artifacts a ON a.id = l.from_id
          WHERE a.deleted_at IS NULL AND a.id != ?
            AND (l.to_slug = ? OR l.to_slug IN (SELECT slug FROM slug_aliases WHERE artifact_id = ?))
-         ORDER BY a.updated_at DESC LIMIT 50`
+         ORDER BY a.updated_at DESC`
       )
       .all(row.id, row.slug.toLowerCase(), row.id);
   }
@@ -395,7 +411,6 @@ export class AtelierRepository {
           url: `/api/artifacts/${row.id}/preview?theme=${theme}&v=${hash}`,
         })
       ),
-      ...(row.snippet ? { snippet: row.snippet } : {}),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -544,16 +559,12 @@ export class AtelierRepository {
     };
   }
 
-  listArtifacts(filter?: {
-    project?: string;
-    threadId?: string;
-    kind?: ArtifactKind;
-    query?: string;
-    visibility?: Visibility;
-    starred?: boolean;
-    trashed?: boolean;
-    limit?: number;
-  }): ArtifactSummary[] {
+  listArtifacts(filter?: ArtifactFilter): ArtifactSummary[] {
+    return this.findArtifacts(filter).artifacts;
+  }
+
+  /** `total` also counts those that `limit` leaves out. */
+  findArtifacts(filter?: ArtifactFilter): { artifacts: ArtifactSummary[]; total: number } {
     const clauses: string[] = [filter?.trashed ? "a.deleted_at IS NOT NULL" : "a.deleted_at IS NULL"];
     const params: (string | number)[] = [];
     const where = (clause: string, ...values: (string | number)[]) => {
@@ -569,41 +580,45 @@ export class AtelierRepository {
     if (filter?.visibility) where("a.visibility = ?", filter.visibility);
     if (filter?.starred) where("a.starred = 1");
 
-    const limit = Math.min(Math.max(filter?.limit ?? 500, 1), 1000);
-    const terms = (filter?.query ?? "").trim().split(/\s+/).filter(Boolean).slice(0, 8);
-
-    // The trigram index needs three characters per term; shorter queries match title/slug/tags.
-    if (terms.length > 0 && terms.every((t) => [...t].length >= 3)) {
-      const match = terms.map((t) => `"${t.replace(/"/g, '""')}"`).join(" ");
-      return this.db
-        .query<SummaryRow, (string | number)[]>(
-          `SELECT ${SUMMARY_COLUMNS},
-             snippet(artifact_fts, 4, char(1), char(2), '…', 64) AS snippet
-           FROM artifact_fts JOIN artifacts a ON a.id = artifact_fts.artifact_id
-           LEFT JOIN revisions r ON r.id = a.latest_revision_id
-           WHERE artifact_fts MATCH ? AND ${clauses.join(" AND ")}
-           ORDER BY bm25(artifact_fts, 0, 12, 6, 6, 1), a.updated_at DESC LIMIT ?`
-        )
-        .all(match, ...params, limit)
-        .map((r) => this.mapSummary(r));
-    }
-    for (const term of terms) {
+    const terms = searchTerms(filter?.query ?? "");
+    for (const term of terms.filter(isShort)) {
       const like = `%${term.toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
       where(
-        `(LOWER(a.title) LIKE ? ESCAPE '\\' OR LOWER(a.slug) LIKE ? ESCAPE '\\' OR LOWER(a.tags_json) LIKE ? ESCAPE '\\')`,
+        `(LOWER(a.title) LIKE ? ESCAPE '\\' OR LOWER(a.slug) LIKE ? ESCAPE '\\' OR LOWER(a.tags_json) LIKE ? ESCAPE '\\'
+          OR a.id IN (SELECT artifact_id FROM artifact_fts WHERE artifact_fts MATCH ?))`,
         like,
         like,
-        like
+        like,
+        indexQuery(term)
       );
     }
+    if (terms.length > 0) {
+      const long = terms.filter((term) => !isShort(term));
+      if (long.length > 0) where("artifact_fts MATCH ?", long.map(indexQuery).join(" "));
+      const bodyOf = this.db.query<{ body: string }, [number]>(`SELECT body FROM artifact_fts WHERE rowid = ?`);
+      const rows = this.db
+        .query<SummaryRow & { entry: number }, (string | number)[]>(
+          `SELECT ${SUMMARY_COLUMNS}, artifact_fts.rowid AS entry
+           FROM artifact_fts JOIN artifacts a ON a.id = artifact_fts.artifact_id
+           LEFT JOIN revisions r ON r.id = a.latest_revision_id
+           WHERE ${clauses.join(" AND ")}
+           ORDER BY ${long.length > 0 ? "bm25(artifact_fts, 0, 12, 6, 6, 1), " : ""}a.updated_at DESC`
+        )
+        .all(...params);
+      const artifacts = rows.slice(0, filter?.limit).map((row) => {
+        const snippet = excerpt(bodyOf.get(row.entry)!.body, terms);
+        return { ...this.mapSummary(row), ...(snippet && { snippet }) };
+      });
+      return { artifacts, total: rows.length };
+    }
 
-    return this.db
+    const rows = this.db
       .query<SummaryRow, (string | number)[]>(
         `SELECT ${SUMMARY_COLUMNS} FROM ${SUMMARY_FROM} WHERE ${clauses.join(" AND ")}
-         ORDER BY ${filter?.trashed ? "a.deleted_at" : "a.updated_at"} DESC LIMIT ?`
+         ORDER BY ${filter?.trashed ? "a.deleted_at" : "a.updated_at"} DESC`
       )
-      .all(...params, limit)
-      .map((r) => this.mapSummary(r));
+      .all(...params);
+    return { artifacts: rows.slice(0, filter?.limit).map((row) => this.mapSummary(row)), total: rows.length };
   }
 
   updateArtifact(
@@ -952,7 +967,7 @@ export class AtelierRepository {
       if (!isTrashed) return false;
       this.previews.remove(id);
       this.db.query(`DELETE FROM artifacts WHERE id = ?`).run(id);
-      this.db.query(`DELETE FROM artifact_fts WHERE artifact_id = ?`).run(id);
+      this.searchIndex.remove(id);
       return true;
     })();
   }
@@ -970,7 +985,7 @@ export class AtelierRepository {
   // -------------------- Workspace-wide Inbox & Activity --------------------
 
   /** Open comment threads across every artifact, most recently active first. */
-  listInbox(limit = 200): InboxThread[] {
+  listInbox(): InboxThread[] {
     const rows = this.db
       .query<{ id: string; slug: string; title: string; kind: ArtifactKind; project: string | null }, []>(
         `SELECT DISTINCT a.id, a.slug, a.title, a.kind, a.project FROM artifacts a
@@ -989,8 +1004,7 @@ export class AtelierRepository {
           project: a.project,
         }))
       )
-      .sort((x, y) => lastTouched(y).localeCompare(lastTouched(x)))
-      .slice(0, limit);
+      .sort((x, y) => lastTouched(y).localeCompare(lastTouched(x)));
   }
 
   listActivity(opts: { project?: string; limit?: number } = {}): ActivityItem[] {

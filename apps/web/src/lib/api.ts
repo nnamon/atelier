@@ -135,12 +135,13 @@ export const api = {
     }),
   logout: () => reqJson<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
 
-  listArtifacts: (params: { q?: string; trashed?: boolean } = {}) => {
+  listArtifacts: (
+    params: { q?: string; project?: string; kind?: ArtifactKind; starred?: boolean; trashed?: boolean; limit?: number } = {}
+  ) => {
     const qs = new URLSearchParams();
-    if (params.q) qs.set("q", params.q);
-    if (params.trashed) qs.set("trashed", "1");
+    for (const [name, value] of Object.entries(params)) if (value) qs.set(name, value === true ? "1" : String(value));
     const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
-    return reqJson<{ artifacts: ArtifactSummary[]; active: ActiveArtifacts }>(`/api/artifacts${suffix}`);
+    return reqJson<{ artifacts: ArtifactSummary[]; total: number; active: ActiveArtifacts }>(`/api/artifacts${suffix}`);
   },
 
   getExcerpt: (id: string) => reqJson<{ content: string }>(`/api/artifacts/${encodeURIComponent(id)}/excerpt`),

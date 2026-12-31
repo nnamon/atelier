@@ -22,6 +22,7 @@ const config = loadConfig();
 const ctx = createAtelierApp(config);
 
 ctx.backups.start();
+ctx.repo.searchIndex.start();
 
 const server = Bun.serve<WsData>({
   hostname: config.host,

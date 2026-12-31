@@ -4,7 +4,7 @@ import { AtSign, ExternalLink, MoreHorizontal, Trash2, Upload } from "lucide-rea
 import { ArtifactCollection } from "../components/workspace/ArtifactItems.js";
 import { ActivityFeed } from "../components/workspace/Inbox.js";
 import { hasFiles, NewArtifactButton, PageHeader, Shell, type AppChrome } from "../components/workspace/Shell.js";
-import { Toolbar, useArtifactFilter } from "../components/workspace/Toolbar.js";
+import { FilteredArtifacts, Toolbar, useArtifactFilter } from "../components/workspace/Toolbar.js";
 import { Menu, toast } from "../components/ui.js";
 import { api } from "../lib/api.js";
 import { copyText } from "../lib/clipboard.js";
@@ -206,7 +206,7 @@ export const ProjectPage: React.FC<AppChrome & { slug: string }> = ({ slug, ...c
   const project = data?.project.slug === slug ? data.project : projects.find((p) => p.slug === slug);
   const files = data?.project.slug === slug ? data.files : [];
   const mine = useMemo(() => artifacts.filter((a) => a.project === project?.slug), [artifacts, project?.slug]);
-  const filter = useArtifactFilter(mine);
+  const filter = useArtifactFilter(mine, `p:${slug}`, { project: slug });
 
   useEffect(() => {
     if (project) document.title = `${project.name} — Navuln Atelier`;
@@ -309,16 +309,7 @@ export const ProjectPage: React.FC<AppChrome & { slug: string }> = ({ slug, ...c
           ) : (
             <>
               <Toolbar filter={filter} placeholder={`Search ${project.name}`} />
-              {filter.results.length === 0 ? (
-                <p className="m-0 text-[13.5px] text-[var(--fg-muted)]">Nothing matches.</p>
-              ) : (
-                <ArtifactCollection
-                  artifacts={filter.results}
-                  layout={filter.layout}
-                  theme={chrome.theme}
-                  hideProject
-                />
-              )}
+              <FilteredArtifacts filter={filter} theme={chrome.theme} hideProject />
             </>
           )}
         </section>

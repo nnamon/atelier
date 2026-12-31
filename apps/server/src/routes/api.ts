@@ -340,12 +340,12 @@ export function createApiRouter(
       .object({
         kind: ArtifactKindSchema.optional(),
         visibility: VisibilitySchema.optional(),
-        limit: z.coerce.number().int().min(1).max(1000).optional(),
+        limit: z.coerce.number().int().min(1).optional(),
       })
       .safeParse({ kind: kindRaw || undefined, visibility: visRaw || undefined, limit: c.req.query("limit") || undefined });
     if (!parsed.success) return zodError(c, parsed.error);
     const { kind, visibility, limit } = parsed.data;
-    const items = repo.listArtifacts({
+    const { artifacts, total } = repo.findArtifacts({
       project: c.req.query("project") || undefined,
       threadId: c.req.query("threadId") || undefined,
       kind,
@@ -355,7 +355,7 @@ export function createApiRouter(
       trashed: c.req.query("trashed") === "1",
       limit,
     });
-    return c.json({ artifacts: items, active: collab.getActiveArtifacts() });
+    return c.json({ artifacts, total, active: collab.getActiveArtifacts() });
   });
 
   authed.route("/projects", createProjectRouter(repo, collab, events, config));

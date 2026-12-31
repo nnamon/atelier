@@ -3,9 +3,42 @@ import type { ArtifactKind, ArtifactSummary } from "@atelier/shared";
 import { LayoutGrid, List, Search, X } from "lucide-react";
 import { api } from "../../lib/api.js";
 import { KIND_LABEL } from "../../lib/format.js";
+import { navigate } from "../../lib/nav.js";
+import { savePlace, useStepState } from "../../lib/places.js";
 import { usePref } from "../../lib/prefs.js";
+import { ArtifactCollection } from "./ArtifactItems.js";
 
 type Sort = "updated" | "created" | "title";
+
+interface Asked {
+  query: string;
+  kind: ArtifactKind | "";
+}
+const NOTHING_ASKED: Asked = { query: "", kind: "" };
+const askedIn = (list: string) => `filter:${list}`;
+
+export const LIBRARY = "all";
+
+/** Opens the library with everything that matches. */
+export function searchLibrary(query: string): void {
+  navigate("/all");
+  savePlace(askedIn(LIBRARY), { query, kind: "" } satisfies Asked);
+}
+
+/** Nobody reads through more finds than this. */
+const MAX_HITS = 200;
+
+interface Hits {
+  /** What was asked for. */
+  request: string;
+  artifacts: ArtifactSummary[];
+  total: number;
+  /** Set when the server can't be reached. */
+  hasFailed?: boolean;
+}
+
+/** The latest answer, so that Back from one of its artifacts shows the same list at once. */
+let latestHits: Hits | null = null;
 
 export interface ArtifactFilter {
   query: string;
@@ -19,17 +52,23 @@ export interface ArtifactFilter {
   /** Kinds present in the unfiltered set. */
   kinds: ArtifactKind[];
   results: ArtifactSummary[];
-  filtering: boolean;
+  /** Says what the results lack, if anything. */
+  note: string | null;
 }
 
 /** Filters a list in the browser, and asks the server's full-text index when there is a query. */
-export function useArtifactFilter(source: ArtifactSummary[]): ArtifactFilter {
-  const [query, setQuery] = useState("");
-  const [kind, setKind] = useState<ArtifactKind | "">("");
+export function useArtifactFilter(
+  source: ArtifactSummary[],
+  list: string,
+  scope: { project?: string; starred?: boolean } = {}
+): ArtifactFilter {
+  const [{ query, kind }, setAsked] = useStepState(askedIn(list), NOTHING_ASKED);
   const [sort, setSort] = usePref<Sort>("atelier_sort", "updated");
   const [layout, setLayout] = usePref<"grid" | "list">("atelier_layout", "grid");
-  const [hits, setHits] = useState<ArtifactSummary[] | null>(null);
   const q = query.trim();
+  const search = { ...scope, q, kind: kind || undefined, limit: MAX_HITS };
+  const request = JSON.stringify(search);
+  const [hits, setHits] = useState(latestHits?.request === request ? latestHits : null);
 
   useEffect(() => {
     if (!q) {
@@ -37,25 +76,23 @@ export function useArtifactFilter(source: ArtifactSummary[]): ArtifactFilter {
       return;
     }
     let live = true;
-    const timer = setTimeout(() => {
-      api.listArtifacts({ q }).then(
-        (res) => live && setHits(res.artifacts),
-        () => {}
-      );
+    const timer = setTimeout(async () => {
+      const answer = await api.listArtifacts(search).catch(() => ({ artifacts: [], total: 0, hasFailed: true }));
+      if (live) setHits((latestHits = { request, ...answer }));
     }, 120);
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [q, source]);
+  }, [request, source]);
 
   const kinds = useMemo(() => [...new Set(source.map((a) => a.kind))].sort(), [source]);
   const results = useMemo(() => {
     const byId = new Map(source.map((a) => [a.id, a]));
     // Search order is relevance, so sorting only applies without a query.
     const base =
-      q && hits
-        ? hits.flatMap((h) => (byId.has(h.id) ? [{ ...byId.get(h.id)!, snippet: h.snippet }] : []))
+      q && hits && !hits.hasFailed
+        ? hits.artifacts.flatMap((h) => (byId.has(h.id) ? [{ ...byId.get(h.id)!, snippet: h.snippet }] : []))
         : q
           ? source.filter((a) => a.title.toLowerCase().includes(q.toLowerCase()))
           : [...source].sort((a, b) =>
@@ -68,20 +105,40 @@ export function useArtifactFilter(source: ArtifactSummary[]): ArtifactFilter {
     return kind ? base.filter((a) => a.kind === kind) : base;
   }, [source, hits, q, kind, sort]);
 
+  const answer = q && hits?.request === request ? hits : null;
+  const note = answer?.hasFailed
+    ? "Can't reach the server, so only titles were searched."
+    : answer && answer.total > answer.artifacts.length
+      ? `These are the best ${answer.artifacts.length} of ${answer.total.toLocaleString()} matches. Add a word to narrow them down.`
+      : results.length === 0 && (answer || !q)
+        ? "Nothing matches."
+        : null;
+
   return {
     query,
-    setQuery,
+    setQuery: (next) => setAsked({ query: next, kind }),
     kind,
-    setKind,
+    setKind: (next) => setAsked({ query, kind: next }),
     sort,
     setSort,
     layout,
     setLayout,
     kinds,
     results,
-    filtering: Boolean(q || kind),
+    note,
   };
 }
+
+/** What is left of a list after filtering it. */
+export const FilteredArtifacts: React.FC<{ filter: ArtifactFilter; theme: "light" | "dark"; hideProject?: boolean }> = ({
+  filter: { results, note, layout },
+  ...rest
+}) => (
+  <>
+    {results.length > 0 && <ArtifactCollection artifacts={results} layout={layout} {...rest} />}
+    {note && <p className="m-0 text-[13.5px] text-[var(--fg-muted)]">{note}</p>}
+  </>
+);
 
 export const Toolbar: React.FC<{ filter: ArtifactFilter; placeholder: string }> = ({ filter: f, placeholder }) => (
   <div className="flex flex-wrap items-center gap-2">

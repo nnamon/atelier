@@ -56,8 +56,8 @@ function markdownHeadings(content: string): Array<{ line: number; level: number;
   let inFence = false;
   content.split("\n").forEach((text, i) => {
     if (/^\s*(```|~~~)/.test(text)) inFence = !inFence;
-    const m = inFence ? null : text.match(/^(#{1,6})\s+(.+?)\s*#*$/);
-    if (m) out.push({ line: i + 1, level: m[1]!.length, text: m[2]! });
+    const m = inFence ? null : text.match(/^(#{1,6})[ \t]+(\S.*)$/);
+    if (m) out.push({ line: i + 1, level: m[1]!.length, text: m[2]!.trimEnd().replace(/[ \t]#+$/, "").trimEnd() });
   });
   return out;
 }
@@ -432,6 +432,8 @@ export function createAtelierMcpServer(
         assets: artifact.assets.map(({ id, filename, mimeType, byteSize }) => ({ id, filename, mimeType, byteSize })),
         projectFiles: artifact.projectFiles.slice(0, MAX_LISTED).map((f) => `@project/${f.path}`),
         projectFileCount: artifact.projectFiles.length,
+        backlinks: artifact.backlinks.slice(0, MAX_LISTED),
+        backlinkCount: artifact.backlinks.length,
       };
       if (args.outline) {
         return okJson({
@@ -491,10 +493,11 @@ export function createAtelierMcpServer(
       limit: z.number().int().min(1).max(100).default(30),
     },
     async (args) => {
-      const items = repo.listArtifacts(args);
+      const { artifacts, total } = repo.findArtifacts(args);
       return okJson({
-        count: items.length,
-        artifacts: items.map((a) => ({
+        count: artifacts.length,
+        ...(total > artifacts.length && { total, note: "There are more. Narrow it down with `query`, `project` or `kind`, or raise `limit`." }),
+        artifacts: artifacts.map((a) => ({
           ...a,
           previews: undefined,
           snippet: a.snippet?.replace(/[\u0001\u0002]/g, "**"),

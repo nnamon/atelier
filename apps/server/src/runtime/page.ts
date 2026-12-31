@@ -4,9 +4,12 @@ import { bundleModules, named, scriptUri, type BundleOptions, type SourceFiles }
 import { dataUri } from "./resources.js";
 
 const ATTRIBUTES = String.raw`[^>"']*(?:(?:"[^"]*"|'[^']*')[^>"']*)*`;
-/** A comment, an element whose content isn't HTML (its start tag, name and content), or the start tag of any other. */
+/**
+ * A comment, an element whose content isn't HTML (its start tag, name and content), or the start tag of any other. What
+ * is never closed goes on until the end of the page.
+ */
 const MARKUP = new RegExp(
-  String.raw`<!--[\s\S]*?-->|(<(script|style|textarea|title)\b${ATTRIBUTES}>)([\s\S]*?)(?=</\2\s*>)|<[a-z]${ATTRIBUTES}>`,
+  String.raw`<!--[\s\S]*?(?:-->|$)|(<(script|style|textarea|title)\b${ATTRIBUTES}(?:>|$))([\s\S]*?)(?=</\2\s*>|$)|<[a-z]${ATTRIBUTES}(?:>|$)`,
   "gi"
 );
 const ATTRIBUTE = /(\s)([^\s"'<>/=]+)(\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
@@ -15,7 +18,7 @@ const DYNAMIC_IMPORT = /(\bimport(?:Scripts)?\(\s*["'])([^"'\s]+)(["']\s*\))/g;
 const WORKER = /\bnew\s+Worker\(\s*(?:new\s+URL\(\s*)?["']([^"'\s]+)["']/g;
 const FETCH = /(\bfetch\(\s*["'])([^"'\s]+)(["'])/g;
 /** Whether a module script needs another file, going by what it looks like. */
-const IMPORTS_FILE = /(?:\bfrom|\bimport)\s*\(?\s*["'](?:\.{0,2}\/|@project\/)/;
+const IMPORTS_FILE = /(?:\bfrom|\bimport)\s*(?:\(\s*)?["'](?:\.{0,2}\/|@project\/)/;
 
 const isScript = (name: string) => /\.(?:[cm]?[jt]s|[jt]sx)$/i.test(name);
 const isPage = (name: string) => /\.html?$/i.test(name);
@@ -140,7 +143,7 @@ export class PageFiles {
         const url = this.required(address, folder);
         return url ? `${start}"${url}"` : match;
       })
-      .replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^"')\s]+))\s*\)/gi, (match, a?: string, b?: string, c?: string) => {
+      .replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^"'()\s]+))\s*\)/gi, (match, a?: string, b?: string, c?: string) => {
         const url = this.required((a ?? b ?? c)!, folder);
         return url ? `url(${url})` : match;
       });

@@ -230,6 +230,7 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
     close() {
       backups.stop();
       collab.dispose();
+      repo.searchIndex.stop();
       db.close();
     },
   };

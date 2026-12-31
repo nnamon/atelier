@@ -58,6 +58,21 @@ export interface Heading {
   level: number;
 }
 
+const MAX_OUTLINE_TICKS = 32;
+
+/** The marks in the margin: one for each heading, or for a few in a row when there are more than fit. */
+function outlineTicks(headings: Heading[], current: number): Array<{ level: number; isCurrent: boolean }> {
+  const count = Math.min(headings.length, MAX_OUTLINE_TICKS);
+  const startOf = (tick: number) => Math.ceil((tick * headings.length) / count);
+  return Array.from({ length: count }, (_, tick) => {
+    const [start, end] = [startOf(tick), startOf(tick + 1)];
+    return {
+      level: Math.min(...headings.slice(start, end).map((h) => h.level)),
+      isCurrent: current >= start && current < end,
+    };
+  });
+}
+
 /** Heading text without the comment and presence pills other effects append to it. */
 function headingText(h: HTMLElement): string {
   const clone = h.cloneNode(true) as HTMLElement;
@@ -95,6 +110,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
   onHeadingsRef.current = onHeadings;
   const scrollRef = useRef<HTMLDivElement>(null);
   const articleWrapRef = useRef<HTMLDivElement>(null);
+  const outlineRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
   const lastFocusNonceRef = useRef<number>(0);
   const lastJumpNonceRef = useRef<number>(0);
@@ -222,6 +238,14 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
       });
     setCurrentHeading(at);
   };
+
+  /** The outline opens at the heading somebody is at. */
+  const showCurrentInOutline = () =>
+    requestAnimationFrame(() => {
+      const list = outlineRef.current;
+      const item = list?.querySelector<HTMLElement>("[data-current='true']");
+      if (item) list!.scrollTop = item.offsetTop - list!.clientHeight / 2;
+    });
 
   useLayoutEffect(() => {
     const root = articleWrapRef.current!;
@@ -629,13 +653,19 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
 
         {wide && headings.length >= 3 && (
           <nav className="md-outline" aria-label="Outline">
-            <div className="md-outline-inner">
-              <div className="md-outline-ticks" tabIndex={0} role="button" aria-label="Show outline">
-                {headings.slice(0, 32).map((h, i) => (
-                  <span key={i} data-current={i === currentHeading} style={{ width: 20 - h.level * 4 }} />
+            <div className="md-outline-inner" onPointerEnter={showCurrentInOutline}>
+              <div
+                className="md-outline-ticks"
+                tabIndex={0}
+                role="button"
+                aria-label="Show outline"
+                onFocus={showCurrentInOutline}
+              >
+                {outlineTicks(headings, currentHeading).map((t, i) => (
+                  <span key={i} data-current={t.isCurrent} style={{ width: 20 - t.level * 4 }} />
                 ))}
               </div>
-              <div className="md-outline-list">
+              <div ref={outlineRef} className="md-outline-list">
                 {headings.map((h, i) => (
                   <button
                     key={i}

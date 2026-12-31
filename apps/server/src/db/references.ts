@@ -1,8 +1,7 @@
-/** Text scanning helpers shared by search indexing, backlinks, and project-file scoping. */
+/** Finds what the files of an artifact refer to. */
 
-const WIKI_LINK = /\[\[([a-z0-9][a-z0-9-]{1,62})(?:#[^\]|]*)?(?:\|[^\]\n]*)?\]\]/gi;
+const WIKI_LINK = /\[\[([a-z0-9][a-z0-9-]{1,62})(?:#[^[\]|\n]*)?(?:\|[^[\]\n]*)?\]\]/gi;
 const STUDIO_LINK = /\/a\/([a-z0-9][a-z0-9-]{1,62})/gi;
-const MAX_INDEXED_CHARS = 400_000;
 
 /** Slugs of other artifacts referenced as `[[slug]]` or `/a/slug`. */
 export function extractArtifactLinks(files: Record<string, string>): string[] {
@@ -13,28 +12,6 @@ export function extractArtifactLinks(files: Record<string, string>): string[] {
     }
   }
   return [...out];
-}
-
-/** Human-meaningful text of an artifact: drops embedded data URIs, and markup noise from HTML/SVG. */
-export function searchableText(files: Record<string, string>): string {
-  const parts: string[] = [];
-  let budget = MAX_INDEXED_CHARS;
-  for (const [path, raw] of Object.entries(files)) {
-    if (budget <= 0) break;
-    if (/\.css$/i.test(path)) continue;
-    let text = raw.replace(/data:[\w/+.-]+;base64,[A-Za-z0-9+/=]+/g, " ");
-    if (/\.(html?|svg)$/i.test(path)) {
-      text = text
-        .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ")
-        .replace(/<[^>]+>/g, " ")
-        .replace(/&nbsp;/g, " ")
-        .replace(/&amp;/g, "&");
-    }
-    text = text.replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").slice(0, budget);
-    budget -= text.length;
-    parts.push(text);
-  }
-  return parts.join("\n");
 }
 
 function* placesAfter(text: string, words: string): Generator<number> {
