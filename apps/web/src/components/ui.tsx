@@ -363,7 +363,7 @@ export const Toaster: React.FC = () => {
       {items.map((t) => (
         <div
           key={t.id}
-          className={`pointer-events-auto max-w-full inline-flex items-center gap-3 px-3.5 py-2 text-[12.5px] font-medium rounded-[2px] shadow-lg ${
+          className={`max-w-full inline-flex items-center gap-3 px-3.5 py-2 text-[12.5px] font-medium rounded-[2px] shadow-lg ${
             t.error ? "bg-[var(--danger)] text-white" : "bg-[var(--fg)] text-[var(--bg)]"
           }`}
         >
@@ -375,7 +375,7 @@ export const Toaster: React.FC = () => {
                 dropToast(t.id);
                 t.action!.onClick();
               }}
-              className="font-semibold underline underline-offset-2 cursor-pointer shrink-0"
+              className="pointer-events-auto font-semibold underline underline-offset-2 cursor-pointer shrink-0"
             >
               {t.action.label}
             </button>

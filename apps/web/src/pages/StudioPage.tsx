@@ -477,6 +477,10 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     [threads, isMarkdownDeck, artifact?.entryFile, files]
   );
 
+  const authorsKey = collab.presence.map(({ actorType, label, color }) => `${actorType} ${label} ${color}`).join("\n");
+  /** Everybody who is here, for the colours of their comments. What they do doesn't matter, and that changes all the time. */
+  const authors = useMemo(() => collab.presence, [authorsKey]);
+
   // Single canonical 1-based pin numbering shared between canvas markers and Comments panel
   const pinNumbers = useMemo(() => {
     const map = new Map<string, number>();
@@ -899,7 +903,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               activeAnnotationId={activeAnnotationId}
               wanted={wantedComment}
               onShown={onShown}
-              presence={collab.presence}
+              presence={authors}
               remotePresence={remotePresence}
               jumpToLine={jumpToLine}
               onJumped={onJumped}
@@ -928,7 +932,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           theme={theme}
           annotateMode={annotateMode}
           annotations={documentAnnotations}
-          presence={collab.presence}
+          presence={authors}
           remotePresence={remotePresence}
           activeFile={artifact.entryFile}
           pinNumbers={pinNumbers}
@@ -969,7 +973,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           activeAnnotationId={activeAnnotationId}
           wanted={wantedComment}
           onShown={onShown}
-          presence={collab.presence}
+          presence={authors}
           slideIndex={slideIndex}
           onSlideChange={setSlideIndex}
           resolveUrl={resolveUrl}
@@ -1000,7 +1004,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           activeAnnotationId={activeAnnotationId}
           wanted={wantedComment}
           onShown={onShown}
-          presence={collab.presence}
+          presence={authors}
           onPickAnchor={handlePickAnchor}
           onSelectAnnotation={openComment}
         />
@@ -1022,6 +1026,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         activeAnnotationId={activeAnnotationId}
         wanted={wantedComment}
         onShown={onShown}
+        presence={authors}
         remotePresence={remotePresence}
         onPickAnchor={handlePickAnchor}
         onSelectAnnotation={openComment}

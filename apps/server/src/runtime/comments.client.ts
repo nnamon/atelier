@@ -17,6 +17,8 @@ interface Subject {
   el: Element;
   /** The words, if it is about some. */
   range: Range | null;
+  /** Whether nothing is left of them. */
+  isEmpty: boolean;
   /** The boxes around it that only show a part of what is in them. */
   boxes: Element[];
   /** Whether it stays on screen when the page scrolls. */
@@ -26,6 +28,11 @@ interface Subject {
 interface Point {
   x: number;
   y: number;
+}
+
+/** Where a pin goes, and how far to the right what it is about reaches. */
+interface Spot extends Point {
+  right: number;
 }
 
 interface Pin {
@@ -117,8 +124,11 @@ function subjectOf(el: Element, range: Range | null = null): Subject {
     if (/fixed|sticky/.test(position)) isStuck = true;
     if (it !== el && it !== document.body && (overflowX !== "visible" || overflowY !== "visible")) boxes.push(it);
   }
-  return { el, range, boxes, isStuck };
+  return { el, range, isEmpty: range?.collapsed ?? false, boxes, isStuck };
 }
+
+/** Whether the page has put something else in its place since. */
+const isStale = ({ el, range, isEmpty }: Subject) => !el.isConnected || (range?.collapsed ?? false) !== isEmpty;
 
 const hasOwnWords = (el: Element) => [...el.childNodes].some((node) => node instanceof Text && node.data.trim());
 
@@ -138,6 +148,22 @@ function isShown(el: Element): boolean {
   if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
   const { width, height } = el.getBoundingClientRect();
   return width > 0 || height > 0;
+}
+
+/** How much of what is under it a colour hides, from 0 to 1. */
+function alphaOf(color: string): number {
+  const [, alpha = "1"] = /^(?:rgba\(.*,|.*\/) *([\d.]+)\)$/.exec(color) ?? [];
+  return Number(alpha);
+}
+
+/** Whether something else is on top of it there, such as a dialog or a bar that stays in place. */
+function isCovered(el: Element, { x, y }: Point): boolean {
+  const top = document.elementsFromPoint(x, y).find((it) => !isOwn(it));
+  if (!top || el.contains(top) || getComputedStyle(el).pointerEvents === "none") return false;
+  for (let it: Element | null = top; it && !it.contains(el); it = it.parentElement) {
+    if (alphaOf(getComputedStyle(it).backgroundColor) > 0.3) return true;
+  }
+  return false;
 }
 
 const isWithin = ({ x, y }: Point, el: Element) => {
@@ -183,16 +209,17 @@ export function startComments({ post, selectorOf, scroll }: Page) {
     range !== null && (type === "text" || elXPct === undefined || hasOwnWords(el));
 
   /** Where on the screen its pin goes: after the first line of its words, or next to where somebody clicked. */
-  const spotOf = (anchor: AnnotationAnchor, subject: Subject | null): Point | null => {
+  const spotOf = (anchor: AnnotationAnchor, subject: Subject | null): Spot | null => {
     const { innerWidth, innerHeight } = window;
     if (!subject) {
       const { quote, selector, xPct, yPct, docX, docY, docWidth } = anchor;
       if (quote || selector) return null;
       if (docX !== undefined && docY !== undefined) {
-        const width = document.documentElement.scrollWidth;
-        return { x: (docWidth ? (docX / docWidth) * width : docX) - scrollX, y: docY - scrollY };
+        const x = (docWidth ? (docX / docWidth) * document.documentElement.scrollWidth : docX) - scrollX;
+        return { x, y: docY - scrollY, right: x };
       }
-      return xPct === undefined || yPct === undefined ? null : { x: (xPct * innerWidth) / 100, y: (yPct * innerHeight) / 100 };
+      if (xPct === undefined || yPct === undefined) return null;
+      return { x: (xPct * innerWidth) / 100, y: (yPct * innerHeight) / 100, right: 0 };
     }
     if (!isShown(subject.el)) return null;
     const line = isAboutWords(subject, anchor) ? firstLineOf(subject.range!) : null;
@@ -202,7 +229,8 @@ export function startComments({ post, selectorOf, scroll }: Page) {
       ? { x: line.right, y: line.top + 2 }
       : { x: box.left + (box.width * elXPct) / 100, y: box.top + (box.height * elYPct) / 100 };
     if (subject.boxes.some((it) => !isWithin(at, it))) return null;
-    return line ? { x: at.x + 8, y: at.y } : { x: at.x + 9, y: at.y - 9 };
+    if (isCovered(subject.el, line ? { x: at.x - 2, y: (line.top + line.bottom) / 2 } : at)) return null;
+    return line ? { x: at.x + 8, y: at.y, right: line.right } : { x: at.x + 9, y: at.y - 9, right: box.right };
   };
 
   // ---------- Drawing ----------
@@ -274,12 +302,15 @@ html[data-theme="dark"] .atelier-pin{--pin-ring:#000}
   const placePins = () => {
     const { page, window: screen } = layersOnPage();
     const origin = page.getBoundingClientRect();
-    const reach = document.documentElement.scrollWidth - scrollX - PIN_PX / 2 - 2;
     const taken: Point[] = [];
-    const spots = pins.map((pin) => ({ ...pin, spot: spotOf(pin.item.anchor, pin.subject) }));
+    // One that the page is just drawing again stays where it was, until what it is about is found again.
+    const placed = pins.filter(({ subject }) => !subject || !isStale(subject));
+    const spots = placed.map((pin) => ({ ...pin, spot: spotOf(pin.item.anchor, pin.subject) }));
     for (const { item, button, subject, spot } of spots) {
       button.style.display = spot ? "" : "none";
       if (!spot) continue;
+      // No pin may make the page wider.
+      const reach = Math.max(document.documentElement.clientWidth, spot.right) - PIN_PX / 2 - 2;
       spot.x = Math.max(PIN_PX / 2 + 2, Math.min(spot.x, reach));
       const isTaken = (it: Point) => Math.abs(it.x - spot.x) < PIN_PX - 2 && Math.abs(it.y - spot.y) < PIN_PX - 2;
       while (taken.some(isTaken)) {
@@ -319,7 +350,7 @@ html[data-theme="dark"] .atelier-pin{--pin-ring:#000}
     text = null;
     if (pins.length === 0) return;
     reposition();
-    // In a large page that never rests, this must not take much of its time.
+    // This must not take much of the time of a large page that never rests.
     searching ??= setTimeout(search, Math.max(150, 20 * searchTook));
   };
 
@@ -331,11 +362,7 @@ html[data-theme="dark"] .atelier-pin{--pin-ring:#000}
     new MutationObserver(onChange).observe(document.documentElement, { childList: true, characterData: true, subtree: true });
     new ResizeObserver(reposition).observe(document.body, { box: "border-box" });
     for (const type of ["resize", "load"]) window.addEventListener(type, reposition, { passive: true });
-    // Pins are a part of the page and move along with it, but not with a box in it.
-    const onScroll = ({ target }: Event) => {
-      if (target !== document || pins.some(({ subject }) => subject?.isStuck)) reposition();
-    };
-    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    document.addEventListener("scroll", reposition, { capture: true, passive: true });
     // Nothing tells of a class that hides something, or of an animation that moves it.
     setInterval(() => document.hidden || reposition(), 500);
   };
@@ -343,6 +370,7 @@ html[data-theme="dark"] .atelier-pin{--pin-ring:#000}
   const buttonFor = (item: SandboxPinItem): HTMLButtonElement => {
     const button = document.createElement("button");
     button.type = "button";
+    button.className = "atelier-pin";
     button.setAttribute(OWN, "1");
     button.dataset.atelierPinId = item.id;
     button.append(document.createElement("b"), document.createElement("i"));
@@ -358,7 +386,7 @@ html[data-theme="dark"] .atelier-pin{--pin-ring:#000}
       const pin = former.get(item.id);
       former.delete(item.id);
       const button = pin?.button ?? buttonFor(item);
-      button.className = `atelier-pin${item.active ? " is-active" : ""}`;
+      button.classList.toggle("is-active", item.active);
       button.title = `${item.authorLabel}: ${item.body}`;
       button.style.setProperty("--pin-color", item.color);
       button.firstChild!.textContent = String(item.number);

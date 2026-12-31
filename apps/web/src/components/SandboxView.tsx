@@ -48,6 +48,8 @@ interface SandboxViewProps {
   /** The comment that somebody wants to see, until `onShown` tells whether what it is about is on the page. */
   wanted?: string | null;
   onShown?: (isThere: boolean) => void;
+  /** Everybody who is here, for the colours of their comments. */
+  presence?: PresenceActor[];
   remotePresence?: PresenceActor[];
   onPickAnchor?: (anchor: AnnotationAnchor) => void;
   onSelectAnnotation?: (id: string) => void;
@@ -81,6 +83,7 @@ interface OpenPage {
   picturesLeft: number;
 }
 
+const NOBODY: PresenceActor[] = [];
 /** A new version that takes longer than this to look right is shown as it is. */
 const MAX_SETTLE_MS = 4_000;
 const FIRST_RETRY_MS = 1_000;
@@ -149,7 +152,7 @@ async function answerKv(
 
 export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((props, ref) => {
   const { artifactId, publicSlug, version, theme, isHidden = false, annotateMode = false, showPointers = true } = props;
-  const { annotations = [], pinNumbers, activeAnnotationId, wanted, remotePresence = [], onPickAnchor, topInsetPx } = props;
+  const { annotations = [], pinNumbers, activeAnnotationId, wanted, presence = NOBODY, onPickAnchor, topInsetPx } = props;
   const latest = useRef(props);
   latest.current = props;
   const { step } = useLocation();
@@ -290,11 +293,11 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
           authorLabel: pin.authorLabel,
           shortLabel: shortActorLabel(pin.authorLabel),
           body: pin.body,
-          color: colorForAuthor(pin.authorLabel, pin.authorType, remotePresence),
+          color: colorForAuthor(pin.authorLabel, pin.authorType, presence),
           active: pin.id === activeAnnotationId,
           anchor: pin.anchor,
         })),
-    [annotations, pinNumbers, remotePresence, activeAnnotationId]
+    [annotations, pinNumbers, presence, activeAnnotationId]
   );
 
   useEffect(() => postToAll({ type: "set_theme", theme }), [theme]);
@@ -466,7 +469,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
       : shown && runtimeError?.nonce === shown.nonce
         ? { label: "Runtime error", text: runtimeError.message, dismiss: () => setRuntimeError(null) }
         : null;
-  const pointers = showPointers ? remotePresence.filter((p) => p.pointerPct) : [];
+  const pointers = showPointers ? (props.remotePresence ?? NOBODY).filter((p) => p.pointerPct) : [];
 
   return (
     <div className="relative isolate w-full h-full bg-[var(--bg)] overflow-hidden">
