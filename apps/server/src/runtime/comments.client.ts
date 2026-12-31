@@ -445,6 +445,8 @@ html[data-theme="dark"] .atelier-pin{--pin-ring:#000}
 
   let isAnnotating = false;
   let press: Point | null = null;
+  /** Whether that is on words that are selected already. */
+  let isOnSelection = false;
   /** The clicks that a tap makes arrive after what it picked. */
   let quietUntil = 0;
   let crosshair: HTMLStyleElement | undefined;
@@ -511,12 +513,14 @@ html[data-theme="dark"] .atelier-pin{--pin-ring:#000}
     e.stopImmediatePropagation();
     if (e.type === "click" || e.type === "dblclick" || e.type === "dragstart") e.preventDefault();
     // Other things are left to the browser, which selects words when somebody drags over them.
-    if (e.type === "mousedown" && e.target instanceof Element && e.target.closest(CONTROLS)) e.preventDefault();
+    if (e.type === "mousedown" && (isOnSelection || (e.target instanceof Element && e.target.closest(CONTROLS)))) e.preventDefault();
     if (!isAnnotating) return;
     if (e.type === "pointerdown") {
       const { clientX, clientY, button, isPrimary, shiftKey } = e as PointerEvent;
       press = isPrimary && button === 0 ? { x: clientX, y: clientY } : null;
-      if (!shiftKey) getSelection()?.removeAllRanges();
+      const isHere = ({ left, right, top, bottom }: DOMRect) => clientX >= left && clientX <= right && clientY >= top && clientY <= bottom;
+      isOnSelection = [...(selectedRange()?.getClientRects() ?? [])].some(isHere);
+      if (!shiftKey && !isOnSelection) getSelection()?.removeAllRanges();
     } else if (e.type === "pointerup") {
       const { clientX, clientY } = e as PointerEvent;
       const start = press;
@@ -553,6 +557,7 @@ html[data-theme="dark"] .atelier-pin{--pin-ring:#000}
 
   const setAnnotating = (isOn: boolean) => {
     isAnnotating = isOn;
+    isOnSelection = false;
     press = null;
     crosshair ??= addStyles("*{cursor:crosshair!important}");
     crosshair.media = isOn ? "all" : "not all";
