@@ -364,35 +364,6 @@ export function createApiRouter(
     })
   );
 
-  /** Pings (no data) whenever anything in the workspace changes, so open libraries refetch. */
-  authed.get("/stream", (c) => {
-    const encoder = new TextEncoder();
-    let stop = () => {};
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        const push = (chunk: string) => {
-          try {
-            controller.enqueue(encoder.encode(chunk));
-          } catch {
-            stop();
-          }
-        };
-        const unsubscribe = events.onWorkspaceChange(() => push("data: change\n\n"));
-        const keepalive = setInterval(() => push(": keepalive\n\n"), 20_000);
-        stop = () => {
-          clearInterval(keepalive);
-          unsubscribe();
-        };
-        c.req.raw.signal.addEventListener("abort", stop, { once: true });
-        push(": connected\n\n");
-      },
-      cancel: () => stop(),
-    });
-    return new Response(stream, {
-      headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform" },
-    });
-  });
-
   /** Text parts become source files and binary parts become assets, so a page and its images go up together. */
   const createFromDisk = async (c: Context) => {
     const form = await c.req.formData();

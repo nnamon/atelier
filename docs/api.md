@@ -1,4 +1,4 @@
-# Navuln Atelier — API & Protocol Reference (v0.4.0)
+# Navuln Atelier — API & Protocol Reference (v0.4.1)
 
 This document defines the complete HTTP REST API, Streamable HTTP MCP interface, WebSocket multiplayer protocol, and `window.atelier` sandbox SDK.
 
@@ -65,7 +65,7 @@ Artifacts in the project refer to a file as `@project/<path>`: as a React/3D imp
 ### Workspace
 - `GET /api/inbox` → `{ threads }`, open comment threads across all artifacts
 - `GET /api/activity?project=&limit=` → `{ items }`, newest first
-- `GET /api/stream` — Server-Sent Events that say *something changed*, so an open library can refetch
+- To hear when something changes, connect to [`/ws/workspace`](#library-changes-wsworkspace).
 
 ### Sandboxed Rendering & Exports
 - `POST /api/artifacts/:idOrSlug/sandbox` — Body: `{ files?, version?, theme, nonce? }` → `{ nonce, html, compileMs, cached, pictureOf }`. `pictureOf` is the version this page will send its host a picture of, or `null`.
@@ -156,6 +156,12 @@ Every read/write/comment tool call automatically updates live agent presence (`�
   - `awareness_update`: `{ updateBase64 }`
   - `presence_update`: `{ actor }` (server enforces per-socket `actorId`, `actorType: "human"`, and strict hex `color`)
   - `ping` → `pong`
+
+### Library changes (`/ws/workspace`)
+
+The server sends `{ "type": "changed" }` when something in the library changed. It carries no details, so fetch what you show again. `ping` → `pong`.
+
+Both sockets ignore whatever follows in the path, as in `/ws/workspace/<tab>` and `/ws/artifact/<tab>?artifactId=<idOrSlug>`. The studio puts a tab id there, because Firefox makes a path wait longer after each failed connection.
 
 ---
 
