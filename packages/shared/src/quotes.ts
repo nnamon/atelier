@@ -11,9 +11,13 @@ export interface Quote {
   near?: number | undefined;
 }
 
-export interface FoundQuote {
+/** Where a part of a text begins and ends. */
+export interface Passage {
   from: number;
   to: number;
+}
+
+export interface FoundQuote extends Passage {
   /** False if the words were changed since, and only their surroundings told where they had been. */
   isSame: boolean;
   /** False if there are several such places, and nothing but the distance told which of them was meant. */
@@ -86,20 +90,36 @@ class Letters {
     this.row = words.join("");
   }
 
-  /** Where a letter of the row stands in the text. */
-  placeOf(at: number): number {
+  /** Which word a letter of the row belongs to. */
+  private wordAt(at: number): number {
     let [low, high] = [0, this.rowAt.length - 1];
     while (low < high) {
       const middle = (low + high + 1) >> 1;
       if (this.rowAt[middle]! <= at) low = middle;
       else high = middle - 1;
     }
-    return (this.textAt[low] ?? 0) + at - (this.rowAt[low] ?? 0);
+    return low;
   }
 
-  passage(start: number, end: number): { from: number; to: number } {
+  /** Where a letter of the row stands in the text. */
+  placeOf(at: number): number {
+    const word = this.wordAt(at);
+    return (this.textAt[word] ?? 0) + at - (this.rowAt[word] ?? 0);
+  }
+
+  passage(start: number, end: number): Passage {
     const from = this.placeOf(start);
     return { from, to: end > start ? this.placeOf(end - 1) + 1 : from };
+  }
+
+  /** A part of the row without the words that are only half in it, or with all of them. */
+  wholeWords(start: number, end: number, isWider: boolean): [start: number, end: number] {
+    if (end <= start) return [start, end];
+    const [first, last] = [this.wordAt(start), this.wordAt(end - 1)];
+    const startOf = (word: number) => this.rowAt[word] ?? this.row.length;
+    const from = isWider || startOf(first) === start ? startOf(first) : startOf(first + 1);
+    const to = isWider || startOf(last + 1) === end ? startOf(last + 1) : startOf(last);
+    return from < to ? [from, to] : [start, end];
   }
 }
 
@@ -120,6 +140,18 @@ function sameAround(row: string, start: number, end: number, before: string, aft
   let right = 0;
   while (right < Math.min(after.length, row.length - end) && row[end + right] === after[right]) right++;
   return left + right;
+}
+
+/** The most letters in a row that are left of some words, if that's half of them. */
+function restOf(words: string, row: string): [start: number, end: number] | undefined {
+  let found: [number, number] | undefined;
+  let length = Math.max(4, Math.ceil(words.length / 2));
+  for (let start = 0; start + length <= words.length; start++) {
+    for (let at; start + length <= words.length && (at = row.indexOf(words.slice(start, start + length))) >= 0; length++) {
+      found = [at, at + length];
+    }
+  }
+  return found;
 }
 
 /** Where a long passage ends, of which the quote has only the beginning: before what followed it. */
@@ -274,9 +306,13 @@ function find(text: string, readings: Letters[], { quote = "", before, after, ne
     // If nothing is between their neighbours now, or only one of those is still there, the words may be elsewhere.
     const isReplaced = after !== undefined && before !== undefined && before > after;
     if (inARow < (isReplaced ? Math.max(TELLING, (count * PART) / 2) : MOVED)) {
-      const start = after ?? rest?.start ?? before ?? middle;
-      const end = Math.max(start, before ?? rest?.end ?? start);
-      return { ...letters.passage(start, isCut ? endOfPassage(letters.row, end, right) : end), isSame: false, isClear };
+      const from = after ?? rest?.start ?? before ?? middle;
+      const [start, end] = letters.wholeWords(from, Math.max(from, before ?? rest?.end ?? from), false);
+      if (isCut) return { ...letters.passage(start, endOfPassage(letters.row, end, right)), isSame: false, isClear };
+      // Their neighbours were changed, too.
+      const left = end - start > 1.5 * words.length ? restOf(words, letters.row.slice(start, end)) : undefined;
+      const passage = left ? letters.wholeWords(start + left[0], start + left[1], true) : [start, end] as const;
+      return { ...letters.passage(...passage), isSame: false, isClear };
     }
   }
   return nearest && inARow >= MOVED ? same(nearest, isOnly) : null;

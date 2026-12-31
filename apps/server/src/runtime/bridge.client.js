@@ -210,7 +210,12 @@ if (!CFG.standalone) {
 const comments = atelierComments?.startComments({
   post: postToHost,
   selectorOf: buildSelector,
-  stopReturning: () => stopReturning(),
+  scroll(go) {
+    stopReturning();
+    go();
+    // Or it would go back from there when its width changes.
+    savePlace();
+  },
 });
 
 window.addEventListener("message", (ev) => {

@@ -2,14 +2,14 @@
  * Comments on a page: what somebody points at, and where that is now. `sandbox.ts` bundles this into the pages of the studio.
  */
 import type { AnnotationAnchor, HostToSandboxPayload, SandboxPinItem, SandboxToHostPayload } from "@atelier/shared";
-import { quoteAt, quoteOf } from "@atelier/shared/quotes";
-import { TextOnPage, type Passage } from "@atelier/shared/textOnPage";
+import { quoteAt, quoteOf, type Passage } from "@atelier/shared/quotes";
+import { TextOnPage } from "@atelier/shared/textOnPage";
 
 interface Page {
   post(message: SandboxToHostPayload): void;
   selectorOf(el: Element): string;
-  /** Ends a return to where somebody was before, which scrolls the page. */
-  stopReturning(): void;
+  /** For taking somebody to another place on the page. */
+  scroll(go: () => void): void;
 }
 
 /** What a comment is about, as it is on the page now. */
@@ -82,17 +82,20 @@ class PageText extends TextOnPage {
     }
   }
 
-  /** The element that begins with a passage and has this name, or else the smallest one that the passage is in. */
+  /** The element that begins with a passage, has this name and ends about there, or else the smallest one that the passage is in. */
   elementAt(passage: Passage, tagName?: string): Element {
     const { node, to } = this.pieceAt(passage.from);
-    const shared = passage.to <= to ? node : this.rangeOf(passage).commonAncestorContainer;
-    const smallest = shared instanceof Element ? shared : shared.parentElement!;
-    for (let el: Element | null = smallest; tagName && el && el !== document.body; el = el.parentElement) {
-      const start = this.passageIn(el)?.from ?? passage.from;
-      if (lettersOf(this.text.slice(start, passage.from))) break;
-      if (el.localName === tagName) return el;
+    let found: Element | undefined;
+    let shortest = Infinity;
+    for (let el = node instanceof Element ? node : node.parentElement; tagName && el && el !== document.body; el = el.parentElement) {
+      const at = this.passageIn(el) ?? passage;
+      if (lettersOf(this.text.slice(at.from, passage.from))) break;
+      const distance = Math.abs(at.to - passage.to);
+      if (el.localName === tagName && distance < shortest) [found, shortest] = [el, distance];
     }
-    return smallest;
+    if (found) return found;
+    const shared = passage.to <= to ? node : this.rangeOf(passage).commonAncestorContainer;
+    return shared instanceof Element ? shared : shared.parentElement!;
   }
 }
 
@@ -142,7 +145,7 @@ const isWithin = ({ x, y }: Point, el: Element) => {
   return x >= left - 1 && x <= right + 1 && y >= top - 1 && y <= bottom + 1;
 };
 
-export function startComments({ post, selectorOf, stopReturning }: Page) {
+export function startComments({ post, selectorOf, scroll }: Page) {
   // ---------- What is on the page ----------
 
   let text: PageText | null = null;
@@ -164,8 +167,11 @@ export function startComments({ post, selectorOf, stopReturning }: Page) {
     }
     const found = page.find(quote);
     if (found) {
-      const el = page.elementAt(found, anchor.type === "text" ? undefined : anchor.tagName);
-      return subjectOf(el, page.rangeOf(found));
+      const tagName = anchor.type === "text" ? undefined : anchor.tagName;
+      const el = page.elementAt(found, tagName);
+      // The words may have been changed together with some next to them, but it's still about one element.
+      const words = el.localName === tagName && page.passageIn(el);
+      return subjectOf(el, page.rangeOf(words || found));
     }
     // A clock or a counter shows other numbers by now.
     const constant = (it: string) => lettersOf(it).replace(/\p{N}/gu, "");
@@ -180,12 +186,13 @@ export function startComments({ post, selectorOf, stopReturning }: Page) {
   const spotOf = (anchor: AnnotationAnchor, subject: Subject | null): Point | null => {
     const { innerWidth, innerHeight } = window;
     if (!subject) {
-      const { quote, type, xPct, yPct, docX, docY, docWidth } = anchor;
-      if (quote) return null;
-      if (type === "point" && xPct !== undefined && yPct !== undefined) return { x: (xPct * innerWidth) / 100, y: (yPct * innerHeight) / 100 };
-      if (docX === undefined || docY === undefined) return null;
-      const width = document.documentElement.scrollWidth;
-      return { x: (docWidth ? (docX / docWidth) * width : docX) - scrollX, y: docY - scrollY };
+      const { quote, selector, xPct, yPct, docX, docY, docWidth } = anchor;
+      if (quote || selector) return null;
+      if (docX !== undefined && docY !== undefined) {
+        const width = document.documentElement.scrollWidth;
+        return { x: (docWidth ? (docX / docWidth) * width : docX) - scrollX, y: docY - scrollY };
+      }
+      return xPct === undefined || yPct === undefined ? null : { x: (xPct * innerWidth) / 100, y: (yPct * innerHeight) / 100 };
     }
     if (!isShown(subject.el)) return null;
     const line = isAboutWords(subject, anchor) ? firstLineOf(subject.range!) : null;
@@ -280,7 +287,7 @@ html[data-theme="dark"] .atelier-pin{--pin-ring:#000}
         else spot.y += PIN_PX;
       }
       taken.push(spot);
-      const isStuck = subject ? subject.isStuck : item.anchor.type === "point";
+      const isStuck = subject ? subject.isStuck : item.anchor.docX === undefined;
       const layer = isStuck ? screen : page;
       if (button.parentElement !== layer) layer.append(button);
       // A page that starts with a heading right at its top has no room above it.
@@ -373,8 +380,8 @@ html[data-theme="dark"] .atelier-pin{--pin-ring:#000}
   /** Goes to what a comment is about, which a page that was just opened may not have built yet. */
   const show = (anchor: AnnotationAnchor) => {
     clearTimeout(looking);
-    stopReturning();
     const isOpening = performance.now() < OPENING_MS;
+    const behavior = isOpening ? "instant" : "smooth";
     const deadline = Math.max(performance.now() + 200, OPENING_MS);
     const look = () => {
       const subject = locate(anchor);
@@ -386,21 +393,22 @@ html[data-theme="dark"] .atelier-pin{--pin-ring:#000}
         const isInView =
           top >= EDGE_PX && Math.min(bottom, top + innerHeight / 2) <= innerHeight - EDGE_PX && left >= 0 && right <= innerWidth &&
           subject.boxes.every((box) => isWithin(middle, box));
-        if (!isInView) {
+        scroll(() => {
+          if (isInView) return;
           const el = part instanceof Range && part.startContainer instanceof Text ? part.startContainer.parentElement! : subject.el;
-          el.scrollIntoView({ behavior: isOpening ? "instant" : "smooth", block: height > innerHeight * 0.7 ? "start" : "center", inline: "nearest" });
-        }
+          el.scrollIntoView({ behavior, block: height > innerHeight * 0.7 ? "start" : "center", inline: "nearest" });
+        });
         // Around everything, it would tell nothing.
         if (width * height < 0.6 * innerWidth * innerHeight) highlight(anchor, subject, 2_400);
         return post({ type: "anchor_shown", isThere: true });
       }
-      const spot = !subject && spotOf(anchor, null);
-      if (spot && spot.y < innerHeight - EDGE_PX && spot.y > EDGE_PX) return post({ type: "anchor_shown", isThere: true });
-      if (performance.now() < deadline) looking = setTimeout(look, 100);
-      else {
-        if (spot) window.scrollBy({ top: spot.y - innerHeight / 2, behavior: "smooth" });
-        post({ type: "anchor_shown", isThere: Boolean(spot) });
-      }
+      const spot = subject ? null : spotOf(anchor, null);
+      // The page may still get long enough for that.
+      const isReachable = spot && spot.y + scrollY < document.documentElement.scrollHeight;
+      if (!isReachable && performance.now() < deadline) return void (looking = setTimeout(look, 100));
+      const isInView = spot && spot.y > EDGE_PX && spot.y < innerHeight - EDGE_PX;
+      if (spot && !isInView) scroll(() => window.scrollBy({ top: spot.y - innerHeight / 2, behavior }));
+      post({ type: "anchor_shown", isThere: spot !== null });
     };
     look();
   };
@@ -460,6 +468,8 @@ html[data-theme="dark"] .atelier-pin{--pin-ring:#000}
   };
 
   const onPress = (e: Event) => {
+    // Some pages press their own buttons.
+    if (!e.isTrusted) return;
     if (isOwn(e.target)) {
       // The page has no part in what somebody does with a pin.
       e.stopImmediatePropagation();

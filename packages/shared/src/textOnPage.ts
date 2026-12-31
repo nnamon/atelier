@@ -1,10 +1,4 @@
-import { quoteFinder, type FoundQuote, type Quote } from "./quotes.js";
-
-/** Where a part of a text begins and ends. */
-export interface Passage {
-  from: number;
-  to: number;
-}
+import { quoteFinder, type FoundQuote, type Passage, type Quote } from "./quotes.js";
 
 /** Some of the words of a text, and what shows them: a text node, or an element that stands for them, such as a picture. */
 interface Piece extends Passage {

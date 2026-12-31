@@ -431,6 +431,8 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
       case "pointer_move":
         return props.onPointerMove?.({ x: msg.xPct, y: msg.yPct });
       case "annotate_pick":
+        // Somebody is going to write about it. Without this, Firefox would leave the keyboard with the page.
+        shown?.frame?.blur();
         return onPickAnchor?.(msg.anchor);
       case "anchor_shown":
         return props.onShown?.(msg.isThere);
