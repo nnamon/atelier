@@ -39,14 +39,10 @@ export function blockForLine(root: ParentNode, line: number): HTMLElement | null
   return best;
 }
 
-/** The first words of a block, without the comment and presence pills other code appends to it. */
 function firstWords(block: Element): string {
   const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
   let text = "";
-  while (text.length < WORDS_LENGTH && walker.nextNode()) {
-    const { parentElement, nodeValue } = walker.currentNode;
-    if (!parentElement!.closest("[data-atelier-pin], [data-md-presence-pill]")) text += nodeValue;
-  }
+  while (text.length < WORDS_LENGTH && walker.nextNode()) text += walker.currentNode.nodeValue;
   return firstOf(text);
 }
 

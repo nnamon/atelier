@@ -473,6 +473,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     }
     return map;
   }, [annotations]);
+  /** Those on the main file, which is the one that a document shows. */
+  const documentAnnotations = useMemo(
+    () => annotations.filter(({ anchor }) => !anchor.filePath || anchor.filePath === artifact?.entryFile),
+    [annotations, artifact?.entryFile]
+  );
 
   const isDirty = !isHistorical && collab.hasUnsaved;
   const currentEntryContent = (artifact && files[artifact.entryFile]) ?? "";
@@ -855,10 +860,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               theme={theme}
               resolveUrl={resolveUrl}
               annotateMode={annotateMode}
-              annotations={annotations}
+              annotations={documentAnnotations}
               pinNumbers={pinNumbers}
               activeAnnotationId={activeAnnotationId}
               focusNonce={focusNonce}
+              presence={collab.presence}
               remotePresence={remotePresence}
               jumpToLine={jumpToLine}
               initialAnchor={reading.anchor}
@@ -890,7 +896,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           content={currentEntryContent}
           theme={theme}
           annotateMode={annotateMode}
-          annotations={annotations}
+          annotations={documentAnnotations}
           presence={collab.presence}
           remotePresence={remotePresence}
           activeFile={artifact.entryFile}

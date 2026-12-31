@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AnnotationAnchor, AnnotationThread, PresenceActor } from "@atelier/shared";
-import { colorForAuthor, shortActorLabel } from "../lib/actor.js";
+import { quoteOf, type AnnotationAnchor, type AnnotationThread, type PresenceActor } from "@atelier/shared";
+import { labelAt, useArticleText, type Passage } from "../lib/articleText.js";
 import { useMarkdownEnhancements, useRenderedMarkdown } from "../lib/markdownEnhance.js";
 import { copyText } from "../lib/clipboard.js";
 import { stage, takeKeyboard } from "../lib/keyboard.js";
@@ -18,6 +18,7 @@ import {
   type ReadingPlace,
 } from "../lib/readingAnchor.js";
 import type { Part } from "../lib/useReadingPlace.js";
+import { MarginNotes } from "./MarginNotes.js";
 import { Dialog, toast } from "./ui.js";
 
 interface MarkdownViewProps {
@@ -73,12 +74,15 @@ function outlineTicks(headings: Heading[], current: number): Array<{ level: numb
   });
 }
 
-/** Heading text without the comment and presence pills other effects append to it. */
+/** Heading text with its formulas as they look, and not a second time as MathML. */
 function headingText(h: HTMLElement): string {
   const clone = h.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll("[data-atelier-pin], [data-md-presence-pill], .katex-mathml").forEach((el) => el.remove());
+  clone.querySelectorAll(".katex-mathml").forEach((el) => el.remove());
   return (clone.textContent ?? "").trim();
 }
+
+/** What a comment can be pinned to with a click. */
+const BLOCKS = "img, .atelier-mermaid, .md-math, p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, tr, summary, dt, dd, figcaption, [data-line]";
 
 export const MarkdownView: React.FC<MarkdownViewProps> = ({
   content,
@@ -124,6 +128,10 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
   const suppressChromeUntilRef = useRef<number>(0);
 
   const lineCount = useMemo(() => content.split("\n").length, [content]);
+  const others = useMemo(
+    () => remotePresence.filter((it) => !it.activeFile || !activeFile || it.activeFile === activeFile),
+    [remotePresence, activeFile]
+  );
   /** Below the bar when it floats over the text. */
   const readingLine = floatingHeader ? 56 : 16;
   const capture = (): ReadingPlace => {
@@ -155,19 +163,12 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
   latest.current = { capture, goTo };
   const lastSectionRef = useRef<string>("");
   const locTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const annotationsRef = useRef<AnnotationThread[]>(annotations);
-  annotationsRef.current = annotations;
   const contentRef = useRef<string>(content);
   contentRef.current = content;
-  const selectAnnRef = useRef(onSelectAnnotation);
-  selectAnnRef.current = onSelectAnnotation;
   const locCbRef = useRef(onLocationChange);
   locCbRef.current = onLocationChange;
-  const [selectionBtn, setSelectionBtn] = useState<{
-    top: number;
-    left: number;
-    quote: string;
-  } | null>(null);
+  const [selection, setSelection] = useState<{ top: number; left: number; range: Range } | null>(null);
+  const articleText = useArticleText(articleRef);
 
   const html = useRenderedMarkdown(content, {
     resolveUrl,
@@ -264,75 +265,6 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     target.classList.add("is-target");
   }, [part, html]);
 
-  // Attach non-blocking inline author pills & subtle block highlights directly on annotated passages
-  useEffect(() => {
-    const root = articleWrapRef.current;
-    if (!root) return;
-
-    // Clean previous inline pills and highlights before applying current set
-    root.querySelectorAll("[data-md-inline-pill='1']").forEach((el) => el.remove());
-    root.querySelectorAll<HTMLElement>("[data-md-ann-block='1']").forEach((el) => {
-      el.removeAttribute("data-md-ann-block");
-      el.style.removeProperty("--pin-color");
-      el.classList.remove("md-ann-block", "is-active");
-    });
-
-    const open = annotations.filter((a) => a.status === "open");
-    if (open.length === 0) return;
-
-    const blocks = Array.from(
-      root.querySelectorAll<HTMLElement>(
-        "article p, article li, article h1, article h2, article h3, article h4, article blockquote, article pre, article td"
-      )
-    );
-
-    let fallbackIdx = 1;
-    for (const ann of open) {
-      const pinNum = pinNumbers?.get(ann.id) ?? fallbackIdx++;
-      if (!ann.anchor.quote || ann.anchor.quote.trim().length < 3) continue;
-      const needle = ann.anchor.quote.trim().toLowerCase().slice(0, 60);
-      const shortNeedle = needle.length > 24 ? needle.slice(0, 24) : needle;
-      const matched =
-        blocks.find((b) => (b.textContent ?? "").toLowerCase().includes(needle)) ??
-        blocks.find((b) => (b.textContent ?? "").toLowerCase().includes(shortNeedle));
-      if (!matched) continue;
-
-      const color = colorForAuthor(ann.authorLabel, ann.authorType, presence);
-      const active = ann.id === activeAnnotationId;
-      matched.setAttribute("data-md-ann-block", "1");
-      matched.classList.add("md-ann-block");
-      if (active) matched.classList.add("is-active");
-      matched.style.setProperty("--pin-color", color);
-
-      const pill = document.createElement("button");
-      pill.type = "button";
-      pill.dataset.mdInlinePill = "1";
-      pill.dataset.atelierPin = "1";
-      pill.dataset.annId = ann.id;
-      pill.className = `obs-ann-pill${active ? " is-active" : ""}`;
-      pill.style.setProperty("--pin-color", color);
-      pill.title = `${ann.authorLabel}: ${ann.body.slice(0, 140)}`;
-
-      const dot = document.createElement("span");
-      dot.className = "obs-ann-pill-dot";
-      dot.textContent = String(pinNum);
-
-      const who = document.createElement("span");
-      who.className = "obs-ann-pill-who";
-      who.textContent =
-        ann.replies.length > 0
-          ? `${shortActorLabel(ann.authorLabel)} +${ann.replies.length}`
-          : shortActorLabel(ann.authorLabel);
-
-      pill.append(dot, who);
-      pill.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        selectAnnRef.current?.(ann.id);
-      });
-      matched.appendChild(pill);
-    }
-  }, [html, annotations, pinNumbers, activeAnnotationId, presence]);
-
   // Restore exact reading position BEFORE first paint (0 flash of top of page!) when switching from Edit/Raw -> Reading
   useLayoutEffect(() => {
     if (!initialAnchor || initialAnchor.nonce === restoredAnchorNonceRef.current) return;
@@ -375,64 +307,6 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     }
   }, [jumpToLine]);
 
-  // Attach live collaborator presence pills + colored accents directly inside Reading View (parity with Live Edit!)
-  useEffect(() => {
-    const root = articleWrapRef.current;
-    const scroller = scrollRef.current;
-    if (!root || !scroller) return;
-
-    root.querySelectorAll("[data-md-presence-pill='1']").forEach((el) => el.remove());
-    root.querySelectorAll<HTMLElement>("[data-md-presence-block='1']").forEach((el) => {
-      el.removeAttribute("data-md-presence-block");
-      el.style.removeProperty("--actor-color");
-      el.classList.remove("md-presence-block");
-    });
-
-    if (remotePresence.length === 0) return;
-
-    const headings = Array.from(
-      root.querySelectorAll<HTMLElement>("article h1, article h2, article h3, article h4")
-    );
-    for (const actor of remotePresence) {
-      if (actor.activeFile && activeFile && actor.activeFile !== activeFile) continue;
-
-      let matched: HTMLElement | null = null;
-      if (actor.activeLine && actor.activeLine >= 1) {
-        matched = blockForLine(root, actor.activeLine);
-      }
-      if (!matched && actor.activeSection) {
-        const secLower = actor.activeSection.trim().toLowerCase();
-        matched =
-          headings.find((h) => (h.textContent ?? "").trim().toLowerCase().includes(secLower)) ?? null;
-      }
-      if (!matched) continue;
-
-      const color =
-        actor.color && /^#[0-9a-fA-F]{6}$/.test(actor.color)
-          ? actor.color
-          : actor.actorType === "agent"
-            ? "#16A34A"
-            : "#2563EB";
-
-      matched.setAttribute("data-md-presence-block", "1");
-      matched.classList.add("md-presence-block");
-      matched.style.setProperty("--actor-color", color);
-
-      const pill = document.createElement("span");
-      pill.dataset.mdPresencePill = "1";
-      pill.className = `obs-presence-pill${actor.actorType === "agent" ? " is-agent" : ""}`;
-      pill.style.setProperty("--actor-color", color);
-      pill.title = `${actor.label}${actor.status ? ` — ${actor.status}` : ""}`;
-
-      const dot = document.createElement("span");
-      dot.className = "obs-presence-dot";
-      const txt = document.createElement("span");
-      txt.textContent = shortActorLabel(actor.label);
-      pill.append(dot, txt);
-      matched.appendChild(pill);
-    }
-  }, [html, remotePresence, activeFile]);
-
   // Clean up debounced reading-section reporter
   useEffect(() => {
     return () => {
@@ -440,70 +314,71 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     };
   }, []);
 
-  // Highlight & scroll to anchored passage ONLY on explicit thread clicks (focusNonce increments)
-  useEffect(() => {
-    const root = articleWrapRef.current;
-    if (!root || !activeAnnotationId || focusNonce <= 0 || focusNonce === lastFocusNonceRef.current) {
-      return;
+  const showPassage = (passage: Passage) => {
+    const scroller = scrollRef.current!;
+    const text = articleText.read();
+    const { startContainer } = text.rangeOf(passage);
+    for (let el = startContainer.parentElement; el && el !== articleRef.current; el = el.parentElement) {
+      if (el instanceof HTMLDetailsElement) el.open = true;
     }
+    for (let el = startContainer.parentElement; el && el !== articleRef.current; el = el.parentElement) {
+      const [box, at] = [el.getBoundingClientRect(), text.boxOf(passage)];
+      const isAside = el.scrollWidth > el.clientWidth && (at.left < box.left || at.left > box.right - 40);
+      if (isAside && getComputedStyle(el).overflowX !== "visible") el.scrollLeft += at.left - box.left - 24;
+    }
+    const { top } = text.boxOf(passage);
+    const middle = scroller.getBoundingClientRect().top + scroller.clientHeight * 0.4;
+    scroller.scrollTo({ top: scroller.scrollTop + top - middle, behavior: "smooth" });
+  };
+
+  // Only when somebody asks for a comment, and never because the comments were loaded again.
+  useEffect(() => {
+    if (!activeAnnotationId || focusNonce <= 0 || focusNonce === lastFocusNonceRef.current) return;
     lastFocusNonceRef.current = focusNonce;
     releaseHoldRef.current?.();
-    const ann = annotationsRef.current.find((a) => a.id === activeAnnotationId);
-    if (!ann?.anchor.quote) return;
-    const needle = ann.anchor.quote.toLowerCase().slice(0, 60);
-    const blocks = root.querySelectorAll<HTMLElement>(
-      "p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, pre"
-    );
-    for (const block of blocks) {
-      if ((block.textContent ?? "").toLowerCase().includes(needle)) {
-        block.scrollIntoView({ behavior: "smooth", block: "center" });
-        block.style.outline = "2px solid var(--live)";
-        block.style.outlineOffset = "4px";
-        const t = setTimeout(() => {
-          block.style.outline = "";
-          block.style.outlineOffset = "";
-        }, 2200);
-        return () => clearTimeout(t);
-      }
-    }
+    const anchor = annotations.find((a) => a.id === activeAnnotationId)?.anchor;
+    if (!anchor) return;
+    const place = anchor.quote ? articleText.read().find(quoteOf(anchor)) : null;
+    if (place) showPassage(place);
+    else if (anchor.quote) toast("What this comment is about isn't in the text anymore");
+    else if (anchor.line) blockForLine(articleRef.current!, anchor.line)?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [activeAnnotationId, focusNonce]);
 
-  // Support both desktop mouse selection AND mobile touch text selection via selectionchange
+  // Follows the selection of a mouse, a finger or the keyboard.
   useEffect(() => {
     if (!onPickAnchor) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const updateSelectionBtn = () => {
-      const sel = window.getSelection();
-      const text = sel ? sel.toString().trim() : "";
-      const wrap = articleWrapRef.current;
-      if (!text || text.length < 2 || !wrap || !sel || sel.rangeCount === 0) {
-        setSelectionBtn(null);
-        return;
-      }
-      const range = sel.getRangeAt(0);
-      if (!wrap.contains(range.commonAncestorContainer)) {
-        setSelectionBtn(null);
-        return;
-      }
-      const rect = range.getBoundingClientRect();
-      const wrapRect = wrap.getBoundingClientRect();
-      setSelectionBtn({
-        top: Math.max(8, rect.top - wrapRect.top - 36),
-        left: Math.min(Math.max(8, wrapRect.width - 150), Math.max(8, rect.left - wrapRect.left)),
-        quote: text.slice(0, 220),
+    const update = () => {
+      const selected = window.getSelection();
+      const isInArticle = selected?.rangeCount && articleRef.current?.contains(selected.getRangeAt(0).commonAncestorContainer);
+      if (!isInArticle || selected.toString().trim().length < 2) return setSelection(null);
+      const range = selected.getRangeAt(0).cloneRange();
+      const box = range.getBoundingClientRect();
+      const wrap = articleWrapRef.current!.getBoundingClientRect();
+      const screen = scrollRef.current!.getBoundingClientRect();
+      const [top, bottom] = [screen.top + (floatingHeader ? 52 : 8), screen.bottom - 90];
+      // Next to the end of the selection when its beginning is further up than the screen.
+      const at = box.top - 36 >= top ? box.top - 36 : Math.min(bottom, Math.max(top, box.bottom + 8));
+      setSelection({
+        top: at - wrap.top,
+        left: Math.min(Math.max(8, wrap.width - 180), Math.max(8, box.left - wrap.left)),
+        range,
       });
     };
-
-    const onSelChange = () => {
+    const onChange = () => {
       if (timer) clearTimeout(timer);
-      timer = setTimeout(updateSelectionBtn, 120);
+      timer = setTimeout(update, 120);
     };
-    document.addEventListener("selectionchange", onSelChange);
+    document.addEventListener("selectionchange", onChange);
     return () => {
       if (timer) clearTimeout(timer);
-      document.removeEventListener("selectionchange", onSelChange);
+      document.removeEventListener("selectionchange", onChange);
     };
-  }, [onPickAnchor]);
+  }, [onPickAnchor, floatingHeader]);
+
+  const pick = (type: "text" | "element", passage: Passage | null) => {
+    if (passage) onPickAnchor?.({ type, ...articleText.read().anchorAt(passage), filePath: activeFile || undefined });
+  };
 
   const handleContentClick = (e: React.MouseEvent<HTMLDivElement>): boolean => {
     const target = e.target as HTMLElement;
@@ -558,26 +433,16 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     if (!annotateMode || !onPickAnchor || !articleWrapRef.current) return;
     // Never clobber an active drag text selection
     if (window.getSelection()?.toString().trim()) return;
-    const target = e.target as HTMLElement;
-    if (target.closest("[data-atelier-pin]")) return;
-    const block = target.closest(
-      "p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, tr"
-    ) as HTMLElement | null;
+    const target = e.target as Element;
+    const block = articleRef.current!.contains(target) && target.closest(BLOCKS);
     if (!block) return;
     e.preventDefault();
-
-    const quote = (block.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 180);
-    const wrapRect = articleWrapRef.current.getBoundingClientRect();
-    const xPct = Math.round(((e.clientX - wrapRect.left) / Math.max(1, wrapRect.width)) * 1000) / 10;
-    const yPct = Math.round(((e.clientY - wrapRect.top) / Math.max(1, wrapRect.height)) * 1000) / 10;
-
-    onPickAnchor({
-      type: "element",
-      selector: block.tagName.toLowerCase(),
-      quote: quote || undefined,
-      xPct: Math.min(98, Math.max(2, xPct)),
-      yPct: Math.min(98, Math.max(1, yPct)),
-    });
+    const label = block.matches(".atelier-mermaid") ? labelAt(target, block) : undefined;
+    const passage = articleText.read().passageIn(block, label);
+    if (passage) return pick("element", passage);
+    // A picture without a name.
+    const line = Number(block.closest<HTMLElement>("[data-line]")?.dataset.line);
+    if (line) onPickAnchor({ type: "element", selector: block.tagName.toLowerCase(), line, filePath: activeFile || undefined });
   };
 
   return (
@@ -625,26 +490,18 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     >
       {/* Relative wrapper around full article height */}
       <div ref={articleWrapRef} onClick={handleClick} className="relative min-h-full">
-        {selectionBtn && onPickAnchor && (
+        {selection && onPickAnchor && (
           <button
             type="button"
             data-atelier-pin="1"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              const wrap = articleWrapRef.current;
-              const yPct = wrap
-                ? Math.round(((selectionBtn.top + 36) / Math.max(1, wrap.getBoundingClientRect().height)) * 1000) / 10
-                : undefined;
-              onPickAnchor({
-                type: "text",
-                quote: selectionBtn.quote,
-                xPct: 92,
-                yPct: yPct !== undefined ? Math.min(98, Math.max(1, yPct)) : undefined,
-              });
-              setSelectionBtn(null);
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              e.stopPropagation();
+              pick("text", articleText.read().passageOf(selection.range));
+              setSelection(null);
               window.getSelection()?.removeAllRanges();
             }}
-            style={{ top: selectionBtn.top, left: selectionBtn.left }}
+            style={{ top: selection.top, left: selection.left }}
             className="absolute z-20 sp-btn sp-btn-solid shadow-sm"
           >
             Comment on selection
@@ -687,6 +544,17 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
         )}
 
         <article ref={articleRef} className={`swiss-prose ${floatingHeader ? "swiss-prose-floating" : ""}`} />
+        <MarginNotes
+          articleRef={articleRef}
+          articleText={articleText}
+          theme={theme}
+          annotations={annotations}
+          pinNumbers={pinNumbers}
+          activeAnnotationId={activeAnnotationId}
+          presence={presence}
+          others={others}
+          onSelectAnnotation={onSelectAnnotation}
+        />
       </div>
       {zoomed && (
         <Dialog label={zoomed.alt || "Image"} onClose={() => setZoomed(null)} className="sm:!w-auto sm:max-w-[94vw]">

@@ -279,21 +279,6 @@ html, body {
     padding-top: 54px;
   }
 }
-.swiss-prose .md-ann-block {
-  background: color-mix(in srgb, var(--pin-color, #2563eb) 9%, transparent);
-  border-left: 2px solid var(--pin-color, #2563eb);
-  padding-left: 10px;
-  border-radius: 2px;
-}
-.swiss-prose .md-ann-block.is-active {
-  background: color-mix(in srgb, var(--pin-color, #2563eb) 18%, transparent);
-}
-.swiss-prose .md-presence-block {
-  border-left: 2px solid var(--actor-color, #16a34a);
-  background: color-mix(in srgb, var(--actor-color, #16a34a) 6%, transparent);
-  padding-left: 10px;
-  border-radius: 2px;
-}
 .swiss-prose h1 {
   font-size: 30px;
   font-weight: 700;
@@ -1063,23 +1048,36 @@ html[data-theme="dark"] {
   user-select: none !important;
 }
 
-/* Non-Blocking Google Docs-style Inline Comment Highlights & Author Pills */
-.obs-ann-mark {
-  background: color-mix(in srgb, var(--pin-color, #2563eb) 14%, transparent);
-  border-bottom: 1.5px solid var(--pin-color, #2563eb);
-  border-radius: 2px;
-  transition: background 120ms ease;
+/* Comments and people in the margin, next to the text they are at */
+.notes {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  z-index: 5;
 }
-.obs-ann-mark:hover,
-.obs-ann-mark.is-active {
-  background: color-mix(in srgb, var(--pin-color, #2563eb) 28%, transparent);
+.notes-bar {
+  position: absolute;
+  width: 2px;
+}
+.note {
+  position: absolute;
+  transform: translateY(-50%);
+  white-space: nowrap;
+  user-select: none;
+}
+/* Easier to hit than it looks. */
+button.note::after {
+  content: "";
+  position: absolute;
+  inset: -4px 0 -4px -6px;
 }
 
 .obs-ann-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-left: 8px;
   padding: 1px 6px 1px 2px;
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--pin-color, #2563eb) 45%, var(--border));
@@ -1088,15 +1086,20 @@ html[data-theme="dark"] {
   font-family: var(--font-mono);
   font-size: 10px;
   line-height: 1.3;
-  vertical-align: middle;
   cursor: pointer;
-  user-select: none;
-  transition: transform 100ms ease, background 100ms ease;
 }
 .obs-ann-pill:hover,
 .obs-ann-pill.is-active {
   background: color-mix(in srgb, var(--pin-color, #2563eb) 22%, var(--bg));
   border-color: var(--pin-color, #2563eb);
+}
+.obs-ann-pill.is-small {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.obs-ann-pill.is-small.is-active {
+  box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px var(--pin-color, #2563eb);
 }
 .obs-ann-pill-dot {
   display: inline-flex;
@@ -1119,16 +1122,10 @@ html[data-theme="dark"] {
   white-space: nowrap;
 }
 
-/* Remote Collaborator Live Line Indicator ("Where They Are Looking / Editing") */
-.obs-presence-line {
-  border-left: 2px solid var(--actor-color, #16a34a);
-  padding-left: 8px !important;
-}
 .obs-presence-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-left: 8px;
   padding: 1px 6px;
   border-radius: 2px;
   background: var(--actor-color, #16a34a);
@@ -1137,10 +1134,13 @@ html[data-theme="dark"] {
   font-size: 9px;
   font-weight: 600;
   line-height: 1.35;
-  vertical-align: middle;
-  pointer-events: none;
-  user-select: none;
-  opacity: 0.92;
+}
+.obs-presence-pill.is-small {
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border-radius: 50%;
 }
 .obs-presence-dot {
   width: 5px;
@@ -1453,7 +1453,7 @@ pre, code, kbd, .mono, .cm-editor {
     --border: #cccccc;
     --border-subtle: #dddddd;
   }
-  [data-noprint], .md-outline, .md-code-bar, .md-anchor, [data-atelier-pin], [data-atelier-hud], .obs-presence-pill {
+  [data-noprint], .md-outline, .md-code-bar, .md-anchor, [data-atelier-pin], [data-atelier-hud] {
     display: none !important;
   }
   /* Still drawn for a dark screen: its lines are too light for paper. */
@@ -1475,13 +1475,6 @@ pre, code, kbd, .mono, .cm-editor {
   .diagram-sheet svg {
     height: auto !important;
     max-height: 94vh;
-  }
-  .md-ann-block, .md-presence-block {
-    background: none !important;
-    box-shadow: none !important;
-    border: 0 !important;
-    padding: 0 !important;
-    margin-left: 0 !important;
   }
   .swiss-prose {
     max-width: none;

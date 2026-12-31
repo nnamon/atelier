@@ -1,5 +1,9 @@
+import type { AnnotationAnchor } from "./schemas.js";
+import { shorten } from "./text.js";
+
 /** Words somebody points at. They can be in a text more than once, so what stands around them belongs to it. */
 export interface Quote {
+  /** Only the beginning of a long passage, and then it ends with "…". */
   quote?: string | undefined;
   before?: string | undefined;
   after?: string | undefined;
@@ -12,8 +16,11 @@ export interface FoundQuote {
   to: number;
   /** False if the words were changed since, and only their surroundings told where they had been. */
   isSame: boolean;
+  /** False if there are several such places, and nothing but the distance told which of them was meant. */
+  isClear: boolean;
 }
 
+export const MAX_QUOTE = 500;
 /** How much of the text on either side is kept with a quote. */
 const CONTEXT = 80;
 /** So many letters in a row are hardly ever the same by chance. */
@@ -27,7 +34,6 @@ const MARKUP = new RegExp(
   [
     /<!--[\s\S]*?-->/,
     /<\/?[a-z][^<>]*>/,
-    /!\[[^\]\n]*\]\([^)\n]*\)/,
     /\]\((?:[^()\n]|\([^()\n]*\))*\)/,
     /\]\[[^\]\n]*\]/,
     /\[\[[^\]|\n]+\|/,
@@ -87,17 +93,29 @@ class Letters {
   }
 }
 
+/** A text as it is, and as its source if it is one. */
+function readingsOf(text: string): Letters[] {
+  const [plain, bare] = [new Letters(text), new Letters(text, true)];
+  return bare.row === plain.row ? [plain] : [plain, bare];
+}
+
 function* placesOf(row: string, part: string): Generator<number> {
   for (let at = part ? row.indexOf(part) : -1; at >= 0; at = row.indexOf(part, at + 1)) yield at;
 }
 
-/** How many letters on both sides of a passage are what stood there before. */
+/** How much of what stood on both sides of a passage is still there, in steps, because a few letters are the same by chance. */
 function sameAround(row: string, start: number, end: number, before: string, after: string): number {
   let left = 0;
   while (left < Math.min(before.length, start) && row[start - 1 - left] === before[before.length - 1 - left]) left++;
   let right = 0;
   while (right < Math.min(after.length, row.length - end) && row[end + right] === after[right]) right++;
-  return left + right;
+  return Math.floor((left + right) / 8);
+}
+
+/** Where a long passage ends, of which the quote has only the beginning: before what followed it. */
+function endOfPassage(row: string, from: number, after: string): number {
+  const next = after.slice(0, TELLING);
+  return Math.max(from, next.length < TELLING ? row.lastIndexOf(next) : row.indexOf(next, from));
 }
 
 function best<T>(all: Iterable<T>, costOf: (it: T) => number): T | undefined {
@@ -110,72 +128,105 @@ function best<T>(all: Iterable<T>, costOf: (it: T) => number): T | undefined {
   return found;
 }
 
-/** Finds the words of a quote in a text or in its source, or what stands in their place now. */
-export function findQuote(text: string, { quote = "", before = "", after = "", near = 0 }: Quote): FoundQuote | null {
+function find(text: string, readings: Letters[], { quote = "", before = "", after, near = 0 }: Quote): FoundQuote | null {
   const away = (from: number) => Math.abs(from / Math.max(1, text.length) - near);
-  const wanted = new Letters(quote).row;
-  if (!wanted) {
-    const from = best(placesOf(text, quote.trim()), away);
-    return from === undefined ? null : { from, to: from + quote.trim().length, isSame: true };
+  const wanted = readingsOf(quote).flatMap(({ row }) => row || []);
+  if (!wanted.length) {
+    const signs = quote.trim();
+    const places = [...placesOf(text, signs)];
+    const from = best(places, away);
+    return from === undefined ? null : { from, to: from + signs.length, isSame: true, isClear: places.length === 1 };
   }
 
-  const [left, right] = [new Letters(before).row, new Letters(after).row];
-  const texts = [new Letters(text), new Letters(text, true)];
-  const same = best(
-    texts.flatMap((letters) =>
-      [...placesOf(letters.row, wanted)].map((at) => ({
-        ...letters.passage(at, at + wanted.length),
-        around: sameAround(letters.row, at, at + wanted.length, left, right),
-      }))
-    ),
-    ({ from, to, around }) => {
+  const left = new Letters(before, true).row;
+  const right = new Letters(after ?? "", true).row;
+  for (const words of wanted) {
+    const places = readings.flatMap((letters) =>
+      [...placesOf(letters.row, words)].map((start) => {
+        const end = start + words.length;
+        return { letters, start, end, ...letters.passage(start, end), around: sameAround(letters.row, start, end, left, right) };
+      })
+    );
+    const place = best(places, ({ from, to, around }) => {
       const isPartOfWord = LETTER.test(text[from - 1] ?? "") || LETTER.test(text[to] ?? "");
-      // A few letters are the same by chance. Then it counts more where it is.
-      return -Math.floor(around / 8) + (isPartOfWord ? 0.5 : 0) + away(from) / 4;
-    }
-  );
-  if (same) return { from: same.from, to: same.to, isSame: true };
+      return -around + (isPartOfWord ? 0.5 : 0) + away(from) / 4;
+    });
+    if (!place) continue;
+    const { letters, start, end, from, to, around } = place;
+    const isCut = quote.endsWith("…") && after !== undefined;
+    return {
+      from,
+      to: isCut ? letters.passage(start, endOfPassage(letters.row, end, right)).to : to,
+      isSame: true,
+      isClear: !places.some((it) => it.from !== from && it.around >= around),
+    };
+  }
 
   // The words were changed. What stood on both sides of them tells where they had been,
   const start = left.slice(-TELLING);
   const end = right.slice(0, TELLING);
+  const { length } = wanted[0]!;
   if (start && end && start.length + end.length >= TELLING) {
-    for (const letters of texts) {
-      const gaps: Array<{ from: number; to: number; length: number }> = [];
+    for (const letters of readings) {
+      const gaps: Array<{ from: number; to: number; change: number }> = [];
       for (const at of placesOf(letters.row, start)) {
         const from = at + start.length;
-        const length = letters.row.indexOf(end, from) - from;
-        if (length >= 0 && length <= 240 + 3 * wanted.length) gaps.push({ ...letters.passage(from, from + length), length });
+        const to = letters.row.indexOf(end, from);
+        if (to >= 0 && to - from <= 240 + 3 * length) gaps.push({ ...letters.passage(from, to), change: Math.abs(to - from - length) });
       }
-      const gap = best(gaps, (it) => Math.abs(it.length - wanted.length) + away(it.from));
-      if (gap) return { from: gap.from, to: gap.to, isSame: false };
+      const gap = best(gaps, (it) => it.change + away(it.from));
+      if (gap) return { from: gap.from, to: gap.to, isSame: false, isClear: gaps.length === 1 };
     }
   }
   // or a part of them, or what stood on one side.
   const parts: Array<[part: string, isGone: boolean]> = [
-    [wanted.slice(0, TELLING), false],
-    [wanted.slice(-TELLING), false],
+    [wanted[0]!.slice(0, TELLING), false],
+    [wanted[0]!.slice(-TELLING), false],
     [start, true],
     [end, true],
   ];
   for (const [part, isGone] of parts) {
     if (part.length < TELLING) continue;
-    for (const letters of texts) {
+    for (const letters of readings) {
       const passages = [...placesOf(letters.row, part)].map((at) => letters.passage(at, at + part.length));
       const passage = best(passages, ({ from }) => away(from));
       if (!passage) continue;
       const at = part === start ? passage.to : passage.from;
-      return { ...(isGone ? { from: at, to: at } : passage), isSame: false };
+      return { ...(isGone ? { from: at, to: at } : passage), isSame: false, isClear: passages.length === 1 };
     }
   }
   return null;
 }
 
-/** What to keep of a passage, so that `findQuote` finds it again in a later version of the text. */
-export function quoteAt(text: string, from: number, to: number): { before: string; after: string; near: number } {
+/**
+ * Finds quotes in a text, or in its source, or what stands in their place now. Reading a long text takes a while, so keep
+ * this for as long as the text stays the same.
+ */
+export function quoteFinder(text: string): (quote: Quote) => FoundQuote | null {
+  let readings: Letters[] | undefined;
+  return (quote) => find(text, (readings ??= readingsOf(text)), quote);
+}
+
+/** What to keep of a passage, so that it can be found again in a later version of the text. */
+export function quoteAt(text: string, from: number, to: number): Required<{ [K in keyof Quote]: NonNullable<Quote[K]> }> {
+  const words = text.slice(from, to);
+  const start = from + words.length - words.trimStart().length;
+  const quote = words.trim();
+  const end = start + quote.length;
+  // In a source there can be a long address in between, that nobody sees in the finished text.
+  const bare = (part: string) => part.replace(MARKUP, "");
   return {
-    before: text.slice(Math.max(0, from - CONTEXT), from),
-    after: text.slice(to, to + CONTEXT),
-    near: from / Math.max(1, text.length),
+    quote: shorten(quote, MAX_QUOTE),
+    before: bare(text.slice(Math.max(0, start - 10 * CONTEXT), start)).slice(-CONTEXT),
+    after: bare(text.slice(end, end + 10 * CONTEXT)).slice(0, CONTEXT),
+    near: start / Math.max(1, text.length),
   };
 }
+
+/** The words that a comment is about. Before 0.9 one only knew how far down the page they were. */
+export const quoteOf = ({ quote, before, after, near, yPct = 0 }: AnnotationAnchor): Quote => ({
+  quote,
+  before,
+  after,
+  near: near ?? yPct / 100,
+});

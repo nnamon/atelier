@@ -150,7 +150,8 @@ export const MATH_PENDING = "data-math-pending";
 
 function renderMath(expr: string, displayMode: boolean): string {
   if (!katex) return `<code ${MATH_PENDING}>${escapeHtml(expr)}</code>`;
-  return katex.renderToString(expr, { displayMode, throwOnError: false });
+  const source = `class="katex" data-tex="${escapeHtml(expr)}"`;
+  return katex.renderToString(expr, { displayMode, throwOnError: false }).replace('class="katex"', () => source);
 }
 
 function escapeHtml(s: string): string {

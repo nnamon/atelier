@@ -1,13 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { EditorState } from "@codemirror/state";
 import { detectMarkdownBlocks, overviewOf } from "../src/lib/blockPreview.js";
-import { buildPreview, livePreview } from "../src/lib/livePreview.js";
-import {
-  buildCollabOverlayDecorations,
-  obsidianCollabOverlayExtension,
-  setCollabOverlayEffect,
-} from "../src/lib/obsidianCollabOverlay.js";
-import { actorInitials, colorForAuthor, shortActorLabel } from "../src/lib/actor.js";
+import { buildPreview } from "../src/lib/livePreview.js";
 import { editorState, shownText } from "./shownText.js";
 
 const SAMPLE_RFC = `# RFC-01: Repository Sync
@@ -142,92 +135,5 @@ describe("Obsidian Live Preview Markdown", () => {
     const state = editorState(SAMPLE_RFC, { cursor: 0 });
     expect(overviewOf(state.update({ selection: { anchor: 5 } }).state)).toBe(overviewOf(state));
     expect(overviewOf(state.update({ changes: { from: 0, insert: "x" } }).state)).not.toBe(overviewOf(state));
-  });
-
-  test("buildCollabOverlayDecorations creates non-blocking highlights, author pills, and remote presence cleanly", () => {
-    const state = EditorState.create({
-      doc: SAMPLE_RFC,
-      extensions: [livePreview("light"), obsidianCollabOverlayExtension()],
-    });
-
-    const decos = buildCollabOverlayDecorations(state, {
-      activeFile: "index.md",
-      activeAnnotationId: "ann_1",
-      pinNumbers: new Map([
-        ["ann_1", 1],
-        ["ann_2", 2],
-      ]),
-      annotations: [
-        {
-          id: "ann_1",
-          artifactId: "art_1",
-          revisionId: "rev_1",
-          authorType: "agent",
-          authorLabel: "T3 Agent",
-          status: "open",
-          anchor: { type: "text", quote: "Repository Sync", line: 1 },
-          body: "Check sync boundary",
-          replies: [],
-          createdAt: new Date().toISOString(),
-          resolvedAt: null,
-        },
-        {
-          id: "ann_2",
-          artifactId: "art_1",
-          revisionId: "rev_1",
-          authorType: "human",
-          authorLabel: "Anonymous Narwhal",
-          status: "open",
-          anchor: { type: "text", quote: "Repository Sync", line: 1 },
-          body: "Agree with this direction",
-          replies: [],
-          createdAt: new Date().toISOString(),
-          resolvedAt: null,
-        },
-      ],
-      remotePresence: [
-        {
-          actorId: "agent:T3",
-          actorType: "agent",
-          label: "T3 Agent",
-          color: "#16A34A",
-          activeView: "canvas",
-          activeFile: "index.md",
-          activeLine: 1,
-          status: "Edited index.md · L1",
-          updatedAt: Date.now(),
-        },
-        {
-          actorId: "ws_2",
-          actorType: "human",
-          label: "Anonymous Otter",
-          color: "#000;background:url(evil)",
-          activeView: "canvas",
-          activeFile: "index.md",
-          activeLine: 3,
-          status: "L3 · RFC-01",
-          updatedAt: Date.now(),
-        },
-      ],
-    });
-    expect(decos.size).toBeGreaterThan(0);
-
-    // StateField effect update should never throw
-    const updated = state.update({
-      effects: setCollabOverlayEffect.of({
-        activeFile: "index.md",
-        activeAnnotationId: "ann_2",
-        pinNumbers: new Map([["ann_2", 1]]),
-        annotations: [],
-        remotePresence: [],
-      }),
-    }).state;
-    expect(updated.doc.toString()).toBe(SAMPLE_RFC);
-
-    // Actor helpers
-    expect(shortActorLabel("Anonymous Narwhal")).toBe("Narwhal");
-    expect(actorInitials("Anonymous Narwhal")).toBe("NA");
-    expect(actorInitials("T3 Agent", "agent")).toBe("AI");
-    expect(colorForAuthor("T3 Agent", "agent")).toBe("#16A34A");
   });
 });

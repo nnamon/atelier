@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { MAX_QUOTE } from "./quotes.js";
+import { shorten } from "./text.js";
 
 export const ArtifactKindSchema = z.enum([
   "html",
@@ -59,10 +61,7 @@ export const SlugSchema = z
   .regex(/^[a-z0-9][a-z0-9-]{1,62}$/i, "Slug must be 2–63 alphanumeric/hyphen characters");
 
 /** Something that only describes the rest. If it is too long it is cut off, so that nobody has to send the rest again. */
-const shortened = (maxChars: number, text = z.string()) =>
-  text.transform((value) =>
-    value.length <= maxChars ? value : `${value.slice(0, maxChars - 1).replace(/[\ud800-\udbff]$/, "")}…`
-  );
+const shortened = (maxChars: number, text = z.string()) => text.transform((value) => shorten(value, maxChars));
 
 export const TitleSchema = shortened(200, z.string().trim().min(1));
 export const AuthorLabelSchema = shortened(80);
@@ -158,7 +157,12 @@ export const AnchorSchema = z.object({
   type: z.enum(["element", "text", "point", "general"]).default("general"),
   selector: shortened(2000).optional(),
   tagName: shortened(60).optional(),
-  quote: shortened(500).optional(),
+  /** The words it is about. */
+  quote: shortened(MAX_QUOTE).optional(),
+  /** What stands around them, and about where in the text they are (0–1). The same words can be in a text more than once. */
+  before: z.string().transform((value) => value.slice(-200)).optional(),
+  after: z.string().transform((value) => value.slice(0, 200)).optional(),
+  near: z.number().min(0).max(1).optional(),
   xPct: z.number().min(0).max(100).optional(),
   yPct: z.number().min(0).max(100).optional(),
   elXPct: z.number().min(0).max(100).optional(),

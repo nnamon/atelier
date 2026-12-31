@@ -1,21 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, drawSelection, dropCursor, keymap } from "@codemirror/view";
 import { defaultKeymap } from "@codemirror/commands";
-import type { AnnotationAnchor, AnnotationThread, PresenceActor } from "@atelier/shared";
-import {
-  obsidianCollabOverlayExtension,
-  setCollabOverlayEffect,
-} from "../lib/obsidianCollabOverlay.js";
+import { quoteAt, quoteFinder, quoteOf, type AnnotationAnchor, type AnnotationThread, type PresenceActor } from "@atelier/shared";
+import type { Passage } from "../lib/articleText.js";
+import { editorNotes, passageAt, placeOfComment, setNotes } from "../lib/editorNotes.js";
 import { catchSearchKey, editorSearch } from "../lib/editorSearch.js";
 import { fileDropExtension, type FileInserter } from "../lib/fileDrop.js";
 import { openEditorAt, type EditorPlace } from "../lib/editorAnchor.js";
 import { livePreview } from "../lib/livePreview.js";
 import { liveText } from "../lib/liveText.js";
 import { markdownKeys } from "../lib/markdownKeys.js";
+import type { NotesLayout } from "../lib/notes.js";
 import type { ReadingAnchor, ReadingPlace } from "../lib/readingAnchor.js";
+import { NotesLayer } from "./MarginNotes.js";
+import { toast } from "./ui.js";
 
 interface ObsidianMarkdownEditorProps {
   ytext: Y.Text | null;
@@ -27,6 +29,7 @@ interface ObsidianMarkdownEditorProps {
   pinNumbers?: Map<string, number>;
   activeAnnotationId?: string | null;
   focusNonce?: number;
+  presence: PresenceActor[];
   remotePresence?: PresenceActor[];
   jumpToLine?: { line: number; nonce: number } | null;
   initialAnchor?: ReadingAnchor | null;
@@ -63,7 +66,8 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
   pinNumbers,
   activeAnnotationId,
   focusNonce = 0,
-  remotePresence = [],
+  presence,
+  remotePresence,
   jumpToLine = null,
   initialAnchor = null,
   onRegisterAnchorCapture,
@@ -88,24 +92,19 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
   scrollCbRef.current = onScrollTop;
   const locCbRef = useRef(onLocationChange);
   locCbRef.current = onLocationChange;
-  const selectAnnRef = useRef(onSelectAnnotation);
-  selectAnnRef.current = onSelectAnnotation;
   const lastReportedLineRef = useRef<number>(0);
   const lastFocusNonceRef = useRef<number>(0);
-  const lastOverlayKeyRef = useRef<string>("");
-  const annotationsRef = useRef<AnnotationThread[]>(annotations);
-  annotationsRef.current = annotations;
   const initialAnchorRef = useRef<ReadingAnchor | null>(initialAnchor);
   initialAnchorRef.current = initialAnchor;
   const usedAnchorRef = useRef(0);
   const placeRef = useRef<EditorPlace | null>(null);
   const lastPlaceRef = useRef<ReadingPlace | undefined>(undefined);
 
-  const [selectionBtn, setSelectionBtn] = useState<{
-    top: number;
-    left: number;
-    quote: string;
-  } | null>(null);
+  /** The part that scrolls. What belongs to a line of the text is put in there, so that it goes along. */
+  const [scrollerEl, setScrollerEl] = useState<HTMLElement | null>(null);
+  const [layout, setLayout] = useState<NotesLayout | null>(null);
+  const [pointedId, setPointedId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{ top: number; left: number; passage: Passage } | null>(null);
 
   const editorTheme = useMemo(
     () =>
@@ -183,7 +182,7 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
         fileDropExtension(() => insertFilesRef.current),
         drawSelection(),
         dropCursor(),
-        obsidianCollabOverlayExtension(),
+        editorNotes(setLayout),
         EditorView.updateListener.of((update) => {
           if (update.selectionSet || update.docChanged) {
             reportCursorLocation(update.view);
@@ -212,7 +211,7 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
 
     const view = new EditorView({ state, parent: hostRef.current });
     viewRef.current = view;
-    lastOverlayKeyRef.current = "";
+    setScrollerEl(view.scrollDOM);
 
     const scroller = view.scrollDOM;
     let scrollLocTimer: ReturnType<typeof setTimeout> | null = null;
@@ -260,6 +259,7 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
       scroller.removeEventListener("scroll", onScroll);
       view.destroy();
       viewRef.current = null;
+      setScrollerEl(null);
     };
   }, [ytext, awareness]);
 
@@ -272,34 +272,15 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
     return () => onRegisterAnchorCapture(null);
   }, [onRegisterAnchorCapture]);
 
-  // Push non-blocking comment highlights, author pills, and live remote presence into CodeMirror
-  // Deduplicated by structural key so own-presence echoes after stopping scroll never trigger no-op CM6 transactions!
-  const overlayKey = useMemo(() => {
-    const annSig = annotations
-      .filter((a) => a.status === "open")
-      .map((a) => `${a.id}:${a.replies.length}:${a.anchor.line ?? ""}:${a.anchor.quote ?? ""}`)
-      .join("|");
-    const presSig = remotePresence
-      .map((p) => `${p.actorId}:${p.activeLine ?? ""}:${p.activeFile ?? ""}:${p.color}:${p.label}`)
-      .join("|");
-    return `${activeFile}::${activeAnnotationId ?? ""}::${annSig}::${presSig}`;
-  }, [annotations, activeAnnotationId, remotePresence, activeFile]);
-
+  const others = useMemo(
+    () => (remotePresence ?? []).filter((it) => !it.activeFile || it.activeFile === activeFile),
+    [remotePresence, activeFile]
+  );
   useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    if (lastOverlayKeyRef.current === overlayKey) return;
-    lastOverlayKeyRef.current = overlayKey;
-    view.dispatch({
-      effects: setCollabOverlayEffect.of({
-        annotations,
-        pinNumbers: pinNumbers ?? new Map(),
-        activeAnnotationId: activeAnnotationId ?? null,
-        remotePresence,
-        activeFile,
-      }),
+    viewRef.current?.dispatch({
+      effects: setNotes.of({ annotations, activeIds: [activeAnnotationId, pointedId], presence, others }),
     });
-  }, [ytext, overlayKey, annotations, pinNumbers, activeAnnotationId, remotePresence, activeFile]);
+  }, [scrollerEl, annotations, activeAnnotationId, pointedId, presence, others]);
 
   // Jump straight to a collaborator's line when tapping their avatar in the header
   useEffect(() => {
@@ -328,127 +309,110 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
     });
   }, [editorTheme, theme, resolveUrl]);
 
-  // Scroll & highlight anchored quote ONLY when the user explicitly clicks a thread (focusNonce increments),
-  // NEVER when annotations refetch in the background while reading!
+  // Only when somebody asks for a comment, and never because the comments were loaded again.
   useEffect(() => {
     const view = viewRef.current;
-    if (!view || !activeAnnotationId || focusNonce <= 0 || focusNonce === lastFocusNonceRef.current) {
-      return;
-    }
+    if (!view || !activeAnnotationId || focusNonce <= 0 || focusNonce === lastFocusNonceRef.current) return;
     lastFocusNonceRef.current = focusNonce;
-    const ann = annotationsRef.current.find((a) => a.id === activeAnnotationId);
-    if (!ann?.anchor.quote) return;
-    const needle = ann.anchor.quote.trim().slice(0, 60).toLowerCase();
-    const docLower = view.state.doc.toString().toLowerCase();
-    const idx = docLower.indexOf(needle);
-    if (idx !== -1) {
-      view.dispatch({
-        effects: EditorView.scrollIntoView(idx, { y: "center" }),
-      });
-    }
-  }, [activeAnnotationId, focusNonce]);
+    const anchor = annotations.find((a) => a.id === activeAnnotationId)?.anchor;
+    if (!anchor?.quote && !anchor?.line) return;
+    const place = placeOfComment(view.state, activeAnnotationId) ?? quoteFinder(view.state.doc.toString())(quoteOf(anchor));
+    if (place) view.dispatch({ effects: EditorView.scrollIntoView(place.from, { y: "center" }) });
+    else toast("What this comment is about isn't in the text anymore");
+  }, [scrollerEl, activeAnnotationId, focusNonce]);
 
-  // Selection-based "+ Comment selection" button (works in both reading & editing!)
+  // Follows the selection of a mouse, a finger or the keyboard.
   useEffect(() => {
     if (!onPickAnchor) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const checkSelection = () => {
-      const sel = window.getSelection();
-      const text = sel ? sel.toString().trim() : "";
-      const outer = outerRef.current;
-      if (!text || text.length < 3 || !outer || !sel || sel.rangeCount === 0) {
-        setSelectionBtn(null);
-        return;
-      }
-      const range = sel.getRangeAt(0);
-      if (!outer.contains(range.commonAncestorContainer)) {
-        setSelectionBtn(null);
-        return;
-      }
-      const rect = range.getBoundingClientRect();
-      const outerRect = outer.getBoundingClientRect();
-      setSelectionBtn({
-        top: Math.max(52, rect.top - outerRect.top - 36),
-        left: Math.min(Math.max(12, outerRect.width - 160), Math.max(12, rect.left - outerRect.left)),
-        quote: text.slice(0, 220),
+    const update = () => {
+      const view = viewRef.current;
+      const selected = window.getSelection();
+      const range = selected?.rangeCount && !selected.isCollapsed ? selected.getRangeAt(0) : null;
+      if (!view || !range || !view.contentDOM.contains(range.commonAncestorContainer)) return setSelection(null);
+      // The page only has the part that is drawn, but the editor has no selection of its own while nobody can write in it.
+      const { empty, from, to } = view.state.selection.main;
+      const passage = empty
+        ? { from: view.posAtDOM(range.startContainer, range.startOffset), to: view.posAtDOM(range.endContainer, range.endOffset) }
+        : { from, to };
+      if (view.state.sliceDoc(passage.from, passage.to).trim().length < 2) return setSelection(null);
+
+      const screen = view.scrollDOM.getBoundingClientRect();
+      const [top, bottom] = [screen.top + (floatingHeader ? 52 : 8), screen.bottom - 90];
+      const [start, end] = [view.coordsAtPos(passage.from, 1), view.coordsAtPos(passage.to, -1)];
+      const isStartVisible = start && start.top - 40 >= top;
+      const at = isStartVisible ? start.top - 40 : Math.min(bottom, Math.max(top, (end?.bottom ?? bottom) + 8));
+      const x = ((isStartVisible ? start : end)?.left ?? screen.left) - screen.left;
+      setSelection({
+        top: at - screen.top + view.scrollDOM.scrollTop,
+        left: Math.min(Math.max(12, screen.width - 190), Math.max(12, x)),
+        passage,
       });
     };
-    const onSelChange = () => {
+    const onChange = () => {
       if (timer) clearTimeout(timer);
-      timer = setTimeout(checkSelection, 140);
+      timer = setTimeout(update, 140);
     };
-    document.addEventListener("selectionchange", onSelChange);
+    document.addEventListener("selectionchange", onChange);
     return () => {
       if (timer) clearTimeout(timer);
-      document.removeEventListener("selectionchange", onSelChange);
+      document.removeEventListener("selectionchange", onChange);
     };
-  }, [onPickAnchor]);
+  }, [onPickAnchor, floatingHeader]);
 
-  // Clicking an explicit end-of-line comment pill (or highlighted text when read-only) opens that thread,
-  // while tapping highlighted text in edit mode places the cursor cleanly so you can edit without drawer interruption!
-  const handleContainerClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const target = e.target as HTMLElement;
-    const annEl = target.closest<HTMLElement>(
-      annotateMode ? "[data-ann-id]" : "[data-atelier-pin][data-ann-id]"
-    );
-    if (annEl && !annotateMode && selectAnnRef.current) {
-      const annId = annEl.dataset.annId;
-      if (annId && !window.getSelection()?.toString().trim()) {
-        e.stopPropagation();
-        selectAnnRef.current(annId);
-        return;
-      }
-    }
+  const pick = (type: "text" | "element", { from, to }: Passage) => {
+    const { doc } = viewRef.current!.state;
+    onPickAnchor?.({ type, ...quoteAt(doc.toString(), from, to), line: doc.lineAt(from).number, filePath: activeFile });
+  };
 
-    if (!annotateMode || !onPickAnchor || !viewRef.current) return;
-    if (window.getSelection()?.toString().trim()) return;
-    if (target.closest("[data-atelier-pin]")) return;
-
+  const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const view = viewRef.current;
-    const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
-    const lineObj = pos !== null ? view.state.doc.lineAt(pos) : null;
-    const quote = (lineObj?.text || target.textContent || "")
-      .replace(/^#+\s*/, "")
-      .trim()
-      .slice(0, 180);
-
-    const contentRect = view.contentDOM.getBoundingClientRect();
-    const xPct = Math.round(((e.clientX - contentRect.left) / Math.max(1, contentRect.width)) * 1000) / 10;
-    const yPct = Math.round(((e.clientY - contentRect.top) / Math.max(1, contentRect.height)) * 1000) / 10;
-
-    onPickAnchor({
-      type: "element",
-      line: lineObj?.number,
-      quote: quote || undefined,
-      xPct: Math.min(98, Math.max(2, xPct)),
-      yPct: Math.min(98, Math.max(1, yPct)),
-    });
+    const target = e.target as Element;
+    if (!annotateMode || !view?.contentDOM.contains(target) || window.getSelection()?.toString().trim()) return;
+    const passage = passageAt(view, target, { x: e.clientX, y: e.clientY });
+    if (passage) pick("element", passage);
   };
 
   return (
     <div
       ref={outerRef}
-      onClick={handleContainerClick}
+      onClick={handleClick}
       className={`relative w-full h-full flex flex-col bg-[var(--bg)] overflow-hidden ${
         annotateMode ? "cursor-crosshair" : ""
       }`}
     >
-      {selectionBtn && onPickAnchor && (
-        <button
-          type="button"
-          data-atelier-pin="1"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            onPickAnchor({ type: "text", quote: selectionBtn.quote });
-            setSelectionBtn(null);
-            window.getSelection()?.removeAllRanges();
-          }}
-          style={{ top: selectionBtn.top, left: selectionBtn.left }}
-          className="absolute z-30 sp-btn sp-btn-solid shadow-sm"
-        >
-          + Comment selection
-        </button>
-      )}
+      {scrollerEl &&
+        createPortal(
+          <>
+            {selection && onPickAnchor && (
+              <button
+                type="button"
+                data-atelier-pin="1"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  pick("text", selection.passage);
+                  setSelection(null);
+                  window.getSelection()?.removeAllRanges();
+                }}
+                style={{ top: selection.top, left: selection.left }}
+                className="absolute z-30 sp-btn sp-btn-solid shadow-sm"
+              >
+                Comment on selection
+              </button>
+            )}
+            {layout && (
+              <NotesLayer
+                layout={layout}
+                theme={theme}
+                pinNumbers={pinNumbers}
+                activeAnnotationId={activeAnnotationId}
+                onSelectAnnotation={onSelectAnnotation}
+                onPoint={setPointedId}
+              />
+            )}
+          </>,
+          scrollerEl
+        )}
 
       <div
         ref={hostRef}

@@ -297,6 +297,17 @@ class TableBlockWidget extends WidgetType {
     });
     return block;
   }
+  /** What is in a table is where its row is. */
+  coordsAt(dom: HTMLElement, pos: number) {
+    const line = pos < this.markdown.length ? this.markdown.slice(0, pos).split("\n").length - 1 : 0;
+    // The line under the header isn't shown.
+    const cell = line > 0 && dom.querySelectorAll("tr")[line - 1]?.cells[0];
+    if (!cell) return null;
+    const words = document.createRange();
+    words.selectNodeContents(cell);
+    const { left, top, bottom } = words.getClientRects()[0] ?? cell.getBoundingClientRect();
+    return { left, right: left, top, bottom };
+  }
   ignoreEvent(event: Event) {
     // Let native browser touch/wheel/pointer gestures scroll the table smoothly without CM6 hijacking
     return (
