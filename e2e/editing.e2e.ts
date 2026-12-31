@@ -35,7 +35,7 @@ test("undo takes back what somebody typed, also from another view, and nothing t
   await line(page, "# Notes").click();
   await page.keyboard.press(UNDO);
   await expect.poll(() => atelier.textOf(slug)).toBe("# Notes\n\nMine:\n\nTheirs: two\n");
-  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await page.keyboard.press("ControlOrMeta+Shift+Z");
   await expect.poll(() => atelier.textOf(slug)).toBe("# Notes\n\nMine: one\n\nTheirs: two\n");
 });
 
