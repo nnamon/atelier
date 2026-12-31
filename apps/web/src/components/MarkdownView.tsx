@@ -1,16 +1,24 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AnnotationAnchor, AnnotationThread, PresenceActor } from "@atelier/shared";
 import { colorForAuthor, shortActorLabel } from "../lib/actor.js";
 import { useMarkdownEnhancements, useRenderedMarkdown } from "../lib/markdownEnhance.js";
 import { copyText } from "../lib/clipboard.js";
+import { stage, takeKeyboard } from "../lib/keyboard.js";
 import { navigate } from "../lib/nav.js";
-import { Dialog, toast } from "./ui.js";
+import { patchBlocks } from "../lib/patchBlocks.js";
+import { holdPlace } from "../lib/places.js";
 import {
   anchorAt,
   blockForLine,
+  findAnchor,
   offsetWithin,
+  passagesBetween,
+  shiftOf,
   type ReadingAnchor,
+  type ReadingPlace,
 } from "../lib/readingAnchor.js";
+import type { Part } from "../lib/useReadingPlace.js";
+import { Dialog, toast } from "./ui.js";
 
 interface MarkdownViewProps {
   content: string;
@@ -25,7 +33,7 @@ interface MarkdownViewProps {
   focusNonce?: number;
   jumpToLine?: { line: number; nonce: number } | null;
   initialAnchor?: ReadingAnchor | null;
-  onRegisterAnchorCapture?: (fn: (() => Omit<ReadingAnchor, "nonce"> | null) | null) => void;
+  onRegisterAnchorCapture?: (fn: (() => ReadingPlace | null) | null) => void;
   floatingHeader?: boolean;
   onPickAnchor?: (anchor: AnnotationAnchor) => void;
   onSelectAnnotation?: (id: string) => void;
@@ -38,7 +46,10 @@ interface MarkdownViewProps {
   /** Enables checkboxes; receives the toggled `- [ ]` item's index and how many were rendered. */
   onToggleTask?: (index: number, total: number) => void;
   onHeadings?: (headings: Heading[]) => void;
-  jumpToHeading?: { slug: string; nonce: number } | null;
+  /** The heading or footnote to go to. */
+  part: Part | null;
+  /** Somebody follows a link to a part of the document. */
+  onJump: (slug: string) => void;
 }
 
 export interface Heading {
@@ -46,14 +57,6 @@ export interface Heading {
   text: string;
   level: number;
 }
-
-/** Memoized so React never rewrites innerHTML (and with it highlighting and pins) on unrelated renders. */
-const Article = React.memo<{ html: string; floating: boolean }>(({ html, floating }) => (
-  <article
-    className={`swiss-prose ${floating ? "swiss-prose-floating" : ""}`}
-    dangerouslySetInnerHTML={{ __html: html }}
-  />
-));
 
 /** Heading text without the comment and presence pills other effects append to it. */
 function headingText(h: HTMLElement): string {
@@ -85,19 +88,55 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
   publicMode = false,
   onToggleTask,
   onHeadings,
-  jumpToHeading = null,
+  part,
+  onJump,
 }) => {
   const onHeadingsRef = useRef(onHeadings);
   onHeadingsRef.current = onHeadings;
-  const hashDone = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const articleWrapRef = useRef<HTMLDivElement>(null);
+  const articleRef = useRef<HTMLElement>(null);
   const lastFocusNonceRef = useRef<number>(0);
   const lastJumpNonceRef = useRef<number>(0);
+  const lastPartNonceRef = useRef<number>(0);
   const restoredAnchorNonceRef = useRef<number>(0);
   const releaseHoldRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => releaseHoldRef.current?.(), []);
+  useEffect(() => {
+    takeKeyboard(scrollRef.current);
+    return () => releaseHoldRef.current?.();
+  }, []);
   const suppressChromeUntilRef = useRef<number>(0);
+
+  const lineCount = useMemo(() => content.split("\n").length, [content]);
+  /** Below the bar when it floats over the text. */
+  const readingLine = floatingHeader ? 56 : 16;
+  const capture = (): ReadingPlace => {
+    const scroller = scrollRef.current!;
+    const ratio = Math.min(1, scroller.scrollTop / Math.max(1, scroller.scrollHeight - scroller.clientHeight));
+    const place = anchorAt(articleWrapRef.current!, scroller.getBoundingClientRect().top + readingLine);
+    return { line: 1, ...place, lines: lineCount, ratio };
+  };
+  /** Puts a place at the reading line, without the bar taking that for somebody's scrolling. */
+  const goTo = (place: ReadingPlace, { block, line } = findAnchor(articleWrapRef.current!, place)) => {
+    const scroller = scrollRef.current!;
+    const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    suppressChromeUntilRef.current = Date.now() + 450;
+    scroller.scrollTop =
+      block && place.ratio > 0
+        ? block.getBoundingClientRect().top -
+          scroller.getBoundingClientRect().top +
+          scroller.scrollTop +
+          offsetWithin(block, { line, within: place.within }) -
+          readingLine
+        : place.ratio * max;
+    onScrollTop?.(scroller.scrollTop, max, true);
+  };
+  /** Where somebody has scrolled to, for when everything around it changes size. */
+  const placeRef = useRef<ReadingPlace | null>(null);
+  const placeTimerRef = useRef(0);
+  useEffect(() => () => clearTimeout(placeTimerRef.current), []);
+  const latest = useRef({ capture, goTo });
+  latest.current = { capture, goTo };
   const lastSectionRef = useRef<string>("");
   const locTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const annotationsRef = useRef<AnnotationThread[]>(annotations);
@@ -119,6 +158,20 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     linkBase: publicMode ? "/s/" : "/a/",
     interactiveTasks: Boolean(onToggleTask),
   });
+  // Somebody else's edit further up must not move what is being read.
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current!;
+    const article = articleRef.current!;
+    const { top, bottom } = scroller.getBoundingClientRect();
+    const passages = scroller.scrollTop > 0 ? passagesBetween(articleWrapRef.current!, top + (floatingHeader ? 40 : 0), bottom) : [];
+    patchBlocks(article, html);
+    const by = shiftOf(articleWrapRef.current!, passages);
+    if (Math.abs(by) >= 1) {
+      suppressChromeUntilRef.current = Date.now() + 450;
+      scroller.scrollTop += by;
+    }
+    if (placeRef.current) placeRef.current = capture();
+  }, [html]);
   useMarkdownEnhancements(articleWrapRef, html, theme);
 
   const [headings, setHeadings] = useState<Heading[]>([]);
@@ -139,11 +192,17 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     }
   }, [html]);
 
-  // The outline lives in the empty margin, so it only exists when there is one.
   useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const measure = () => setWide(el.clientWidth >= 940);
+    const el = scrollRef.current!;
+    let width = el.clientWidth;
+    const measure = () => {
+      // The outline lives in the empty margin, so it only exists when there is one.
+      setWide(el.clientWidth >= 940);
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      // The text wraps differently now, and what is being read must stay where it is.
+      if (placeRef.current) latest.current.goTo(placeRef.current);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
@@ -164,36 +223,22 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     setCurrentHeading(at);
   };
 
-  const scrollToTarget = (hash: string, smooth = true): boolean => {
-    const root = articleWrapRef.current;
-    if (!root || !hash) return false;
-    const target =
-      root.querySelector<HTMLElement>(`[data-slug="${CSS.escape(hash)}"]`) ??
-      root.querySelector<HTMLElement>(`[id="${CSS.escape(hash)}"]`);
-    if (!target) return false;
+  useLayoutEffect(() => {
+    const root = articleWrapRef.current!;
+    if (!part || part.nonce === lastPartNonceRef.current) return;
+    lastPartNonceRef.current = part.nonce;
+    releaseHoldRef.current?.();
+    const id = CSS.escape(part.slug);
+    const target = root.querySelector<HTMLElement>(`[data-slug="${id}"], [id="${id}"]`);
+    if (!target) return;
     target.style.scrollMarginTop = "56px";
-    target.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "start" });
+    const show = (behavior: ScrollBehavior) => target.scrollIntoView({ behavior, block: "start" });
+    if (part.isOpening) releaseHoldRef.current = holdPlace(scrollRef.current!, root, () => show("instant"));
+    else show("smooth");
     target.classList.remove("is-target");
     void target.offsetWidth;
     target.classList.add("is-target");
-    return true;
-  };
-
-  // Deep links: `/a/slug#heading` opens at that heading, once.
-  useLayoutEffect(() => {
-    if (hashDone.current || !location.hash) return;
-    let hash = location.hash.slice(1);
-    try {
-      hash = decodeURIComponent(hash);
-    } catch {
-      // Keep it as written.
-    }
-    hashDone.current = scrollToTarget(hash, false);
-  }, [html]);
-
-  useEffect(() => {
-    if (jumpToHeading) scrollToTarget(jumpToHeading.slug);
-  }, [jumpToHeading]);
+  }, [part, html]);
 
   // Attach non-blocking inline author pills & subtle block highlights directly on annotated passages
   useEffect(() => {
@@ -266,58 +311,26 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
 
   // Restore exact reading position BEFORE first paint (0 flash of top of page!) when switching from Edit/Raw -> Reading
   useLayoutEffect(() => {
-    const scroller = scrollRef.current;
-    const root = articleWrapRef.current;
-    if (!scroller || !root || !initialAnchor) return;
-    if (initialAnchor.nonce <= 0 || initialAnchor.nonce === restoredAnchorNonceRef.current) return;
+    if (!initialAnchor || initialAnchor.nonce === restoredAnchorNonceRef.current) return;
     restoredAnchorNonceRef.current = initialAnchor.nonce;
     releaseHoldRef.current?.();
+    placeRef.current = initialAnchor;
 
-    const place = () => {
-      const block = blockForLine(root, initialAnchor.line);
-      const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-      suppressChromeUntilRef.current = Date.now() + 450;
-      scroller.scrollTop = block
-        ? block.getBoundingClientRect().top -
-          scroller.getBoundingClientRect().top +
-          scroller.scrollTop +
-          offsetWithin(block, initialAnchor) -
-          (floatingHeader ? 56 : 16)
-        : initialAnchor.ratio * max;
-      onScrollTop?.(scroller.scrollTop, max, true);
-    };
-    place();
-
-    // Images, diagrams, and math settle after the first paint: hold the line until they do, or until you scroll.
-    const observer = new ResizeObserver(place);
-    observer.observe(root);
-    const release = () => {
-      observer.disconnect();
-      clearTimeout(timer);
-      for (const type of ["wheel", "touchstart", "pointerdown"]) scroller.removeEventListener(type, release);
-      window.removeEventListener("keydown", release);
-      releaseHoldRef.current = null;
-    };
-    const timer = setTimeout(release, 1500);
-    for (const type of ["wheel", "touchstart", "pointerdown"]) scroller.addEventListener(type, release, { passive: true });
-    window.addEventListener("keydown", release);
-    releaseHoldRef.current = release;
-  }, [initialAnchor, html, floatingHeader, onScrollTop]);
+    const root = articleWrapRef.current!;
+    let found: ReturnType<typeof findAnchor> | undefined;
+    // Images, diagrams, and math settle after the first paint.
+    releaseHoldRef.current = holdPlace(scrollRef.current!, root, () => {
+      if (!found?.block?.isConnected) found = findAnchor(root, initialAnchor);
+      latest.current.goTo(initialAnchor, found);
+    });
+  }, [initialAnchor, html]);
 
   // Register synchronous reading-place capture so toggling Reading -> Edit/Raw preserves exact passage!
   useEffect(() => {
     if (!onRegisterAnchorCapture) return;
-    onRegisterAnchorCapture(() => {
-      const scroller = scrollRef.current;
-      const root = articleWrapRef.current;
-      if (!scroller || !root) return null;
-      const maxSt = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
-      const ratio = Math.min(1, Math.max(0, scroller.scrollTop / maxSt));
-      const at = anchorAt(root, scroller.getBoundingClientRect().top + (floatingHeader ? 56 : 16));
-      return { line: 1, ...at, ratio };
-    });
+    onRegisterAnchorCapture(() => scrollRef.current && latest.current.capture());
     return () => onRegisterAnchorCapture(null);
-  }, [onRegisterAnchorCapture, floatingHeader]);
+  }, [onRegisterAnchorCapture]);
 
   // Support clicking a collaborator avatar in the header (Jump / Follow) right inside Reading View!
   useEffect(() => {
@@ -325,6 +338,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     const root = articleWrapRef.current;
     if (!scroller || !root || !jumpToLine || jumpToLine.nonce === lastJumpNonceRef.current) return;
     lastJumpNonceRef.current = jumpToLine.nonce;
+    releaseHoldRef.current?.();
 
     const totalLines = Math.max(1, contentRef.current.split("\n").length);
     const ratio = Math.min(1, Math.max(0, (jumpToLine.line - 1) / Math.max(1, totalLines - 1)));
@@ -409,6 +423,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
       return;
     }
     lastFocusNonceRef.current = focusNonce;
+    releaseHoldRef.current?.();
     const ann = annotationsRef.current.find((a) => a.id === activeAnnotationId);
     if (!ann?.anchor.quote) return;
     const needle = ann.anchor.quote.toLowerCase().slice(0, 60);
@@ -492,13 +507,9 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
       const href = link.getAttribute("href")!;
       if (href.startsWith("#")) {
         e.preventDefault();
-        const slug = decodeURIComponent(href.slice(1));
-        scrollToTarget(slug);
+        onJump(decodeURIComponent(href.slice(1)));
         if (link.classList.contains("md-anchor")) {
-          const url = new URL(location.href);
-          url.hash = slug;
-          history.replaceState(history.state, "", url);
-          copyText(url.href).then((ok) => ok && toast("Copied link to this section"));
+          copyText(location.href).then((ok) => ok && toast("Copied link to this section"));
         }
         return true;
       }
@@ -547,10 +558,16 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
 
   return (
     <div
+      {...stage}
       ref={scrollRef}
+      tabIndex={-1}
       onScroll={(e) => {
         const el = e.currentTarget;
         const isSilent = Date.now() < suppressChromeUntilRef.current;
+        if (!isSilent) placeTimerRef.current ||= window.setTimeout(() => {
+          placeTimerRef.current = 0;
+          placeRef.current = latest.current.capture();
+        }, 100);
         if (wide && headings.length >= 3) trackHeading();
         onScrollTop?.(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight), isSilent);
         if (locCbRef.current) {
@@ -578,7 +595,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
           }, 350);
         }
       }}
-      className={`relative w-full h-full overflow-y-auto overflow-x-hidden bg-[var(--bg)] ${
+      className={`relative w-full h-full overflow-y-auto overflow-x-hidden bg-[var(--bg)] outline-none ${
         annotateMode ? "cursor-crosshair select-text" : ""
       }`}
     >
@@ -626,7 +643,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
                     data-current={i === currentHeading}
                     onClick={(e) => {
                       e.stopPropagation();
-                      scrollToTarget(h.slug);
+                      onJump(h.slug);
                     }}
                     style={{ paddingLeft: h.level * 12 }}
                     className="md-outline-item"
@@ -639,7 +656,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
           </nav>
         )}
 
-        <Article html={html} floating={floatingHeader} />
+        <article ref={articleRef} className={`swiss-prose ${floatingHeader ? "swiss-prose-floating" : ""}`} />
       </div>
       {zoomed && (
         <Dialog label={zoomed.alt || "Image"} onClose={() => setZoomed(null)} className="sm:!w-auto sm:max-w-[94vw]">

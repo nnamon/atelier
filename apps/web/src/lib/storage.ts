@@ -9,10 +9,11 @@ export function recall(kind: Kind, key: string): string | null {
   }
 }
 
-/** Writes to browser storage. Returns whether that worked: it can also be full. */
-export function remember(kind: Kind, key: string, value: string): boolean {
+/** Writes to browser storage, or removes what is there with null. Returns whether that worked: it can also be full. */
+export function remember(kind: Kind, key: string, value: string | null): boolean {
   try {
-    globalThis[kind].setItem(key, value);
+    if (value === null) globalThis[kind].removeItem(key);
+    else globalThis[kind].setItem(key, value);
     return true;
   } catch {
     return false;

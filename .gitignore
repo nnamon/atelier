@@ -8,3 +8,4 @@ data/
 .env.local
 .DS_Store
 *.log
+test-results/

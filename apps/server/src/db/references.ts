@@ -37,47 +37,54 @@ export function searchableText(files: Record<string, string>): string {
   return parts.join("\n");
 }
 
+function* placesAfter(text: string, words: string): Generator<number> {
+  for (let at = text.indexOf(words); at >= 0; at = text.indexOf(words, at + 1)) yield at + words.length;
+}
+
+const isQuote = (char: string | undefined) => char === `"` || char === `'` || char === "`";
+
 /**
  * Which of a project's shared files an artifact actually uses. Public shares expose only these.
- * Follows references through shared text files that are themselves used.
+ * Follows references through shared text files that are themselves used. Those can hold many megabytes of data, so each
+ * is read through once, however many files there are to look for.
  */
 export function referencedProjectPaths(
   files: Record<string, string>,
   allPaths: string[],
   sharedTexts: Record<string, string>
 ): Set<string> {
+  const shared = allPaths.map((path) => {
+    const name = path.split("/").pop()!;
+    const withoutExt = (p: string) => p.replace(/\.[^./]+$/, "");
+    const encoded = path.split("/").map(encodeURIComponent).join("/");
+    return { path, encoded, stem: withoutExt(path), names: [name, withoutExt(name)] };
+  });
+  const byName = new Map<string, string[]>();
+  for (const { path, names } of shared) for (const name of names) byName.set(name, [...(byName.get(name) ?? []), path]);
+
   const used = new Set<string>();
-  const queue = Object.values(files);
+  const queue = Object.values(files).map((text) => ({ text, isShared: false }));
+  const use = (path: string) => {
+    if (used.has(path)) return;
+    used.add(path);
+    if (sharedTexts[path] !== undefined) queue.push({ text: sharedTexts[path], isShared: true });
+  };
+
   while (queue.length > 0) {
-    const text = queue.pop()!;
-    for (const path of allPaths) {
-      if (used.has(path)) continue;
-      const withoutExt = path.replace(/\.[^./]+$/, "");
-      const name = path.split("/").pop()!;
-      const nameWithoutExt = name.replace(/\.[^./]+$/, "");
-      const encoded = path.split("/").map(encodeURIComponent).join("/");
-      const isUsed =
-        text.includes(`@project/${path}`) ||
-        text.includes(`@project/${encoded}`) ||
-        [`"`, `'`, "`"].some(
-          (q) => text.includes(`@project/${withoutExt}${q}`) || text.includes(`project.url(${q}${path}${q}`)
-        );
-      // Relative imports only count between shared files, i.e. once a shared file is already in use.
-      const isRelative =
-        used.size > 0 &&
-        sharedTextHas(text, sharedTexts) &&
-        [`"`, `'`].some((q) => text.includes(`/${name}${q}`) || text.includes(`/${nameWithoutExt}${q}`));
-      if (isUsed || isRelative) {
-        used.add(path);
-        const shared = sharedTexts[path];
-        if (shared !== undefined) queue.push(shared);
+    const { text, isShared } = queue.pop()!;
+    for (const at of placesAfter(text, "@project/")) {
+      for (const { path, encoded, stem } of shared) {
+        const isNamed = text.startsWith(path, at) || text.startsWith(encoded, at);
+        if (isNamed || (text.startsWith(stem, at) && isQuote(text[at + stem.length]))) use(path);
       }
     }
+    for (const at of placesAfter(text, "project.url(")) {
+      if (!isQuote(text[at])) continue;
+      for (const { path } of shared) if (text.startsWith(path + text[at], at + 1)) use(path);
+    }
+    // Relative imports only count between shared files.
+    if (!isShared) continue;
+    for (const [, name] of text.matchAll(/\/([^/"'\n]+)["']/g)) byName.get(name!)?.forEach(use);
   }
   return used;
-}
-
-function sharedTextHas(text: string, sharedTexts: Record<string, string>): boolean {
-  for (const t of Object.values(sharedTexts)) if (t === text) return true;
-  return false;
 }

@@ -72,9 +72,18 @@ const OFFLINE_AFTER_MS = 3_000;
 const UNSENT_AFTER_MS = 1_000;
 
 const STASH_PREFIX = "atelier_unsent:";
-const STASH_AFTER_MS = 500;
+const STASH_EVERY_MS = 500;
 const STASH_MAX_AGE_MS = 30 * 86_400_000;
 const STASH_MAX_BYTES = 1_500_000;
+
+/** Unsaved edits of one tab, as they are kept in the browser. */
+interface Stash {
+  epoch: string | null;
+  at: number;
+  update: string;
+  /** The tab is gone, so another one has to send them. */
+  isLeft: boolean;
+}
 
 /** Marks changes that came from the server. All others were made here and have to reach it. */
 const REMOTE = "remote";
@@ -141,7 +150,9 @@ export class CollabSession {
   private selfActorId: string | null = null;
   private state = NOT_CONNECTED;
 
+  private readonly stashPrefix: string;
   private readonly stashKey: string;
+  private stashedAt = 0;
   private offlineTimer?: ReturnType<typeof setTimeout>;
   private unsentTimer?: ReturnType<typeof setTimeout>;
   private resendTimer?: ReturnType<typeof setTimeout>;
@@ -149,10 +160,12 @@ export class CollabSession {
 
   constructor(private readonly options: CollabSessionOptions) {
     this.localPresence = options.presence;
-    this.stashKey = `${STASH_PREFIX}${options.artifactId}:${Math.random().toString(36).slice(2, 10)}`;
+    this.stashPrefix = `${STASH_PREFIX}${options.artifactId}:`;
+    this.stashKey = `${this.stashPrefix}${Math.random().toString(36).slice(2, 10)}`;
     this.openDoc();
     document.addEventListener("visibilitychange", this.onVisibilityChange);
-    window.addEventListener("pagehide", this.stash);
+    window.addEventListener("pagehide", this.onLeave);
+    window.addEventListener("storage", this.onStorage);
     this.connection = new LiveSocket({
       open: options.openSocket,
       isServerReady: this.isServerReady,
@@ -164,10 +177,11 @@ export class CollabSession {
 
   close(): void {
     this.isClosed = true;
-    this.stash();
+    this.onLeave();
     for (const timer of [this.offlineTimer, this.unsentTimer, this.resendTimer]) clearTimeout(timer);
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
-    window.removeEventListener("pagehide", this.stash);
+    window.removeEventListener("pagehide", this.onLeave);
+    window.removeEventListener("storage", this.onStorage);
     window.removeEventListener("beforeunload", this.warnBeforeLeaving);
     this.connection.close();
     this.closeDoc();
@@ -219,11 +233,6 @@ export class CollabSession {
     this.doc.destroy();
   }
 
-  private readonly onVisibilityChange = (): void => {
-    // A phone may end a hidden tab without another word.
-    if (document.visibilityState === "hidden") this.stash();
-  };
-
   private readonly onUpdate = (update: Uint8Array, origin: unknown, _doc: Y.Doc, change: Y.Transaction): void => {
     const before = this.files;
     this.files = this.readFiles(change);
@@ -236,7 +245,7 @@ export class CollabSession {
         else this.sendUpdate(update);
       }
       this.unsentTimer ??= setTimeout(this.onUnsent, UNSENT_AFTER_MS);
-      this.stashTimer ??= setTimeout(this.stash, STASH_AFTER_MS);
+      this.stashSoon();
       this.publish();
     }
   };
@@ -324,7 +333,7 @@ export class CollabSession {
     if (isFirst || this.epoch === init.roomEpoch) {
       this.epoch = init.roomEpoch;
       Y.applyUpdate(this.doc, state, REMOTE);
-      if (isFirst) this.recoverStash();
+      if (isFirst) this.recoverStashes();
     } else {
       // Another document, e.g. from a restored backup. It counts as the newer one; unsaved edits are merged into its text.
       const edits = this.savedSeq < this.changeSeq ? { base: this.base, mine: this.files } : null;
@@ -415,41 +424,74 @@ export class CollabSession {
   private onSaved(): void {
     this.savedSeq = this.ackedSeq;
     this.unsaved = this.unsaved.filter(({ seq }) => seq > this.savedSeq);
-    this.stashTimer ??= setTimeout(this.stash, STASH_AFTER_MS);
+    this.stashSoon();
   }
 
-  /** Keeps unsaved edits in the browser, where the next tab with this artifact finds them. */
-  private readonly stash = (): void => {
+  // -------------------- Unsaved edits, kept in the browser --------------------
+
+  /** At once if possible: a tab can be gone the next moment, without a chance to do anything. */
+  private stashSoon(): void {
+    const wait = this.stashedAt + STASH_EVERY_MS - Date.now();
+    if (wait <= 0) this.stash();
+    else this.stashTimer ??= setTimeout(() => this.stash(), wait);
+  }
+
+  /** Returns whether everything unsaved is in there now. If not, it stays as it was: some of the text is better than none. */
+  private stash(isLeft = false): boolean {
     clearTimeout(this.stashTimer);
     this.stashTimer = undefined;
+    this.stashedAt = Date.now();
     try {
-      localStorage.removeItem(this.stashKey);
-      if (this.unsaved.length === 0) return;
+      if (this.unsaved.length === 0) {
+        localStorage.removeItem(this.stashKey);
+        return true;
+      }
       const update = Y.mergeUpdates(this.unsaved.map((change) => change.update));
       this.unsaved = [{ seq: this.changeSeq, update }];
-      if (update.length > STASH_MAX_BYTES) return;
-      localStorage.setItem(this.stashKey, JSON.stringify({ epoch: this.epoch, at: Date.now(), update: toBase64(update) }));
+      if (update.length > STASH_MAX_BYTES) return false;
+      const stash: Stash = { epoch: this.epoch, at: Date.now(), update: toBase64(update), isLeft };
+      localStorage.setItem(this.stashKey, JSON.stringify(stash));
+      return true;
     } catch {
-      // Storage is blocked or full. The edits are still in this tab.
+      // Storage is blocked or full.
+      return false;
     }
+  }
+
+  private readonly onLeave = (): void => void this.stash(true);
+
+  private readonly onVisibilityChange = (): void => {
+    // A phone may end a hidden tab without another word.
+    if (document.visibilityState === "hidden") this.stash();
   };
 
-  /** Edits from a tab that closed before they were saved. The document ignores any it already has. */
-  private recoverStash(): void {
+  /** Another tab wrote something. A closing one can do so after the next has opened. */
+  private readonly onStorage = ({ key, newValue }: StorageEvent): void => {
+    if (this.epoch === null || newValue === null || !key?.startsWith(this.stashPrefix)) return;
+    if ((JSON.parse(newValue) as Stash).isLeft) this.recover(key);
+  };
+
+  private recoverStashes(): void {
     try {
       const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!);
-      for (const key of keys.filter((k) => k.startsWith(STASH_PREFIX))) {
-        const { epoch, at, update } = JSON.parse(localStorage.getItem(key)!) as { epoch: string; at: number; update: string };
-        if (key.startsWith(`${STASH_PREFIX}${this.options.artifactId}:`) && epoch === this.epoch) {
-          Y.applyUpdate(this.doc, fromBase64(update), "recovered");
-          this.stash();
-          localStorage.removeItem(key);
-        } else if (Date.now() - at > STASH_MAX_AGE_MS) {
-          localStorage.removeItem(key);
-        }
+      for (const key of keys) if (key.startsWith(STASH_PREFIX)) this.recover(key);
+    } catch {
+      // Storage is blocked, so there is nothing to bring back.
+    }
+  }
+
+  /** Takes over what another tab could not send. The document ignores edits it already has. */
+  private recover(key: string): void {
+    try {
+      const { epoch, at, update } = JSON.parse(localStorage.getItem(key)!) as Stash;
+      if (key.startsWith(this.stashPrefix) && epoch === this.epoch) {
+        Y.applyUpdate(this.doc, fromBase64(update), "recovered");
+        if (this.stash()) localStorage.removeItem(key);
+      } else if (Date.now() - at > STASH_MAX_AGE_MS) {
+        localStorage.removeItem(key);
       }
     } catch {
-      // Storage is blocked, or holds something unreadable. There is nothing to bring back.
+      // It is unreadable, or another tab was faster.
     }
   }
 

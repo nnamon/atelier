@@ -15,6 +15,7 @@ import {
   UpdateArtifactInputSchema,
   VisibilitySchema,
   formatFeedbackPrompt,
+  hasSameFiles,
   normalizeFilePath,
   type ArtifactDetail,
   type AssetItem,
@@ -35,7 +36,6 @@ import { readImageInfo } from "../db/image.js";
 import {
   ConflictError,
   PatchConflictError,
-  hasSameFiles,
   type AtelierRepository,
 } from "../db/repository.js";
 import type { CollabHub } from "../collab/rooms.js";
@@ -51,7 +51,7 @@ import type { BackupScheduler } from "../backup/scheduler.js";
 import { dispatchToT3Bridge } from "../t3/dispatch.js";
 import { apiError, saveError, uploadBytes, uploadedFiles, zodError } from "./http.js";
 import { artifactReceipt } from "../runtime/check.js";
-import { decodeText, inferEntry, rawFileResponse } from "./uploads.js";
+import { decodeText, rawFileResponse } from "./uploads.js";
 import { createProjectRouter } from "./projects.js";
 
 function effectivePublicOrigin(req: Request, config: AtelierConfig): string {
@@ -384,14 +384,7 @@ export function createApiRouter(
         fields[key] = key === "tags" ? value.split(",").map((t) => t.trim()).filter(Boolean) : value;
       }
     });
-    const kind = fields.kind === undefined ? undefined : ArtifactKindSchema.safeParse(fields.kind).data;
-    const entry = inferEntry(Object.keys(files), kind);
-    const parsed = CreateArtifactInputSchema.safeParse({
-      ...(entry ?? {}),
-      title: uploads[0]!.name,
-      ...fields,
-      files,
-    });
+    const parsed = CreateArtifactInputSchema.safeParse({ title: uploads[0]!.name, ...fields, files });
     if (!parsed.success) return zodError(c, parsed.error);
     const created = repo.createArtifact(parsed.data);
     const failed: Array<{ path: string; error: string }> = [];

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,7 +41,6 @@ beforeAll(() => {
   Object.assign(globalThis, {
     document: Object.assign(new EventTarget(), { visibilityState: "visible" }),
     window: new EventTarget(),
-    localStorage: new FakeStorage(),
   });
 });
 afterAll(() => {
@@ -50,6 +49,7 @@ afterAll(() => {
 });
 
 const cleanups: Array<() => void> = [];
+beforeEach(() => void Object.assign(globalThis, { localStorage: new FakeStorage() }));
 afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()!();
 });
@@ -350,6 +350,40 @@ test("unsaved text comes back when the tab closed before it could be sent", asyn
   const next = new Tab(world);
   await until(() => next.text === "One typed\n");
   await until(() => isSettled(next));
+  expect(world.savedText).toBe("One typed\n");
+  await until(() => localStorage.length === 0);
+});
+
+test("a tab that crashes in the middle of a word loses nothing", async () => {
+  const world = new World("One\n");
+  const tab = new Tab(world);
+  await until(() => tab.state.isConnected);
+  tab.isOffline = true;
+  tab.wire.cut();
+  localStorage.setItem(`atelier_unsent:${world.artifactId}:0`, "unreadable");
+  tab.type("One", " ty");
+
+  const next = new Tab(world);
+  await until(() => next.text === "One ty\n");
+  await until(() => isSettled(next));
+  expect(world.savedText).toBe("One ty\n");
+});
+
+test("a tab that is still open takes over what a closing one could not send", async () => {
+  const world = new World("One\n");
+  const [ada, grace] = [new Tab(world), new Tab(world, "Grace")];
+  await until(() => isSettled(ada, grace));
+  for (const tab of [ada, grace]) {
+    tab.isOffline = true;
+    tab.wire.cut();
+  }
+  ada.type("One", " typed");
+  ada.close();
+  const key = localStorage.key(0)!;
+  window.dispatchEvent(Object.assign(new Event("storage"), { key, newValue: localStorage.getItem(key) }));
+  expect(grace.text).toBe("One typed\n");
+  grace.isOffline = false;
+  await until(() => isSettled(grace));
   expect(world.savedText).toBe("One typed\n");
   await until(() => localStorage.length === 0);
 });

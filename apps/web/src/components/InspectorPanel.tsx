@@ -22,6 +22,7 @@ import {
 import { api } from "../lib/api.js";
 import { colorForAuthor } from "../lib/actor.js";
 import { copyText } from "../lib/clipboard.js";
+import { commentDraft, useDraft } from "../lib/drafts.js";
 import { markdownReference } from "../lib/fileDrop.js";
 import { formatBytes, KIND_LABEL, MOD, relativeTime } from "../lib/format.js";
 import { Link, projectPath, studioPath } from "../lib/nav.js";
@@ -84,11 +85,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onClose,
 }) => {
   const [filter, setFilter] = useState<"open" | "resolved" | "all">("open");
-  const [newComment, setNewComment] = useState("");
-  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
-  const [openReplyId, setOpenReplyId] = useState<string | null>(null);
+  const [newComment, setNewComment] = useDraft(commentDraft(artifact.id), "");
+  const [replyDrafts, setReplyDrafts] = useDraft<Record<string, string>>(`replies:${artifact.id}`, {});
+  const [openReplyId, setOpenReplyId] = useDraft<string | null>(`reply:${artifact.id}`, null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [dispatchSummary, setDispatchSummary] = useState("");
+  const [dispatchSummary, setDispatchSummary] = useDraft(`note:${artifact.id}`, "");
   const [busy, setBusy] = useState(false);
 
   const [kvKey, setKvKey] = useState("");
@@ -168,7 +169,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     setBusy(true);
     try {
       const res = await api.replyAnnotation(annotationId, text, localActorLabel);
-      setReplyDrafts((prev) => ({ ...prev, [annotationId]: "" }));
+      setReplyDrafts(({ [annotationId]: _posted, ...others }) => others);
       setOpenReplyId(null);
       if ((res.notifiedWatchers ?? 0) > 0) {
         flash("Sent to your agent");
@@ -438,7 +439,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       <span className="text-[11px] font-semibold truncate">
                         {ann.authorLabel}
                       </span>
-                      <span className="mono text-[11px] text-[var(--fg-muted)]">
+                      <span className="mono text-[11px] text-[var(--fg-muted)] shrink-0">
                         {relativeTime(ann.createdAt)}
                       </span>
                       {ann.status === "resolved" && (
@@ -486,7 +487,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                                   style={{ backgroundColor: repColor }}
                                 />
                                 <span className="font-semibold text-[11px]">{rep.authorLabel}</span>
-                                <span className="mono text-[11px] text-[var(--fg-muted)]">
+                                <span className="mono text-[11px] text-[var(--fg-muted)] shrink-0">
                                   {relativeTime(rep.createdAt)}
                                 </span>
                               </div>

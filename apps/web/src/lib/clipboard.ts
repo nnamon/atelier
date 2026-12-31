@@ -12,6 +12,7 @@ export async function copyText(text: string): Promise<boolean> {
     // Fall through to legacy textarea copy
   }
 
+  const focused = document.activeElement as HTMLElement | null;
   try {
     const ta = document.createElement("textarea");
     ta.value = text;
@@ -26,5 +27,7 @@ export async function copyText(text: string): Promise<boolean> {
     return ok;
   } catch {
     return false;
+  } finally {
+    focused?.focus?.({ preventScroll: true });
   }
 }

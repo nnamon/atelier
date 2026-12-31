@@ -34,6 +34,38 @@ jobs:
       - name: Run integration & unit test suite
         run: bun test
 
+  browsers:
+    name: Browser Tests (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.2.15"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build production web bundle
+        run: bun run build
+
+      - name: Install the browser
+        run: bunx playwright install --with-deps ${{ matrix.browser }}
+
+      - name: Read, type and look around in it
+        run: bun run test:browsers --project ${{ matrix.browser }}
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: traces-${{ matrix.browser }}
+          path: test-results
+
   docker:
     name: Docker Build & Smoke Test
     runs-on: ubuntu-latest

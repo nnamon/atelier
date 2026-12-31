@@ -2,6 +2,11 @@ import { matchItems, tokenizeInline } from "./diff.js";
 
 type Files = Record<string, string>;
 
+export function hasSameFiles(a: Files, b: Files): boolean {
+  const paths = Object.keys(a);
+  return paths.length === Object.keys(b).length && paths.every((path) => a[path] === b[path]);
+}
+
 /**
  * Text as it is stored and edited: `\n` line ends and no byte order mark. The editors count a line end as one character,
  * so with `\r\n` every edit would land a little further off with each line.

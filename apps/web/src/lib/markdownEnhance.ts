@@ -99,15 +99,19 @@ export function useMarkdownEnhancements(
 
     for (const el of root.querySelectorAll<HTMLElement>(".atelier-mermaid")) {
       const code = decodeURIComponent(el.dataset.mermaid ?? "");
-      if (!code) continue;
+      if (!code || el.dataset.drawn === theme) continue;
+      const draw = (svg: string) => {
+        el.innerHTML = svg;
+        el.dataset.drawn = theme;
+      };
       const cached = diagramCache.get(`${theme}:${code}`);
       if (cached) {
-        el.innerHTML = cached;
+        draw(cached);
         continue;
       }
       renderMermaid(code, theme).then(
         (svg) => {
-          if (live) el.innerHTML = svg;
+          if (live) draw(svg);
         },
         () => {
           if (!live) return;

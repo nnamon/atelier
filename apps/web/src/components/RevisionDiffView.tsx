@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 
+import { stage } from "../lib/keyboard.js";
 import { useRenderedMarkdown } from "../lib/markdownEnhance.js";
 
 interface RevisionDiffViewProps {
@@ -1052,8 +1053,10 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
 
       {/* Main Redline Document Scroll Surface */}
       <div
+        {...stage}
         ref={scrollerRef}
-        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden bg-[var(--bg)]"
+        tabIndex={-1}
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden bg-[var(--bg)] outline-none"
       >
         {loading ? (
           <div className="p-10 text-center mono text-xs text-[var(--fg-muted)]">

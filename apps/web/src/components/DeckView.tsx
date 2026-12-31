@@ -6,6 +6,7 @@ import { splitMarkdownSlides } from "../lib/markdown.js";
 import { useMarkdownEnhancements, useRenderedMarkdown } from "../lib/markdownEnhance.js";
 import { isDialogOpen } from "./ui.js";
 import { colorForAuthor, shortActorLabel } from "../lib/actor.js";
+import { stage } from "../lib/keyboard.js";
 
 interface DeckViewProps {
   markdown: string;
@@ -190,9 +191,11 @@ export const DeckView: React.FC<DeckViewProps> = ({
         </div>
       ) : (
         <div
+          {...stage}
           ref={slideStageRef}
+          tabIndex={-1}
           onClick={handleStageClick}
-          className={`relative flex-1 overflow-y-auto flex flex-col px-6 sm:px-16 py-8 ${
+          className={`relative flex-1 overflow-y-auto flex flex-col px-6 sm:px-16 py-8 outline-none ${
             annotateMode ? "cursor-crosshair" : ""
           }`}
         >
