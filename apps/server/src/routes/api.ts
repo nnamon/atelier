@@ -18,6 +18,7 @@ import {
   UpdateArtifactInputSchema,
   VisibilitySchema,
   MAX_FEEDBACK_DIFF_CHARS,
+  decodeText,
   firstLines,
   formatFeedbackPrompt,
   hasSameFiles,
@@ -61,7 +62,7 @@ import { dispatchToT3Bridge } from "../t3/dispatch.js";
 import { apiError, saveError, zodError } from "./http.js";
 import { artifactReceipt, checkArtifact } from "../runtime/check.js";
 import { serveFile, serveText } from "./serve.js";
-import { decodeText, readForm, type UploadedFile } from "./uploads.js";
+import { readForm, type UploadedFile } from "./uploads.js";
 import { createProjectRouter } from "./projects.js";
 
 function effectivePublicOrigin(req: Request, config: AtelierConfig): string {

@@ -27,6 +27,23 @@ export const DEFAULT_ENTRY_FILE: Record<ArtifactKind, string> = {
   "3d": "Scene.tsx",
 };
 
+/** What a file is when nobody says so. */
+const KIND_BY_EXT: Record<string, ArtifactKind> = {
+  html: "html",
+  htm: "html",
+  md: "markdown",
+  mdx: "markdown",
+  markdown: "markdown",
+  txt: "markdown",
+  tsx: "react",
+  jsx: "react",
+  svg: "svg",
+  mmd: "mermaid",
+  mermaid: "mermaid",
+};
+export const ARTIFACT_EXTENSIONS = Object.keys(KIND_BY_EXT).map((extension) => `.${extension}`);
+export const kindOfFile = (path: string): ArtifactKind | undefined => KIND_BY_EXT[path.split(".").pop()!.toLowerCase()];
+
 export function normalizeFilePath(raw: string): string {
   // A Mac takes accents apart. What people type has them in one piece.
   const cleaned = raw.replace(/\\/g, "/").replace(/^\/+/, "").trim().normalize();
@@ -49,13 +66,15 @@ const shortened = (maxChars: number, text = z.string()) =>
 
 export const TitleSchema = shortened(200, z.string().trim().min(1));
 export const AuthorLabelSchema = shortened(80);
-const TagsSchema = z.array(shortened(40, z.string().min(1))).max(50);
-const MessageSchema = shortened(2000);
-const StatusSchema = shortened(120);
+export const TagsSchema = z.array(shortened(40, z.string().min(1))).max(50);
+export const MessageSchema = shortened(2000);
+export const StatusSchema = shortened(120);
 
 const MAX_COMMENT = 100_000;
-const WordsSchema = z.string().max(MAX_COMMENT, `Can have up to ${MAX_COMMENT.toLocaleString("en")} characters`);
+export const WordsSchema = z.string().max(MAX_COMMENT, `Can have up to ${MAX_COMMENT.toLocaleString("en")} characters`);
 export const CommentSchema = WordsSchema.min(1);
+/** A slug or a name. Cut off, it would be another project. */
+export const ProjectSchema = z.string().max(120);
 
 export const ArtifactFileMapSchema = z
   .record(z.string(), z.string())
@@ -79,7 +98,7 @@ export const CreateArtifactInputSchema = z.object({
   content: z.string().optional(),
   entryFile: z.string().optional(),
   slug: SlugSchema.optional(),
-  project: z.string().max(120).optional(),
+  project: ProjectSchema.optional(),
   threadId: z.string().max(120).optional(),
   tags: TagsSchema.optional(),
   visibility: VisibilitySchema.default("private"),
@@ -94,7 +113,7 @@ export const UpdateArtifactInputSchema = z.object({
   title: TitleSchema.optional(),
   kind: ArtifactKindSchema.optional(),
   entryFile: z.string().optional(),
-  project: z.string().max(120).nullable().optional(),
+  project: ProjectSchema.nullable().optional(),
   starred: z.boolean().optional(),
   threadId: z.string().max(120).nullable().optional(),
   tags: TagsSchema.optional(),

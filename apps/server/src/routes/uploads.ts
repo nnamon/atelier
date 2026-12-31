@@ -1,15 +1,5 @@
 import type { Context } from "hono";
 
-/** Text of a source file, or null when the bytes are binary. */
-export function decodeText(bytes: Uint8Array): string | null {
-  if (bytes.includes(0)) return null;
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    return null;
-  }
-}
-
 export interface UploadedFile {
   name: string;
   mimeType?: string;
