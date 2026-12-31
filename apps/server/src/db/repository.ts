@@ -7,6 +7,7 @@ import {
   SlugSchema,
   computeTreeDiff,
   formatFeedbackPrompt,
+  hasSameFiles,
   normalizeFilePath,
   normalizeText,
   type AnnotationAnchor,
@@ -37,15 +38,20 @@ import {
 
 import { storeBlob } from "./blobs.js";
 import { CollabDocStore } from "./collabDocs.js";
-import { ConflictError, PatchConflictError, VersionConflictError } from "./errors.js";
+import { inferEntry, withContent } from "./entry.js";
+import { ConflictError, OverwriteError, PatchConflictError, VersionConflictError } from "./errors.js";
 import { inferMimeFromFilename } from "./mime.js";
 import { PreviewStore, type PreviewWanted, type Theme } from "./previews.js";
 import { ProjectStore } from "./projects.js";
+import { undoneBy, type PersonalEdit } from "./overwrites.js";
 import { extractArtifactLinks, referencedProjectPaths, searchableText } from "./references.js";
 
 export { ConflictError, PatchConflictError, inferMimeFromFilename };
 
 const TRASH_RETENTION_DAYS = 30;
+
+const normalizePaths = (files: Record<string, string> = {}): Record<string, string> =>
+  Object.fromEntries(Object.entries(files).map(([path, text]) => [normalizeFilePath(path), text]));
 
 /** An artifact row plus the derived columns every summary needs (avoids per-row follow-up queries). */
 const SUMMARY_COLUMNS = `a.*,
@@ -175,11 +181,6 @@ function sha256Text(text: string): string {
 
 function nowIso(): string {
   return new Date().toISOString();
-}
-
-export function hasSameFiles(a: Record<string, string>, b: Record<string, string>): boolean {
-  const paths = Object.keys(a);
-  return paths.length === Object.keys(b).length && paths.every((path) => a[path] === b[path]);
 }
 
 export class AtelierRepository {
@@ -450,30 +451,15 @@ export class AtelierRepository {
   createArtifact(input: CreateArtifactInput): ArtifactDetail {
     const id = uid("art");
     const slug = input.slug ? SlugSchema.parse(input.slug).toLowerCase() : slugify(input.title);
-    const kind = input.kind;
-    const defaultEntry = DEFAULT_ENTRY_FILE[kind];
-
-    let files: Record<string, string> = {};
-    if (input.files && Object.keys(input.files).length > 0) {
-      for (const [k, v] of Object.entries(input.files)) {
-        files[normalizeFilePath(k)] = v;
-      }
-    } else if (input.content !== undefined) {
-      const entry = input.entryFile ? normalizeFilePath(input.entryFile) : defaultEntry;
-      files = { [entry]: input.content };
-    } else {
-      throw new Error("Either `files` or `content` must be provided");
-    }
-
-    const entryFile = input.entryFile
-      ? normalizeFilePath(input.entryFile)
-      : files[defaultEntry] !== undefined
-        ? defaultEntry
-        : Object.keys(files)[0]!;
-
+    const contentFile = input.entryFile ? normalizeFilePath(input.entryFile) : DEFAULT_ENTRY_FILE[input.kind ?? "html"];
+    const files = withContent(normalizePaths(input.files), contentFile, input.content);
+    if (Object.keys(files).length === 0) throw new Error("Either `files` or `content` must be provided");
+    const inferred = inferEntry(Object.keys(files), input.kind);
+    const entryFile = input.entryFile || input.content !== undefined ? contentFile : (inferred?.entryFile ?? Object.keys(files)[0]!);
     if (files[entryFile] === undefined) {
       throw new Error(`entryFile "${entryFile}" is not one of the files: ${Object.keys(files).join(", ")}`);
     }
+    const kind = input.kind ?? inferEntry([entryFile])?.kind ?? "html";
 
     const ts = nowIso();
     const shareToken = randomBytes(12).toString("hex");
@@ -656,34 +642,27 @@ export class AtelierRepository {
         [input.title, input.kind, input.project, input.threadId, input.tags, input.entryFile].every(
           (v) => v === undefined
         );
-      const nextFiles = input.replaceAll ? {} : { ...existing.files };
-
-      if (input.content !== undefined && !input.files) {
-        const target = input.entryFile ? normalizeFilePath(input.entryFile) : existing.entryFile;
-        nextFiles[target] = input.content;
-      }
-      if (input.files) {
-        for (const [rawPath, content] of Object.entries(input.files)) {
-          nextFiles[normalizeFilePath(rawPath)] = content;
-        }
-      }
-      if (input.deleteFiles) {
-        for (const rawPath of input.deleteFiles) {
-          delete nextFiles[normalizeFilePath(rawPath)];
-        }
-      }
+      const namedEntry = input.entryFile && normalizeFilePath(input.entryFile);
+      const nextFiles: Record<string, string> = {
+        ...(input.replaceAll ? {} : existing.files),
+        ...withContent(normalizePaths(input.files), namedEntry || existing.entryFile, input.content),
+      };
+      for (const path of input.deleteFiles ?? []) delete nextFiles[normalizeFilePath(path)];
 
       if (hasFileChanges && Object.keys(nextFiles).length === 0) {
         throw new Error("Artifact must retain at least one file");
       }
 
-      const nextEntry = input.entryFile
-        ? normalizeFilePath(input.entryFile)
-        : nextFiles[existing.entryFile] !== undefined
-          ? existing.entryFile
-          : Object.keys(nextFiles)[0] ?? existing.entryFile;
+      const nextEntry =
+        namedEntry ||
+        (nextFiles[existing.entryFile] === undefined && inferEntry(Object.keys(nextFiles), nextKind)?.entryFile) ||
+        existing.entryFile;
       if (nextFiles[nextEntry] === undefined) {
         throw new Error(`entryFile "${nextEntry}" is not one of the files: ${Object.keys(nextFiles).join(", ")}`);
+      }
+      if (hasFileChanges && input.authorType === "agent" && input.ifVersion === undefined) {
+        const undone = undoneBy(nextFiles, existing.files, this.personalEdits(existing.id));
+        if (undone.length > 0) throw new OverwriteError(undone, existing.latestVersion);
       }
 
       this.db
@@ -719,6 +698,27 @@ export class AtelierRepository {
 
     const updated = this.getArtifact(existing.id);
     return updated ? { artifact: updated, createdRevision } : null;
+  }
+
+  /** What people did between the versions that agents wrote, the latest first. */
+  private *personalEdits(artifactId: string): Generator<PersonalEdit> {
+    const rows = this.db
+      .query<{ author_type: AuthorType; manifest_json: string }, [string]>(
+        `SELECT author_type, manifest_json FROM revisions WHERE artifact_id = ? ORDER BY version DESC`
+      )
+      .all(artifactId);
+    const manifest = (row: { manifest_json: string }) => JSON.parse(row.manifest_json) as Record<string, string>;
+    for (let last = 0; last < rows.length; last++) {
+      if (rows[last]!.author_type !== "human") continue;
+      let first = last;
+      while (rows[first + 1]?.author_type === "human") first++;
+      // Nobody can have a copy that is older than the first version.
+      const [after, before] = [manifest(rows[last]!), manifest(rows[first + 1] ?? rows[first]!)];
+      const changed = (files: Record<string, string>) =>
+        Object.fromEntries(Object.entries(files).filter(([path]) => before[path] !== after[path]));
+      yield { before: this.getFilesFromManifest(changed(before)), after: this.getFilesFromManifest(changed(after)) };
+      last = first;
+    }
   }
 
   patchArtifact(

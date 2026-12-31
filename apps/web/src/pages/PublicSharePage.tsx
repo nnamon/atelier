@@ -1,12 +1,16 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ATELIER_VERSION } from "@atelier/shared";
 import { Check, Code2, Copy, Download, Eye, Maximize2, Minimize2, Moon, Sun } from "lucide-react";
 import { api } from "../lib/api.js";
 import { copyText } from "../lib/clipboard.js";
-import { useScrollChrome } from "../lib/useScrollChrome.js";
+import { keepKeyboard, stage } from "../lib/keyboard.js";
 import { urlResolver } from "../lib/markdown.js";
 import { lazyPart } from "../lib/parts.js";
+import { useSlide } from "../lib/places.js";
 import { useServerData } from "../lib/serverData.js";
+import { usePageBar } from "../lib/usePageBar.js";
+import { useReadingPlace } from "../lib/useReadingPlace.js";
+import { useScrollChrome } from "../lib/useScrollChrome.js";
 import { Centered, Unreachable } from "../components/ui.js";
 
 const MarkdownView = lazyPart(() => import("../components/MarkdownView.js").then((m) => m.MarkdownView));
@@ -31,12 +35,26 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
   const [showSource, setShowSource] = useState(false);
   const [activeSourceFile, setActiveSourceFile] = useState<string | null>(null);
   const [copiedSource, setCopiedSource] = useState(false);
-  const [slideIndex, setSlideIndex] = useState(0);
+  const [slideIndex, setSlideIndex] = useSlide(slug);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const { chromeVisible, reportScroll } = useScrollChrome({
-    pinned: showSource,
-    resetKey: slug,
-  });
+
+  const isMarkdown = artifact?.kind === "markdown";
+  const isMarkdownDeck = artifact?.kind === "deck" && !/\.(tsx|ts|jsx|js)$/i.test(artifact.entryFile);
+  const isDiagram = artifact?.kind === "mermaid" || artifact?.kind === "svg";
+  const isWebPage = artifact !== null && !isMarkdown && !isMarkdownDeck && !isDiagram;
+
+  const reading = useReadingPlace(isMarkdown ? artifact.id : null);
+  const pageBar = usePageBar(isWebPage && !showSource && !isFullscreen);
+  const isFloating = !showSource && (!isWebPage || pageBar.isFloating);
+  const { chromeVisible, reportScroll, reveal } = useScrollChrome({ pinned: !isFloating, resetKey: slug });
+  const { onScroll: rememberPlace } = reading;
+  const handleReadingScroll = useCallback(
+    (scrollTop: number, maxScrollTop?: number, silent?: boolean) => {
+      reportScroll(scrollTop, maxScrollTop, silent);
+      rememberPlace();
+    },
+    [reportScroll, rememberPlace]
+  );
 
   useEffect(() => {
     if (artifact) document.title = `${artifact.title} — Navuln Atelier`;
@@ -60,8 +78,8 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
   };
 
   const resolveUrl = useMemo(
-    () => urlResolver(artifact?.assets ?? [], artifact?.projectFiles ?? []),
-    [artifact?.assets, artifact?.projectFiles]
+    () => (artifact ? urlResolver(artifact) : undefined),
+    [artifact?.files, artifact?.assets, artifact?.projectFiles]
   );
 
   if (isUnreachable) return <Unreachable />;
@@ -81,80 +99,99 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
   const entryContent = artifact.files[artifact.entryFile] ?? Object.values(artifact.files)[0] ?? "";
   const sourceFile = activeSourceFile !== null && artifact.files[activeSourceFile] !== undefined ? activeSourceFile : artifact.entryFile;
   const selectedSource = artifact.files[sourceFile] ?? entryContent;
-  const isMarkdown = artifact.kind === "markdown";
-  const isMarkdownDeck =
-    artifact.kind === "deck" && !/\.(tsx|ts|jsx|js)$/i.test(artifact.entryFile);
-  const isDiagram = artifact.kind === "mermaid" || artifact.kind === "svg";
   const exportHref = `/api/public/artifacts/${encodeURIComponent(artifact.slug)}/export/html?theme=${theme}${
     version !== undefined ? `&v=${version}` : ""
   }`;
 
+  const buttonClass =
+    "px-3 py-1.5 border-l border-[var(--border)] hover:bg-[var(--bg-subtle)] text-[var(--fg)] cursor-pointer inline-flex items-center";
+  const buttons = (
+    <>
+      <button
+        type="button"
+        onClick={() => setShowSource((v) => !v)}
+        className={buttonClass}
+        title={showSource ? "Show rendered" : "View source"}
+        aria-label={showSource ? "Show rendered" : "View source"}
+      >
+        {showSource ? <Eye size={12} /> : <Code2 size={12} />}
+      </button>
+      <a
+        href={exportHref}
+        className={buttonClass}
+        title="Download standalone HTML"
+        aria-label="Download standalone HTML"
+      >
+        <Download size={12} />
+      </a>
+      <button type="button" onClick={onToggleTheme} className={buttonClass} title="Toggle theme" aria-label="Toggle theme">
+        {theme === "dark" ? <Sun size={12} /> : <Moon size={12} />}
+      </button>
+      <button
+        type="button"
+        onClick={toggleFullscreen}
+        className={buttonClass}
+        title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+        aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+      >
+        {isFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+      </button>
+    </>
+  );
+  const fullTitle = `${artifact.title} — Navuln Atelier v${ATELIER_VERSION}`;
+
   return (
     <div className="relative w-full h-full flex flex-col bg-[var(--bg)] text-[var(--fg)] overflow-hidden pt-safe pb-safe">
-      {/* Whisper-quiet safe-area-aware corner bar — auto-hides on scroll-down */}
-      <div
-        data-noprint
-        style={{ top: "calc(env(safe-area-inset-top, 0px) + 8px)" }}
-        className={`fixed right-2.5 z-30 inline-flex items-center border border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur-sm transition-all duration-200 ease-out ${
-          chromeVisible
-            ? "translate-y-0 opacity-100"
-            : "-translate-y-20 opacity-0 pointer-events-none"
-        }`}
-      >
-        <span
-          className="hidden sm:inline px-2.5 py-1.5 text-[11px] font-semibold border-r border-[var(--border)] max-w-[180px] truncate"
-          title={`${artifact.title} — Navuln Atelier v${ATELIER_VERSION}`}
+      {!isWebPage && !showSource ? (
+        // Whisper-quiet safe-area-aware corner bar — auto-hides on scroll-down
+        <div
+          data-noprint
+          onMouseDown={keepKeyboard}
+          style={{ top: "calc(env(safe-area-inset-top, 0px) + 8px)" }}
+          className={`fixed right-2.5 z-30 inline-flex items-stretch border border-[var(--border)] bg-[var(--bg)]/92 backdrop-blur-sm transition-all duration-200 ease-out ${
+            chromeVisible ? "translate-y-0 opacity-100" : "-translate-y-20 opacity-0 pointer-events-none"
+          }`}
         >
-          {artifact.title}
-        </span>
-        <button
-          type="button"
-          onClick={() => setShowSource((v) => !v)}
-          className="px-2 py-1.5 border-r border-[var(--border)] hover:bg-[var(--bg-subtle)] cursor-pointer inline-flex items-center gap-1 mono text-[11px]"
-          title={showSource ? "Show rendered" : "View source"}
-          aria-label={showSource ? "Show rendered" : "View source"}
-        >
-          {showSource ? <Eye size={12} /> : <Code2 size={12} />}
-        </button>
-        <a
-          href={exportHref}
-          className="px-2 py-1.5 border-r border-[var(--border)] hover:bg-[var(--bg-subtle)] inline-flex items-center"
-          title="Download standalone HTML"
-          aria-label="Download standalone HTML"
-        >
-          <Download size={12} />
-        </a>
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          className="px-2 py-1.5 border-r border-[var(--border)] hover:bg-[var(--bg-subtle)] cursor-pointer"
-          title="Toggle theme"
-          aria-label="Toggle theme"
-        >
-          {theme === "dark" ? <Sun size={12} /> : <Moon size={12} />}
-        </button>
-        <button
-          type="button"
-          onClick={toggleFullscreen}
-          className="px-2 py-1.5 hover:bg-[var(--bg-subtle)] cursor-pointer"
-          title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
-          aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
-        >
-          {isFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
-        </button>
-      </div>
+          <span className="hidden sm:inline px-2.5 py-1.5 text-[11px] font-semibold max-w-[180px] truncate" title={fullTitle}>
+            {artifact.title}
+          </span>
+          {buttons}
+        </div>
+      ) : (
+        // A page can have something of its own in any corner, so this bar only floats over those that leave room for it.
+        (!isFullscreen || showSource) && (
+          <header
+            data-noprint
+            onMouseDown={keepKeyboard}
+            style={isFloating ? { top: "env(safe-area-inset-top, 0px)" } : undefined}
+            className={`${
+              isFloating
+                ? `absolute inset-x-0 z-20 transition-[transform,opacity] duration-200 ease-out ${
+                    chromeVisible ? "translate-y-0 opacity-100" : "-translate-y-full opacity-0 pointer-events-none"
+                  }`
+                : "relative shrink-0"
+            } h-10 pl-3 border-b border-[var(--border)] bg-[var(--bg)]/95 backdrop-blur-sm flex items-stretch justify-between gap-3`}
+          >
+            <span className="self-center text-[12.5px] font-semibold truncate" title={fullTitle}>
+              {artifact.title}
+            </span>
+            {/* The same distance as in the corner, so that a second click takes the first one back. */}
+            <div className="flex shrink-0 mr-2.5">{buttons}</div>
+          </header>
+        )
+      )}
 
-      <div className="flex-1 min-h-0 w-full h-full overflow-hidden">
-        {showSource ? (
+      <div className="relative flex-1 min-h-0 w-full overflow-hidden">
+        {showSource && (
           <div className="w-full h-full flex flex-col overflow-hidden">
-            <div className="h-10 border-b border-[var(--border)] bg-[var(--bg-subtle)] flex items-center justify-between px-3 pr-36 gap-2 shrink-0 overflow-x-auto">
-              <div className="flex items-center gap-1">
+            <div className="h-10 border-b border-[var(--border)] bg-[var(--bg-subtle)] flex items-center justify-between px-3 gap-2 shrink-0">
+              <div className="flex items-center gap-1 min-w-0 overflow-x-auto">
                 {filePaths.map((fp) => (
                   <button
                     key={fp}
                     type="button"
                     onClick={() => setActiveSourceFile(fp)}
-                    className={`px-2.5 py-1 mono text-[11px] border cursor-pointer ${
+                    className={`px-2.5 py-1 mono text-[11px] border cursor-pointer whitespace-nowrap ${
                       fp === sourceFile
                         ? "border-[var(--fg)] bg-[var(--bg)] text-[var(--fg)]"
                         : "border-transparent text-[var(--fg-muted)]"
@@ -179,51 +216,68 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
                 Copy
               </button>
             </div>
-            <pre className="flex-1 overflow-auto p-5 m-0 mono text-xs leading-relaxed whitespace-pre-wrap">
+            <pre
+              {...stage}
+              tabIndex={-1}
+              className="flex-1 overflow-auto p-5 m-0 mono text-xs leading-relaxed whitespace-pre-wrap outline-none"
+            >
               {selectedSource}
             </pre>
           </div>
-        ) : (
-          <React.Suspense fallback={null}>
-          {isMarkdown ? (
-          <MarkdownView
-            content={entryContent}
-            theme={theme}
-            annotateMode={false}
-            annotations={[]}
-            onScrollTop={reportScroll}
-            resolveUrl={resolveUrl}
-            publicMode
-          />
-        ) : isMarkdownDeck ? (
-          <DeckView
-            markdown={entryContent}
-            theme={theme}
-            annotateMode={false}
-            annotations={[]}
-            slideIndex={slideIndex}
-            onSlideChange={setSlideIndex}
-            resolveUrl={resolveUrl}
-          />
-        ) : isDiagram ? (
-          <DiagramView
-            kind={artifact.kind as "mermaid" | "svg"}
-            content={entryContent}
-            slug={artifact.slug}
-            theme={theme}
-            annotateMode={false}
-            annotations={[]}
-          />
-        ) : (
-          <SandboxView
-            artifactIdOrSlug={artifact.slug}
-            version={version}
-            theme={theme}
-            publicMode
-            onScrollTop={reportScroll}
-          />
         )}
-          </React.Suspense>
+
+        {/* Stays loaded behind its source, or it would start over. A deck keeps its slide, and would answer to keys. */}
+        {!(showSource && isMarkdownDeck) && (
+          <div key={artifact.id} className={showSource ? "absolute inset-0 invisible" : "w-full h-full"}>
+            <React.Suspense fallback={null}>
+              {isMarkdown ? (
+                <MarkdownView
+                  content={entryContent}
+                  theme={theme}
+                  annotateMode={false}
+                  annotations={[]}
+                  initialAnchor={reading.anchor}
+                  onRegisterAnchorCapture={reading.registerCapture}
+                  part={reading.part}
+                  onJump={reading.jump}
+                  onScrollTop={handleReadingScroll}
+                  resolveUrl={resolveUrl}
+                  floatingHeader
+                  publicMode
+                />
+              ) : isMarkdownDeck ? (
+                <DeckView
+                  markdown={entryContent}
+                  theme={theme}
+                  annotateMode={false}
+                  annotations={[]}
+                  slideIndex={slideIndex}
+                  onSlideChange={setSlideIndex}
+                  resolveUrl={resolveUrl}
+                />
+              ) : isDiagram ? (
+                <DiagramView
+                  kind={artifact.kind as "mermaid" | "svg"}
+                  content={entryContent}
+                  slug={artifact.slug}
+                  theme={theme}
+                  annotateMode={false}
+                  annotations={[]}
+                />
+              ) : (
+                <SandboxView
+                  artifactId={artifact.id}
+                  publicSlug={artifact.slug}
+                  version={version}
+                  theme={theme}
+                  isHidden={showSource}
+                  onScrollTop={reportScroll}
+                  onTopEdge={reveal}
+                  {...pageBar.page}
+                />
+              )}
+            </React.Suspense>
+          </div>
         )}
       </div>
     </div>

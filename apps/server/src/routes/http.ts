@@ -33,11 +33,6 @@ export async function uploadBytes(file: File): Promise<Uint8Array> {
 }
 
 export function zodError(c: Context, err: ZodError) {
-  const flat = err.flatten();
-  const messages = [
-    ...flat.formErrors,
-    ...Object.entries(flat.fieldErrors).map(([k, v]) => `${k}: ${(v as string[] | undefined)?.[0] ?? "invalid"}`),
-  ];
-  const firstMsg = messages.join("; ") || "Validation failed";
-  return apiError(c, 400, "VALIDATION_ERROR", firstMsg, flat);
+  const messages = err.issues.map(({ path, message }) => [path.join("."), message].filter(Boolean).join(": "));
+  return apiError(c, 400, "VALIDATION_ERROR", messages.slice(0, 5).join("; "), err.flatten());
 }

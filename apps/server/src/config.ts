@@ -40,7 +40,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     );
   }
 
-  const allowedCdns = (env.ATELIER_ALLOWED_CDNS ?? "https://esm.sh https://cdn.jsdelivr.net https://unpkg.com")
+  const allowedCdns = (env.ATELIER_ALLOWED_CDNS?.trim() || "https://esm.sh https://cdn.jsdelivr.net https://unpkg.com")
     .split(/\s+/)
     .filter(Boolean);
 

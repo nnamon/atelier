@@ -89,6 +89,25 @@ describe("files on disk", () => {
     expect((await make(["a.html"], { titel: "x" })).error).toContain("titel");
   });
 
+  it("keeps both the content and the files of one request", async () => {
+    const ctx = context();
+    const a = await tool(ctx, "create_artifact", { title: "A", content: "<p>one</p>", files: { "data.json": "{}" } });
+    expect(a).toMatchObject({ kind: "html", entryFile: "index.html" });
+    expect(ctx.repo.getArtifact(a.id)!.files).toEqual({ "data.json": "{}", "index.html": "<p>one</p>" });
+    await tool(ctx, "update_artifact", { idOrSlug: a.slug, content: "<p>two</p>", files: { "data.json": "[]" } });
+    expect(ctx.repo.getArtifact(a.id)!.files).toEqual({ "data.json": "[]", "index.html": "<p>two</p>" });
+    const both = { idOrSlug: a.slug, content: "<p>three</p>", files: { "index.html": "<p>four</p>" } };
+    expect((await tool(ctx, "update_artifact", both)).error).toContain("Send only one");
+  });
+
+  it("finds the main file by its name, also after a rename", async () => {
+    const ctx = context();
+    const a = await tool(ctx, "create_artifact", { title: "A", files: { "data.json": "{}", "notes.md": "# A" } });
+    expect(a).toMatchObject({ kind: "markdown", entryFile: "notes.md" });
+    const renamed = { idOrSlug: a.slug, files: { "report.md": "# A" }, deleteFiles: ["notes.md"] };
+    expect(await tool(ctx, "update_artifact", renamed)).toMatchObject({ entryFile: "report.md" });
+  });
+
   it("replaces, adds and reads source files as raw text", async () => {
     const ctx = context();
     const a = (await call(ctx, "POST", "/api/artifacts", { title: "Page", content: "<p>one</p>" })).body.artifact;
@@ -167,6 +186,12 @@ describe("telling agents what went wrong", () => {
     expect((await tool(ctx, "update_artifact", { idOrSlug: a.slug, content: "three", ifVersion: 1 })).error).toContain("Now at v2");
     expect(await call(ctx, "PATCH", `/api/artifacts/${a.slug}`, { content: "x", ifVersion: 1 })).toMatchObject({ status: 409, body: { code: "CONFLICT" } });
     expect(ctx.repo.getArtifact(a.id)!.latestVersion).toBe(2);
+  });
+
+  it("names the very value it refuses", async () => {
+    const reply = await call(context(), "POST", "/api/artifacts", { title: "A", content: "x", tags: ["fine", "x".repeat(41)] });
+    expect(reply.status).toBe(400);
+    expect(reply.body.error).toStartWith("tags.1: ");
   });
 
   it("answers every failure with a message and a code", async () => {

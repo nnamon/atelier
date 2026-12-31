@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { unzipSync } from "fflate";
 import { createAtelierApp, type AtelierAppContext } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
+import { referencedProjectPaths } from "../src/db/references.js";
+import { readable } from "./helpers.js";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -109,7 +111,7 @@ describe("projects", () => {
       content: `<link rel="stylesheet" href="@project/theme.css"><img src="@project/logo.png">`,
     });
     const html = await api(ctx, "POST", `/api/artifacts/${page.id}/sandbox`, {});
-    expect(html.body.html).toContain(".shared-theme{color:red}");
+    expect(readable(html.body.html)).toContain(".shared-theme{color:red}");
     expect(html.body.html).toMatch(/<img src="http:\/\/localhost\/blob\//);
 
     const broken = make(ctx, "Broken", { kind: "react", project: "Kit", content: `import x from "@project/nope"; export default () => x;` });
@@ -136,6 +138,29 @@ describe("projects", () => {
     expect((await ctx.app.request(url)).status).toBe(200);
     await api(ctx, "POST", `/api/artifacts/${doc.id}/share`, { visibility: "private" });
     expect((await ctx.app.request(url)).status).toBe(404);
+  });
+
+  it("finds a shared file however it is named, and no other", () => {
+    const paths = ["data/a.json", "data/a.json.bak", "img/my logo.png", "lib/util.ts", "lib/deep/more.ts", "lib/unused.ts"];
+    const texts = { "lib/util.ts": `import { more } from "./deep/more";`, "lib/unused.ts": `import "./util.ts"` };
+    const usedBy = (text: string) => [...referencedProjectPaths({ "index.html": text }, paths, texts)].sort();
+    expect(usedBy(`fetch("@project/data/a.json?v=2")`)).toEqual(["data/a.json"]);
+    expect(usedBy("See @project/data/a.json.")).toEqual(["data/a.json"]);
+    expect(usedBy("![](@project/data/a.json.bak)")).toEqual(["data/a.json.bak"]);
+    expect(usedBy(`<img src="@project/img/my%20logo.png">`)).toEqual(["img/my logo.png"]);
+    expect(usedBy("atelier.project.url('img/my logo.png')")).toEqual(["img/my logo.png"]);
+    // It imports another, without saying which kind of file that is.
+    expect(usedBy(`import { a } from "@project/lib/util"`)).toEqual(["lib/deep/more.ts", "lib/util.ts"]);
+    expect(usedBy(`const text = "data/a.json"; import "./deep/more"`)).toEqual([]);
+  });
+
+  it("does so quickly in projects with a lot of data", () => {
+    const row = `{"id":1,"name":"Some name","path":"files/one"},\n`;
+    const texts = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`data/${i}.json`, row.repeat(2000)]));
+    const start = performance.now();
+    const files = { "index.html": Object.keys(texts).map((path) => `<a href="@project/${path}">${path}</a>`).join("") };
+    expect(referencedProjectPaths(files, Object.keys(texts), texts).size).toBe(200);
+    expect(performance.now() - start).toBeLessThan(2000);
   });
 
   it("requires owner auth in production", async () => {

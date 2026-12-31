@@ -147,13 +147,13 @@ export function createAtelierMcpServer(
 
   tool(
     "create_artifact",
-    "Create a new interactive artifact (html, react, markdown, svg, mermaid, deck, or 3d) in Navuln Atelier. Supports single-file `content` or multi-file `files` map. Returns studio, embed (?embed=1 for T3 side-browser), and share URLs, plus `buildError` / `warnings` when something will not render. If the content is already on disk, upload it with curl instead (see the server instructions).",
+    "Create a new interactive artifact (html, react, markdown, svg, mermaid, deck, or 3d) in Navuln Atelier. `content` is the text of the main file; `files` holds the others, or all of them. Returns studio, embed (?embed=1 for T3 side-browser), and share URLs, plus `buildError` / `warnings` when something will not render. If the content is already on disk, upload it with curl instead (see the server instructions).",
     {
       title: z.string().min(1).max(200),
-      kind: ArtifactKindSchema.default("html"),
-      content: z.string().optional().describe("Single-file content (e.g. HTML, Markdown, TSX, SVG, Mermaid)."),
-      files: z.record(z.string(), z.string()).optional().describe("Multi-file map, e.g. {'App.tsx': '...', 'data.json': '...'}"),
-      entryFile: z.string().optional(),
+      kind: ArtifactKindSchema.optional().describe("Goes by the file names if left out; `content` alone counts as html."),
+      content: z.string().optional().describe("Text of the main file (HTML, Markdown, TSX, SVG, Mermaid)."),
+      files: z.record(z.string(), z.string()).optional().describe("Files by path, e.g. {'App.tsx': '...', 'data.json': '...'}"),
+      entryFile: z.string().optional().describe("The main file. Usually found by its name."),
       slug: SlugSchema.optional(),
       project: z.string().optional().describe("Project slug or name. Created on first use; artifacts in a project can share files via @project/<path>."),
       threadId: z.string().optional().describe("Optional T3 Code thread ID to link feedback back."),
@@ -202,7 +202,7 @@ export function createAtelierMcpServer(
 
   tool(
     "update_artifact",
-    "Update metadata or files of an existing artifact (accepts single-file `content` shorthand or `files` map). Creates a new immutable revision on file changes and streams minimal CRDT deltas live to open editors. Returns `buildError` / `warnings` when something will not render. Visibility is changed with `set_share`.",
+    "Update metadata or files of an existing artifact. `content` is the text of the main file; `files` holds any others. Files you leave out stay as they are. Creates a new immutable revision on file changes and streams minimal CRDT deltas live to open editors. Returns `buildError` / `warnings` when something will not render. Visibility is changed with `set_share`.",
     {
       idOrSlug: z.string().min(1),
       title: z.string().optional(),
@@ -211,16 +211,18 @@ export function createAtelierMcpServer(
       project: z.string().nullable().optional(),
       threadId: z.string().nullable().optional(),
       tags: z.array(z.string()).optional(),
-      content: z.string().optional().describe("Shorthand to replace the entry file's content."),
+      content: z.string().optional().describe("New text of the main file."),
       files: z.record(z.string(), z.string()).optional(),
       deleteFiles: z.array(z.string()).optional(),
-      replaceAll: z.boolean().default(false).describe("Drop every file not listed in `files`."),
+      replaceAll: z.boolean().default(false).describe("Drop every file that is not in this request."),
       ifVersion: z
         .number()
         .int()
         .positive()
         .optional()
-        .describe("Refuse the update unless this is still the latest version, so a rewrite never overwrites edits you have not read."),
+        .describe(
+          "The version your changes are based on. Refuses the update if there is a newer one. Without it, an update that would undo what people changed is refused."
+        ),
       authorLabel: z.string().default("T3 Agent"),
       message: z.string().optional(),
       status: z.string().optional(),

@@ -58,8 +58,10 @@ export const ArtifactFileMapSchema = z
 
 export const CreateArtifactInputSchema = z.object({
   title: z.string().min(1).max(200),
-  kind: ArtifactKindSchema.default("html"),
+  /** Goes by the names of the files if left out. */
+  kind: ArtifactKindSchema.optional(),
   files: ArtifactFileMapSchema.optional(),
+  /** The text of the entry file. */
   content: z.string().optional(),
   entryFile: z.string().optional(),
   slug: SlugSchema.optional(),

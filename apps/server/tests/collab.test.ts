@@ -195,6 +195,22 @@ describe("what is typed", () => {
     expect(tab.text.slice(0, index)).toEndWith("Line 1500 says (typed here)");
   });
 
+  test("is safe from an agent with an older copy before it is saved", async () => {
+    const ctx = open();
+    const id = make(ctx, "One\n\nTwo\n");
+    const tab = new Tab(ctx, id);
+    tab.type("One", " and a half");
+    const res = await ctx.app.request(`/api/artifacts/${id}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: "One\n\nTwo and an end\n" }),
+    });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toContain('"One and a half"');
+    expect(tab.text).toBe("One and a half\n\nTwo\n");
+    expect(savedText(ctx, id)).toBe(tab.text);
+  });
+
   test("lands in the right place in a file with Windows line ends", async () => {
     const ctx = open();
     const id = make(ctx, "\ufeffOne\r\nTwo\r\nThree\r\n");

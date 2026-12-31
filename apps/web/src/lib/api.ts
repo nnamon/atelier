@@ -307,7 +307,6 @@ export const api = {
       files?: Record<string, string>;
       version?: number;
       theme: "light" | "dark";
-      nonce: string;
     }
   ) =>
     reqJson<SandboxPage>(`/api/artifacts/${encodeURIComponent(idOrSlug)}/sandbox`, {
@@ -426,8 +425,8 @@ export const api = {
     );
   },
 
-  renderPublicSandbox: (slug: string, theme: "light" | "dark", nonce: string, version?: number) => {
-    const qs = new URLSearchParams({ theme, nonce });
+  renderPublicSandbox: (slug: string, { theme, version }: { theme: "light" | "dark"; version?: number }) => {
+    const qs = new URLSearchParams({ theme });
     if (version !== undefined) qs.set("v", String(version));
     return reqJson<SandboxPage>(`/api/public/artifacts/${encodeURIComponent(slug)}/sandbox?${qs.toString()}`);
   },

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import * as Y from "yjs";
 import {
+  hasSameFiles,
   normalizeFilePath,
   replaceFiles,
   type ClientWsMessage,
@@ -9,7 +10,7 @@ import {
   type ServerWsMessage,
 } from "@atelier/shared";
 import { storageProblem } from "../db/errors.js";
-import { hasSameFiles, type AtelierRepository } from "../db/repository.js";
+import type { AtelierRepository } from "../db/repository.js";
 
 export interface WsClient {
   id: string;

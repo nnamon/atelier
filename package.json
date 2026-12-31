@@ -1,6 +1,6 @@
 {
   "name": "navuln-atelier",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "workspaces": [
     "packages/*",
@@ -12,12 +12,14 @@
     "dev:web": "bun --filter @atelier/web dev",
     "build": "bun --filter @atelier/shared build && bun --filter @atelier/web build && bun --filter @atelier/server build",
     "start": "bun run apps/server/src/index.ts",
-    "typecheck": "bun --filter @atelier/shared typecheck && bun --filter @atelier/server typecheck && bun --filter @atelier/web typecheck",
+    "typecheck": "bun --filter @atelier/shared typecheck && bun --filter @atelier/server typecheck && bun --filter @atelier/web typecheck && tsc -p e2e",
     "test": "bun test apps/server/tests packages/shared/tests apps/web/tests",
+    "test:browsers": "playwright test -c e2e",
     "backup": "bun run apps/server/src/backup/cli.ts",
     "mcp": "bun run apps/server/src/mcp/stdio.ts"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.1",
     "@types/bun": "^1.2.15",
     "typescript": "^5.8.3"
   }

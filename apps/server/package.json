@@ -1,6 +1,6 @@
 {
   "name": "@atelier/server",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "scripts": {
     "dev": "bun --watch src/index.ts",

@@ -187,6 +187,8 @@ export const Menu: React.FC<{
 }> = ({ label, items, children, className = "sp-icon-btn" }) => {
   const btnRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  /** What had the keyboard before the menu. */
+  const previousRef = useRef<HTMLElement | null>(null);
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
 
@@ -220,7 +222,7 @@ export const Menu: React.FC<{
 
   const dismiss = () => {
     setOpen(false);
-    btnRef.current?.focus({ preventScroll: true });
+    previousRef.current?.focus({ preventScroll: true });
   };
 
   return (
@@ -235,8 +237,9 @@ export const Menu: React.FC<{
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
+          if (!open) previousRef.current = document.activeElement as HTMLElement | null;
           setPos(null);
-          setOpen((v) => !v);
+          setOpen(!open);
         }}
         className={className}
       >

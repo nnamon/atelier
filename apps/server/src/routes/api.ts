@@ -15,6 +15,7 @@ import {
   UpdateArtifactInputSchema,
   VisibilitySchema,
   formatFeedbackPrompt,
+  hasSameFiles,
   normalizeFilePath,
   type ArtifactDetail,
   type AssetItem,
@@ -35,7 +36,6 @@ import { readImageInfo } from "../db/image.js";
 import {
   ConflictError,
   PatchConflictError,
-  hasSameFiles,
   type AtelierRepository,
 } from "../db/repository.js";
 import type { CollabHub } from "../collab/rooms.js";
@@ -46,12 +46,13 @@ import {
 } from "../collab/events.js";
 import { exportArtifactZip, renderSandboxHtml } from "../runtime/sandbox.js";
 import { handleMcpHttpRequest } from "../mcp/server.js";
-import { collectResources, rewriteMarkdownUrls } from "../runtime/resources.js";
+import { PageFiles } from "../runtime/page.js";
+import { collectResources } from "../runtime/resources.js";
 import type { BackupScheduler } from "../backup/scheduler.js";
 import { dispatchToT3Bridge } from "../t3/dispatch.js";
 import { apiError, saveError, uploadBytes, uploadedFiles, zodError } from "./http.js";
-import { artifactReceipt } from "../runtime/check.js";
-import { decodeText, inferEntry, rawFileResponse } from "./uploads.js";
+import { artifactReceipt, checkArtifact } from "../runtime/check.js";
+import { decodeText, rawFileResponse } from "./uploads.js";
 import { createProjectRouter } from "./projects.js";
 
 function effectivePublicOrigin(req: Request, config: AtelierConfig): string {
@@ -365,6 +366,10 @@ export function createApiRouter(
     })
   );
 
+  /** What an agent has to know about what it just wrote. People see it for themselves. */
+  const problemsOf = async (artifact: ArtifactDetail, { authorType }: { authorType: string }) =>
+    authorType === "agent" ? checkArtifact(repo, config, artifact) : {};
+
   /** Text parts become source files and binary parts become assets, so a page and its images go up together. */
   const createFromDisk = async (c: Context) => {
     const form = await c.req.formData();
@@ -372,7 +377,13 @@ export function createApiRouter(
     if (uploads.length === 0) return apiError(c, 400, "BAD_REQUEST", "Expected multipart field `file`");
     const files: Record<string, string> = {};
     const binaries: Array<{ name: string; mimeType?: string; bytes: Uint8Array }> = [];
+    const names = new Set<string>();
     for (const upload of uploads) {
+      if (names.has(upload.name)) {
+        const hint = `Send each with its path, as in -F 'file=@css/${upload.name};filename=css/${upload.name}'.`;
+        return apiError(c, 400, "BAD_REQUEST", `Two files are named "${upload.name}". ${hint}`);
+      }
+      names.add(upload.name);
       const bytes = await uploadBytes(upload);
       const text = decodeText(bytes);
       if (text === null) binaries.push({ name: upload.name, mimeType: upload.type || undefined, bytes });
@@ -384,14 +395,7 @@ export function createApiRouter(
         fields[key] = key === "tags" ? value.split(",").map((t) => t.trim()).filter(Boolean) : value;
       }
     });
-    const kind = fields.kind === undefined ? undefined : ArtifactKindSchema.safeParse(fields.kind).data;
-    const entry = inferEntry(Object.keys(files), kind);
-    const parsed = CreateArtifactInputSchema.safeParse({
-      ...(entry ?? {}),
-      title: uploads[0]!.name,
-      ...fields,
-      files,
-    });
+    const parsed = CreateArtifactInputSchema.safeParse({ title: uploads[0]!.name, ...fields, files });
     if (!parsed.success) return zodError(c, parsed.error);
     const created = repo.createArtifact(parsed.data);
     const failed: Array<{ path: string; error: string }> = [];
@@ -430,7 +434,7 @@ export function createApiRouter(
         authorType: parsed.data.authorType,
         authorLabel: parsed.data.authorLabel,
       });
-      return c.json({ artifact: created }, 201);
+      return c.json({ artifact: created, ...(await problemsOf(created, parsed.data)) }, 201);
     } catch (err) {
       if (err instanceof ConflictError) return apiError(c, 409, "CONFLICT", err.message);
       return saveError(c, err);
@@ -539,7 +543,7 @@ export function createApiRouter(
     try {
       const updated = applyUpdate(row.id, parsed.data);
       if (!updated) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
-      return c.json({ artifact: updated });
+      return c.json({ artifact: updated, ...(await problemsOf(updated, parsed.data)) });
     } catch (err) {
       if (err instanceof ConflictError) return apiError(c, 409, "CONFLICT", err.message);
       return saveError(c, err);
@@ -584,7 +588,7 @@ export function createApiRouter(
         authorLabel: parsed.data.authorLabel,
         payload: { version: res.artifact.latestVersion, message: parsed.data.message },
       });
-      return c.json({ artifact: res.artifact, filePath: res.filePath });
+      return c.json({ artifact: res.artifact, filePath: res.filePath, ...(await problemsOf(res.artifact, parsed.data)) });
     } catch (err) {
       if (err instanceof PatchConflictError) {
         return c.json(
@@ -694,7 +698,8 @@ export function createApiRouter(
     const artifact = repo.getArtifact(c.req.param("id"));
     if (!artifact) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     const resources = collectResources(repo, artifact, { publicOrigin: "", onlyReferenced: false });
-    return c.json({ content: rewriteMarkdownUrls((artifact.files[artifact.entryFile] ?? "").slice(0, 5000), resources) });
+    const opening = (artifact.files[artifact.entryFile] ?? "").slice(0, 5000);
+    return c.json({ content: new PageFiles(resources, artifact.entryFile).markdown(opening) });
   });
 
   authed.post("/artifacts/:id/revisions/:version/restore", async (c) => {

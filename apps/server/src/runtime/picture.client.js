@@ -75,7 +75,7 @@ async function whenSettled() {
   let lastInput = 0;
   const touched = () => (lastInput = performance.now());
   const inputs = ["pointerdown", "keydown", "wheel", "touchmove", "scroll"];
-  inputs.forEach((type) => addEventListener(type, touched, { capture: true, passive: true }));
+  inputs.forEach((type) => listen.call(window, type, touched, { capture: true, passive: true }));
 
   if (document.readyState !== "complete") await Promise.race([once(window, "load"), pause(15000)]);
   await pause(2000);
@@ -121,7 +121,7 @@ async function sendPicture(send, isWideOnly) {
   performance.setResourceTimingBufferSize?.(MAX_LISTED);
   const started = performance.now();
   let isUsed = false;
-  for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => (isUsed = true), { capture: true, once: true });
+  for (const type of ["pointerdown", "keydown"]) listen.call(window, type, () => (isUsed = true), { capture: true, once: true });
   // Whether a picture was sent of the page as it opens, rather than of it loading.
   let hasOpening = false;
   for (let wait = 4000, isLast = false; !isLast; wait *= 2) {
@@ -783,8 +783,7 @@ async function takePicture(frames) {
     // The margin of <body> stays inside <html> in a page.
     ...(rootStyle.display === "block" ? { display: "flow-root" } : {}),
   });
-  // Room the studio reserved for its own toolbar.
-  if (body.style.paddingTop && root.style.scrollPaddingTop) bodyCopy.style.removeProperty("padding-top");
+  if (inset.px > 0) bodyCopy.style.paddingTop = inset.own;
 
   const addStyle = (text) => {
     // One element each: a sheet its author forgot to close cannot swallow the next.

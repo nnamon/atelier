@@ -74,76 +74,67 @@ export interface SandboxPinItem {
   anchor: AnnotationAnchor;
 }
 
-/**
- * Typed postMessage protocol between the Studio/Viewer parent frame
- * and the opaque-origin (`sandbox="allow-scripts ..."`) artifact iframe.
- */
-export type SandboxToHostMessage =
+/** Where somebody is in a sandboxed page. */
+export interface PagePlace {
+  /** The page's own `location.hash`: the part that was asked for, or what it keeps there itself. */
+  hash: string;
+  x: number;
+  y: number;
+  /** Selector, `scrollTop` and `scrollLeft` of each box that scrolls by itself. */
+  boxes: Array<[path: string, top: number, left: number]>;
+  /** Some texts near the top of the window, the best to look for first. None at the very top of the page. */
+  passages: Array<{ text: string; top: number }>;
+}
+
+/** What a page is given before it runs, because it can't ask for it: a sandbox has no storage and no memory. */
+export interface SandboxState {
+  /** Entries of the page's `localStorage` and `sessionStorage`. */
+  local: Array<[key: string, value: string]>;
+  session: Array<[key: string, value: string]>;
+  theme: "light" | "dark";
+  /** The part of the page to open, as in an address: "" or `#part`. */
+  hash: string;
+  /** Where to go instead, if somebody has been here before. */
+  place: PagePlace | null;
+  /** Room to leave for the studio's bar. */
+  insetPx: number;
+}
+
+/** Stands in a sandboxed page where the host puts a `SandboxState`. */
+export const SANDBOX_STATE_MARK = "/*atelier-state*/null";
+
+/** What a sandboxed page tells its host through `postMessage`. */
+export type SandboxToHostPayload =
+  | { type: "ready" }
+  /** It looks as it should, so it can take the place of the version before it. */
+  | { type: "settled" }
+  /** It reloads or goes to another address. Neither can work in a sandbox, so it needs to be opened again. */
+  | { type: "leaving" }
+  | { type: "kv_request"; requestId: string; op: "get" | "set" | "delete" | "list"; key?: string; value?: unknown }
+  /** Null means removed. */
+  | { type: "storage"; area: "local" | "session"; changes: Array<[key: string, value: string | null]> }
+  | { type: "runtime_error"; message: string }
+  | { type: "annotate_pick"; anchor: AnnotationAnchor }
+  | { type: "select_annotation"; annotationId: string }
+  | { type: "pointer_move"; xPct: number; yPct: number }
+  | { type: "top_edge" }
+  /** `isReturning` when the page goes back to a place by itself. */
+  | { type: "scroll_top"; scrollTop: number; maxScrollTop?: number; isReturning?: boolean }
+  | { type: "place"; place: PagePlace }
+  /** Somebody follows a link to a part of the page, away from `place`. */
+  | { type: "jump"; hash: string; place: PagePlace }
+  /** A link to another page of the studio. */
+  | { type: "open"; url: string }
+  /** A link to a file that isn't there. */
+  | { type: "missing"; href: string }
+  /** A shortcut the page has no use for. */
+  | { type: "key"; key: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }
+  /** Whether the studio's bar can float over the page without ever covering something for good. */
+  | { type: "shape"; floatsBar: boolean }
+  /** The page takes on a `set_chrome_inset` as soon as its frame is resized. */
+  | { type: "inset_ready"; topPx: number }
+  | { type: "capture_response"; requestId: string; dataUrl?: string; error?: string }
   | {
-      channel: "atelier-sandbox";
-      nonce: string;
-      type: "ready";
-    }
-  | {
-      channel: "atelier-sandbox";
-      nonce: string;
-      type: "kv_request";
-      requestId: string;
-      op: "get" | "set" | "delete" | "list";
-      key?: string;
-      value?: unknown;
-    }
-  | {
-      channel: "atelier-sandbox";
-      nonce: string;
-      type: "runtime_error";
-      message: string;
-      stack?: string;
-    }
-  | {
-      channel: "atelier-sandbox";
-      nonce: string;
-      type: "annotate_pick";
-      anchor: AnnotationAnchor;
-    }
-  | {
-      channel: "atelier-sandbox";
-      nonce: string;
-      type: "select_annotation";
-      annotationId: string;
-    }
-  | {
-      channel: "atelier-sandbox";
-      nonce: string;
-      type: "pointer_move";
-      xPct: number;
-      yPct: number;
-    }
-  | {
-      channel: "atelier-sandbox";
-      nonce: string;
-      type: "scroll_top";
-      scrollTop: number;
-      maxScrollTop?: number;
-    }
-  | {
-      channel: "atelier-sandbox";
-      nonce: string;
-      type: "slide_change";
-      slideIndex: number;
-      totalSlides: number;
-    }
-  | {
-      channel: "atelier-sandbox";
-      nonce: string;
-      type: "capture_response";
-      requestId: string;
-      dataUrl?: string;
-      error?: string;
-    }
-  | {
-      channel: "atelier-sandbox";
-      nonce: string;
       type: "picture";
       theme: "light" | "dark";
       bytes: ArrayBuffer;
@@ -152,59 +143,20 @@ export type SandboxToHostMessage =
       /** The page may still have been loading, so another picture may follow. */
       isDraft: boolean;
     };
+export type SandboxToHostMessage = { channel: "atelier-sandbox"; nonce: string } & SandboxToHostPayload;
 
-export type HostToSandboxMessage =
-  | {
-      channel: "atelier-host";
-      nonce: string;
-      type: "kv_response";
-      requestId: string;
-      ok: boolean;
-      result?: unknown;
-      error?: string;
-    }
-  | {
-      channel: "atelier-host";
-      nonce: string;
-      type: "set_theme";
-      theme: "light" | "dark";
-    }
-  | {
-      channel: "atelier-host";
-      nonce: string;
-      type: "set_annotate_mode";
-      enabled: boolean;
-    }
-  | {
-      channel: "atelier-host";
-      nonce: string;
-      type: "highlight_anchor";
-      anchor: AnnotationAnchor | null;
-    }
-  | {
-      channel: "atelier-host";
-      nonce: string;
-      type: "sync_pins";
-      pins: SandboxPinItem[];
-    }
-  | {
-      channel: "atelier-host";
-      nonce: string;
-      type: "set_chrome_inset";
-      topPx: number;
-    }
-  | {
-      channel: "atelier-host";
-      nonce: string;
-      type: "set_slide";
-      slideIndex: number;
-    }
-  | {
-      channel: "atelier-host";
-      nonce: string;
-      type: "capture_request";
-      requestId: string;
-    };
+/** What the host tells a sandboxed page. */
+export type HostToSandboxPayload =
+  | { type: "kv_response"; requestId: string; ok: boolean; result?: unknown; error?: string }
+  | { type: "set_theme"; theme: "light" | "dark" }
+  | { type: "set_annotate_mode"; enabled: boolean }
+  | { type: "highlight_anchor"; anchor: AnnotationAnchor | null }
+  | { type: "sync_pins"; pins: SandboxPinItem[] }
+  | { type: "set_chrome_inset"; topPx: number }
+  /** Answered with `settled`. */
+  | { type: "go_to"; hash: string; place: PagePlace | null }
+  | { type: "capture_request"; requestId: string };
+export type HostToSandboxMessage = { channel: "atelier-host"; nonce: string } & HostToSandboxPayload;
 
 /** `GET /api/backups`. Backups are optional, so most fields exist only once they are turned on. */
 export type BackupStatus =

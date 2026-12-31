@@ -14,11 +14,13 @@ import { markdown } from "@codemirror/lang-markdown";
 import { yCollab } from "y-codemirror.next";
 import { Plus, Save, Trash2 } from "lucide-react";
 import { fileDropExtension, type FileInserter } from "../lib/fileDrop.js";
-import { captureEditorAnchor, scrollEditorToAnchor } from "../lib/editorAnchor.js";
+import { openEditorAt, type EditorPlace } from "../lib/editorAnchor.js";
 import { MOD } from "../lib/format.js";
-import type { ReadingAnchor } from "../lib/readingAnchor.js";
+import { lastPlace, savePlace } from "../lib/places.js";
+import type { ReadingAnchor, ReadingPlace } from "../lib/readingAnchor.js";
 
 interface CollabEditorProps {
+  artifactId: string;
   filePaths: string[];
   activeFile: string;
   theme: "light" | "dark";
@@ -36,7 +38,7 @@ interface CollabEditorProps {
   onLocationChange?: (loc: { line: number }) => void;
   jumpToLine?: { line: number; nonce: number } | null;
   initialAnchor?: ReadingAnchor | null;
-  onRegisterAnchorCapture?: (fn: (() => Omit<ReadingAnchor, "nonce"> | null) | null) => void;
+  onRegisterAnchorCapture?: (fn: (() => ReadingPlace | null) | null) => void;
   saving?: boolean;
   dirty?: boolean;
 }
@@ -79,6 +81,7 @@ function langExtensionFor(filePath: string) {
 }
 
 export const CollabEditor: React.FC<CollabEditorProps> = ({
+  artifactId,
   filePaths,
   activeFile,
   theme,
@@ -113,7 +116,8 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
   const lastLineRef = useRef(0);
   const initialAnchorRef = useRef<ReadingAnchor | null>(initialAnchor);
   initialAnchorRef.current = initialAnchor;
-  const restoredAnchorNonceRef = useRef<number>(0);
+  const usedAnchorRef = useRef(0);
+  const placeRef = useRef<EditorPlace | null>(null);
 
   const [addingFile, setAddingFile] = useState(false);
   const [newFileName, setNewFileName] = useState("");
@@ -155,101 +159,81 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
   );
 
   useEffect(() => {
-    if (!hostRef.current) return;
+    // The live text is there once the first sync is done.
+    if (!hostRef.current || (!isReadOnly && !ytext)) return;
 
-    // Historical / read-only view
-    if (isReadOnly) {
-      const state = EditorState.create({
-        doc: readOnlyContent,
-        extensions: [
-          basicSetup,
-          EditorView.lineWrapping,
-          EditorState.readOnly.of(true),
-          langExtensionFor(activeFile),
-          themeComp.current.of(themeExt),
-        ],
-      });
-      const view = new EditorView({ state, parent: hostRef.current });
-      viewRef.current = view;
-      return () => {
-        view.destroy();
-        viewRef.current = null;
-      };
-    }
-
-    // Live Yjs collaborative view (waits cleanly for WS init sync; never mutates Y.Doc on render!)
-    if (!ytext) return;
-
-    const undoManager = new Y.UndoManager(ytext);
+    const undoManager = ytext && new Y.UndoManager(ytext);
     const state = EditorState.create({
-      doc: ytext.toString(),
+      doc: ytext ? ytext.toString() : readOnlyContent,
       extensions: [
         basicSetup,
         EditorView.lineWrapping,
-        fileDropExtension(() => insertFilesRef.current),
         langExtensionFor(activeFile),
         themeComp.current.of(themeExt),
-        yCollab(ytext, awareness, { undoManager }),
-        EditorView.updateListener.of((update) => {
-          if (update.selectionSet || update.docChanged) {
-            const ln = update.state.doc.lineAt(update.state.selection.main.head).number;
-            if (ln !== lastLineRef.current) {
-              lastLineRef.current = ln;
-              locRef.current?.({ line: ln });
-            }
-          }
-        }),
-        keymap.of([
-          {
-            key: "Mod-s",
-            run: () => {
-              saveRef.current();
-              return true;
-            },
-          },
-        ]),
+        ytext && undoManager
+          ? [
+              fileDropExtension(() => insertFilesRef.current),
+              yCollab(ytext, awareness, { undoManager }),
+              EditorView.updateListener.of((update) => {
+                if (update.selectionSet || update.docChanged) {
+                  const ln = update.state.doc.lineAt(update.state.selection.main.head).number;
+                  if (ln !== lastLineRef.current) {
+                    lastLineRef.current = ln;
+                    locRef.current?.({ line: ln });
+                  }
+                }
+              }),
+              keymap.of([
+                {
+                  key: "Mod-s",
+                  run: () => {
+                    saveRef.current();
+                    return true;
+                  },
+                },
+              ]),
+            ]
+          : EditorState.readOnly.of(true),
       ],
     });
 
     const view = new EditorView({ state, parent: hostRef.current });
     viewRef.current = view;
     const scroller = view.scrollDOM;
-    let suppressChromeUntil = 0;
-    const onScroll = () =>
-      scrollRef.current?.(
-        scroller.scrollTop,
-        Math.max(0, scroller.scrollHeight - scroller.clientHeight),
-        Date.now() < suppressChromeUntil
-      );
+
+    const subject = `source:${artifactId}:${activeFile}`;
+    const anchor = initialAnchorRef.current;
+    let silentUntil = 0;
+    const place = openEditorAt(
+      view,
+      (anchor?.nonce !== usedAnchorRef.current && anchor) || lastPlace<ReadingPlace>(subject),
+      24,
+      () => (silentUntil = Date.now() + 350)
+    );
+    if (anchor) usedAnchorRef.current = anchor.nonce;
+    placeRef.current = place;
+
+    let saveTimer = 0;
+    const onScroll = () => {
+      const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      scrollRef.current?.(scroller.scrollTop, max, Date.now() < silentUntil);
+      saveTimer ||= window.setTimeout(() => {
+        saveTimer = 0;
+        savePlace(subject, place.capture());
+      }, 200);
+    };
     scroller.addEventListener("scroll", onScroll, { passive: true });
 
-    // Restore reading position cleanly when switching from Reading / Live Edit -> Raw
-    let restoreRaf = 0;
-    let restoreTimer: ReturnType<typeof setTimeout> | null = null;
-    const anchor = initialAnchorRef.current;
-    if (anchor && anchor.nonce > 0 && anchor.nonce !== restoredAnchorNonceRef.current) {
-      restoredAnchorNonceRef.current = anchor.nonce;
-      suppressChromeUntil = Date.now() + 500;
-      const scrollToAnchor = () => {
-        if (!viewRef.current) return;
-        suppressChromeUntil = Date.now() + 350;
-        scrollEditorToAnchor(view, anchor, 24);
-      };
-      restoreRaf = requestAnimationFrame(() => {
-        scrollToAnchor();
-        restoreTimer = setTimeout(scrollToAnchor, 120);
-      });
-    }
-
     return () => {
-      if (restoreRaf) cancelAnimationFrame(restoreRaf);
-      if (restoreTimer) clearTimeout(restoreTimer);
+      clearTimeout(saveTimer);
+      place.release();
+      placeRef.current = null;
       scroller.removeEventListener("scroll", onScroll);
       view.destroy();
       viewRef.current = null;
-      undoManager.destroy();
+      undoManager?.destroy();
     };
-  }, [activeFile, ytext, awareness, isReadOnly, readOnlyContent]);
+  }, [artifactId, activeFile, ytext, awareness, isReadOnly, readOnlyContent]);
 
   // A new editor would lose the cursor, the place and the undo history.
   useEffect(() => {
@@ -258,11 +242,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
 
   useEffect(() => {
     if (!onRegisterAnchorCapture) return;
-    onRegisterAnchorCapture(() => {
-      const view = viewRef.current;
-      if (!view) return null;
-      return captureEditorAnchor(view, 24);
-    });
+    onRegisterAnchorCapture(() => placeRef.current?.capture() ?? null);
     return () => onRegisterAnchorCapture(null);
   }, [onRegisterAnchorCapture]);
 

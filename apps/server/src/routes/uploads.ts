@@ -1,6 +1,4 @@
-import { extname } from "node:path";
 import { unzipSync } from "fflate";
-import type { ArtifactKind } from "@atelier/shared";
 
 /** Whole-folder uploads: `zip -qr - . | curl --data-binary @- -H "content-type: application/zip"`. */
 const MAX_ZIP_ENTRIES = 2000;
@@ -31,31 +29,6 @@ export function decodeText(bytes: Uint8Array): string | null {
   } catch {
     return null;
   }
-}
-
-const KIND_BY_EXT: Record<string, ArtifactKind> = {
-  ".html": "html",
-  ".htm": "html",
-  ".md": "markdown",
-  ".mdx": "markdown",
-  ".tsx": "react",
-  ".jsx": "react",
-  ".svg": "svg",
-  ".mmd": "mermaid",
-};
-const ENTRY_NAMES = ["index.html", "App.tsx", "App.jsx", "Scene.tsx", "slides.md", "index.md", "README.md"];
-
-/** Picks what to open first, and the kind that goes with it, from the names of uploaded files. */
-export function inferEntry(paths: string[], kind?: ArtifactKind): { entryFile: string; kind: ArtifactKind } | null {
-  const fits = (path: string) => {
-    const natural = KIND_BY_EXT[extname(path).toLowerCase()];
-    if (!natural) return false;
-    if (!kind || kind === natural) return true;
-    return (kind === "deck" && natural !== "svg" && natural !== "mermaid" && natural !== "html") || (kind === "3d" && natural === "react");
-  };
-  const entryFile = ENTRY_NAMES.find((n) => paths.includes(n) && fits(n)) ?? paths.find(fits) ?? (kind ? paths[0] : undefined);
-  if (!entryFile) return null;
-  return { entryFile, kind: kind ?? KIND_BY_EXT[extname(entryFile).toLowerCase()]! };
 }
 
 /**

@@ -15,13 +15,17 @@ bun run dev
 
 ## Verification Before Opening a PR
 
-All pull requests run CI (`Typecheck, Test & Build` + `Docker Build & Smoke Test`). Run these locally first:
+All pull requests run CI. Run these locally first:
 
 ```bash
 bun run typecheck
 bun test
 bun run build
+bunx playwright install   # once
+bun run test:browsers     # add `--project firefox` for one browser, `-g "passage"` for some tests
 ```
+
+The browser tests in `e2e/` run the built app in Chromium, Firefox and WebKit. They stand for what a reader or an author would notice: the passage stays where it was, nothing typed gets lost, artifacts work as they do outside Atelier. A failed run leaves a trace in `test-results/` that `bunx playwright show-trace` opens.
 
 ## Architecture Principles
 

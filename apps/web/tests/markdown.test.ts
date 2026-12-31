@@ -29,13 +29,27 @@ test("findTaskMarks finds every task marker and skips fenced code", () => {
   expect(findTaskMarks(src).map((i) => src.slice(i - 1, i + 2))).toEqual(["[ ]", "[x]", "[X]"]);
 });
 
-test("urlResolver matches assets and shared files, and nothing else", () => {
-  const resolve = urlResolver([{ filename: "my chart.png", url: "/blob/1" }], [{ path: "img/a.png", url: "/blob/2" }]);
+test("urlResolver finds the other files, assets and shared files, and nothing else", () => {
+  const resolve = urlResolver({
+    files: { "index.md": "# Doc", "img/logo.svg": "<svg/>", "data/table.csv": "a,ü" },
+    entryFile: "index.md",
+    assets: [{ filename: "my chart.png", url: "/blob/1" }],
+    projectFiles: [{ path: "img/a.png", url: "/blob/2" }],
+  });
   expect(resolve("my%20chart.png")).toBe("/blob/1");
   expect(resolve("./assets/my chart.png")).toBe("/blob/1");
+  expect(resolve("img/my chart.png")).toBe("/blob/1");
   expect(resolve("@project/img/a.png")).toBe("/blob/2");
-  expect(resolve("https://x.test/a.png")).toBeNull();
-  expect(resolve("100%.png")).toBeNull();
+  expect(resolve("/img/logo.svg?v=2")).toBe("data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E");
+  expect(resolve("data/table.csv")).toBe("data:text/plain;charset=utf-8,a%2C%C3%BC");
+  for (const other of ["https://x.test/a.png", "100%.png", "#part", "", "index.md", "@project/logo.svg", "constructor"]) {
+    expect(resolve(other)).toBeNull();
+  }
+
+  // The link gives the name to download it under, as its address has none.
+  expect(renderUnsanitizedMarkdown("[Data](data/table.csv)", { resolveUrl: resolve })).toContain(
+    'href="data:text/plain;charset=utf-8,a%2C%C3%BC" download="table.csv">Data</a>'
+  );
 });
 
 test("every rendered block carries the source line it starts on", () => {

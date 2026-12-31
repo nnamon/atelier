@@ -31,18 +31,22 @@ import { api } from "../lib/api.js";
 import { actorInitials, shortActorLabel } from "../lib/actor.js";
 import { copyText } from "../lib/clipboard.js";
 import type { CollabTrouble } from "../lib/collabSession.js";
+import { commentDraft, hasDraft, useDraft } from "../lib/drafts.js";
 import { markdownReference, uniqueFilename } from "../lib/fileDrop.js";
 import { errorMessage, MOD } from "../lib/format.js";
+import { keepKeyboard } from "../lib/keyboard.js";
 import { findTaskMarks, urlResolver } from "../lib/markdown.js";
 import { goBack, Link, navigate, projectPath, studioPath } from "../lib/nav.js";
 import { setPageCommands, type PaletteCommand } from "../lib/overlays.js";
 import { lazyPart } from "../lib/parts.js";
+import { placeOfStep, useSlide } from "../lib/places.js";
 import { usePref } from "../lib/prefs.js";
 import { useServerData } from "../lib/serverData.js";
 import { useCollabRoom } from "../lib/useCollab.js";
+import { usePageBar } from "../lib/usePageBar.js";
+import { useReadingPlace } from "../lib/useReadingPlace.js";
 import { useScrollChrome } from "../lib/useScrollChrome.js";
 import { useWorkspace } from "../lib/workspace.js";
-import type { ReadingAnchor } from "../lib/readingAnchor.js";
 import { Centered, Dialog, isDialogOpen, Menu, toast, Unreachable, type MenuItem } from "../components/ui.js";
 import { MoveToProjectDialog } from "../components/workspace/ArtifactItems.js";
 import { ShareDialog } from "../components/studio/ShareDialog.js";
@@ -136,11 +140,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   } | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
-  const [slideIndex, setSlideIndex] = useState(0);
+  const [slideIndex, setSlideIndex] = useSlide(idOrSlug);
 
   const [annotateMode, setAnnotateMode] = useState(false);
-  const [pendingAnchor, setPendingAnchor] = useState<AnnotationAnchor | null>(null);
-  const [quickPinBody, setQuickPinBody] = useState("");
+  const [pendingAnchor, setPendingAnchor] = useDraft<AnnotationAnchor | null>(`pin:${idOrSlug}`, null);
+  const [quickPinBody, setQuickPinBody] = useDraft(`pin-text:${idOrSlug}`, "");
   const [quickPinBusy, setQuickPinBusy] = useState(false);
   const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
   const [focusNonce, setFocusNonce] = useState(0);
@@ -156,53 +160,51 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const [moving, setMoving] = useState(false);
   const [headings, setHeadings] = useState<Heading[]>([]);
   const [outlineOpen, setOutlineOpen] = useState(false);
-  const [jumpToHeading, setJumpToHeading] = useState<{ slug: string; nonce: number } | null>(null);
 
   const [followingActorId, setFollowingActorId] = useState<string | null>(null);
   const [jumpToLine, setJumpToLine] = useState<{ line: number; nonce: number } | null>(null);
-  const [readingAnchor, setReadingAnchor] = useState<ReadingAnchor | null>(null);
   const [showPointers, setShowPointers] = useState(true);
   const [presenceOpen, setPresenceOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
 
   const sandboxRef = useRef<SandboxHandle>(null);
   const diagramRef = useRef<DiagramHandle>(null);
-  const anchorCaptureFnRef = useRef<(() => Omit<ReadingAnchor, "nonce"> | null) | null>(null);
-  const anchorNonceRef = useRef(0);
   /** Artifact whose arrival state (panel, linked thread) has been applied. */
   const openedFor = useRef<string | null>(null);
 
-  const registerAnchorCapture = useCallback(
-    (fn: (() => Omit<ReadingAnchor, "nonce"> | null) | null) => {
-      anchorCaptureFnRef.current = fn;
-    },
-    []
-  );
+  const isMarkdown = artifact?.kind === "markdown";
+  const isMarkdownDeck = artifact?.kind === "deck" && !/\.(tsx|ts|jsx|js)$/i.test(artifact.entryFile);
+  const isDiagram = artifact?.kind === "mermaid" || artifact?.kind === "svg";
+  const isWebPage = artifact !== null && !isMarkdown && !isMarkdownDeck && !isDiagram;
 
-  const captureReadingAnchor = useCallback(() => {
-    const snap = anchorCaptureFnRef.current?.();
-    if (!snap) return;
-    anchorNonceRef.current += 1;
-    setReadingAnchor({ ...snap, nonce: anchorNonceRef.current });
-  }, []);
+  const reading = useReadingPlace(isMarkdown ? artifact.id : null);
+  const { carryOver, onScroll: rememberPlace } = reading;
 
   const switchViewMode = useCallback(
     (next: ViewMode | ((prev: ViewMode) => ViewMode)) => {
-      captureReadingAnchor();
+      carryOver();
       setDiffRange(null);
       setViewMode(next);
     },
-    [captureReadingAnchor]
+    [carryOver]
   );
 
-  const toggleMarkdownEditMode = useCallback(
-    (next?: boolean) => {
-      captureReadingAnchor();
-      setDiffRange(null);
-      setMarkdownEditMode((prev) => (next !== undefined ? next : !prev));
-    },
-    [captureReadingAnchor]
-  );
+  const toggleMarkdownEditMode = useCallback(() => {
+    carryOver();
+    setDiffRange(null);
+    setMarkdownEditMode((prev) => !prev);
+  }, [carryOver]);
+
+  const showChanges = (from: number, to: number) => {
+    carryOver();
+    setDiffRange({ from, to });
+  };
+
+  const showStage = !diffRange && viewMode !== "source";
+  /** Brings the artifact itself on screen, instead of only its source or its changes. */
+  const showArtifact = useCallback(() => {
+    if (!showStage) switchViewMode((mode) => (mode === "source" ? "preview" : mode));
+  }, [showStage, switchViewMode]);
 
   // Reset transient state cleanly when switching between artifacts
   useEffect(() => {
@@ -213,10 +215,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     setCustomDiff(null);
     setDiffError(null);
     setMarkdownEditMode(false);
-    setReadingAnchor(null);
-    setSlideIndex(0);
     setAnnotateMode(false);
-    setPendingAnchor(null);
     setActiveAnnotationId(null);
     setFollowingActorId(null);
     setJumpToLine(null);
@@ -236,11 +235,12 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     const linked = threadId && annotations.some((a) => a.id === threadId) ? threadId : null;
     if (linked) {
       setActiveAnnotationId(linked);
-      setFocusNonce((n) => n + 1);
+      // After a reload somebody may be reading elsewhere by now.
+      if (placeOfStep(artifact.id) === undefined) setFocusNonce((n) => n + 1);
     }
-    const hasOpen = annotations.some((a) => a.status === "open");
+    const hasComments = annotations.some((a) => a.status === "open") || hasDraft(commentDraft(artifact.id));
     setInspectorTab("comments");
-    setRailOpen(isDesktop && (Boolean(linked) || railPref === "open" || (railPref === "auto" && hasOpen)));
+    setRailOpen(isDesktop && (Boolean(linked) || railPref === "open" || (railPref === "auto" && hasComments)));
   }, [artifact?.id, idOrSlug]);
 
   /** Shows a past version, or the live text. */
@@ -248,15 +248,21 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     async (version?: number) => {
       wantedVersion.current = version;
       setDiffRange(null);
-      if (version === undefined) return setPast(null);
+      // The live editor can't show the past.
+      if (version === undefined) {
+        if (markdownEditMode) carryOver();
+        return setPast(null);
+      }
       try {
         const { artifact: then } = await api.getArtifact(idOrSlug, version);
-        if (wantedVersion.current === version) setPast({ version, files: then.files });
+        if (wantedVersion.current !== version) return;
+        if (markdownEditMode) carryOver();
+        setPast({ version, files: then.files });
       } catch (err) {
         toast(errorMessage(err, `Could not open v${version}`), { error: true });
       }
     },
-    [idOrSlug]
+    [idOrSlug, markdownEditMode, carryOver]
   );
 
   // Fetch exact revision diff whenever user opens or changes the Quip Redline Diff range
@@ -420,25 +426,23 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       if (e.key === "Escape") {
         setAnnotateMode(false);
         setPendingAnchor(null);
-        setQuickPinBody("");
         setShareOpen(false);
         setPresenceOpen(false);
       } else if (e.key.toLowerCase() === "a") {
-        if (viewMode === "source") setViewMode("preview");
+        showArtifact();
         setAnnotateMode((v) => !v);
       } else if (e.key.toLowerCase() === "r") {
         toggleRail();
       } else if (e.key.toLowerCase() === "c") {
         switchViewMode((m) => (m === "source" ? "preview" : "source"));
-      } else if (e.key.toLowerCase() === "e" && artifact?.kind === "markdown" && !isHistorical) {
-        captureReadingAnchor();
-        setViewMode("preview");
+      } else if (e.key.toLowerCase() === "e" && isMarkdown && !isHistorical) {
+        switchViewMode("preview");
         setMarkdownEditMode((v) => !v);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleSaveCheckpoint, viewMode, artifact?.kind, isHistorical, switchViewMode, captureReadingAnchor, toggleRail]);
+  }, [handleSaveCheckpoint, isMarkdown, isHistorical, switchViewMode, showArtifact, toggleRail]);
 
   const filePaths = useMemo(() => Object.keys(files).sort(), [files]);
 
@@ -455,15 +459,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const isDirty = !isHistorical && collab.hasUnsaved;
   const currentEntryContent = (artifact && files[artifact.entryFile]) ?? "";
 
-  const isMarkdown = artifact?.kind === "markdown";
-  const isMarkdownDeck =
-    artifact?.kind === "deck" && !/\.(tsx|ts|jsx|js)$/i.test(artifact.entryFile);
-  const isDiagram = artifact?.kind === "mermaid" || artifact?.kind === "svg";
-
   const handlePickAnchor = useCallback(
     (anchor: AnnotationAnchor) => {
       setPendingAnchor(anchor);
-      setQuickPinBody("");
       setAnnotateMode(false);
       // On Desktop, open the side-by-side docked Inspector rail (doesn't cover content);
       // on Phone / Side-Browser / Tablet, use the compact non-blocking Quick Pin sheet instead of full-screen drawer!
@@ -496,15 +494,15 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     }
   }, [artifact?.id, pendingAnchor, quickPinBody, quickPinBusy, collab.localActorLabel, refresh]);
 
-  const handleFocusAnnotation = useCallback((ann: AnnotationThread) => {
+  const handleFocusAnnotation = (ann: AnnotationThread) => {
     setActiveAnnotationId(ann.id);
     setFocusNonce((n) => n + 1);
-    setViewMode((m) => (m === "source" ? "preview" : m));
+    showArtifact();
     if (ann.anchor.slideIndex !== undefined) {
       setSlideIndex(ann.anchor.slideIndex);
     }
     sandboxRef.current?.highlightAnchor(ann.anchor);
-  }, []);
+  };
 
   const handleCapturePng = async () => {
     if (!artifact) return;
@@ -555,8 +553,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   };
 
   const resolveUrl = useMemo(
-    () => urlResolver(artifact?.assets ?? [], artifact?.projectFiles ?? []),
-    [artifact?.assets, artifact?.projectFiles]
+    () => (artifact ? urlResolver(past ? { ...artifact, files: past.files } : artifact) : undefined),
+    [past, artifact?.files, artifact?.assets, artifact?.projectFiles]
   );
 
   const insertFiles = useCallback(
@@ -601,23 +599,17 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   );
 
   const showQuickPinSheet = Boolean(pendingAnchor && !isDesktop && !railOpen);
-  const isObsidianReader = Boolean(isMarkdown && viewMode === "preview");
-  const isScrollableSandbox = Boolean(
-    (artifact?.kind === "html" || artifact?.kind === "react") && viewMode === "preview"
-  );
 
-  // Use zero-reflow GPU transform overlays for ALL auto-hiding chrome (Obsidian Markdown + scrollable HTML/React).
-  // Annotate mode pins the overlay visible via useScrollChrome without changing layout geometry (0px shift!).
-  const floatingChrome =
-    (isObsidianReader || isScrollableSandbox) &&
-    !followedActor &&
-    !isHistorical &&
-    !diffRange &&
-    !(railOpen && isDesktop);
+  // The bars float over what is read and slide away while scrolling.
+  // Annotate mode pins them via useScrollChrome without changing layout geometry (0px shift!).
+  const isReading = viewMode === "preview" && !diffRange;
+  const mayFloat = isReading && !followedActor && !isHistorical && !(railOpen && isDesktop);
+  const pageBar = usePageBar(isWebPage && mayFloat);
+  const floatingChrome = isWebPage ? isReading && pageBar.isFloating : isMarkdown && mayFloat;
 
   // Auto-hide overlay top & bottom bars when scrolling down to read distraction-free
   // MUST be called unconditionally before any early returns (Rules of Hooks!)
-  const { chromeVisible, reportScroll } = useScrollChrome({
+  const { chromeVisible, reportScroll, reveal } = useScrollChrome({
     pinned:
       !floatingChrome ||
       annotateMode ||
@@ -629,6 +621,14 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       Boolean(followedActor),
     resetKey: `${idOrSlug}:${viewMode}`,
   });
+
+  const handleReadingScroll = useCallback(
+    (scrollTop: number, maxScrollTop?: number, silent?: boolean) => {
+      reportScroll(scrollTop, maxScrollTop, silent);
+      rememberPlace();
+    },
+    [reportScroll, rememberPlace]
+  );
 
   const copyLink = async (path: string) => {
     const ok = await copyText(location.origin + path);
@@ -690,7 +690,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 label: "Print or save as PDF",
                 icon: <Printer size={13} />,
                 onSelect: () => {
-                  setViewMode("preview");
+                  switchViewMode("preview");
                   setMarkdownEditMode(false);
                   // One frame for the printable view to mount.
                   setTimeout(() => window.print(), 120);
@@ -723,7 +723,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           id: `heading:${i}`,
           section: "On this page",
           label: h.text,
-          run: () => setJumpToHeading({ slug: h.slug, nonce: Date.now() }),
+          run: () => reading.jump(h.slug),
         }))
       : []),
   ];
@@ -774,8 +774,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   const openCommentCount = annotations.filter((a) => a.status === "open").length;
   const projectName = workspace.projects.find((p) => p.slug === artifact.project)?.name ?? artifact.project;
-  const showEditor = viewMode === "source" || viewMode === "split";
-  const showStage = viewMode === "preview" || viewMode === "split";
+  const showEditor = !diffRange && viewMode !== "preview";
+  // Another view of the document. Any other file has a place of its own.
+  const isDocumentSource = isMarkdown && activeFile === artifact.entryFile;
 
   const renderInspector = () => {
     // A drawer covers the document, so anything that shows something in the document closes it.
@@ -810,7 +811,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           reveal();
         }}
         onCompareVersions={(from, to) => {
-          setDiffRange({ from, to });
+          showChanges(from, to);
           reveal();
         }}
         activeDiffRange={diffRange}
@@ -851,8 +852,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               focusNonce={focusNonce}
               remotePresence={remotePresence}
               jumpToLine={jumpToLine}
-              initialAnchor={readingAnchor}
-              onRegisterAnchorCapture={registerAnchorCapture}
+              initialAnchor={reading.anchor}
+              onRegisterAnchorCapture={reading.registerCapture}
               onLocationChange={({ line, section }) =>
                 collab.sendPresence({
                   activeLine: line,
@@ -869,7 +870,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 setInspectorTab("comments");
                 setRailOpen(true);
               }}
-              onScrollTop={reportScroll}
+              onScrollTop={handleReadingScroll}
               floatingHeader={floatingChrome}
             />
           </React.Suspense>
@@ -888,8 +889,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           activeAnnotationId={activeAnnotationId}
           focusNonce={focusNonce}
           jumpToLine={jumpToLine}
-          initialAnchor={readingAnchor}
-          onRegisterAnchorCapture={viewMode === "preview" ? registerAnchorCapture : undefined}
+          initialAnchor={reading.anchor}
+          onRegisterAnchorCapture={reading.registerCapture}
           floatingHeader={floatingChrome && viewMode === "preview"}
           onPickAnchor={handlePickAnchor}
           onSelectAnnotation={(id) => {
@@ -898,11 +899,12 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             setInspectorTab("comments");
             setRailOpen(true);
           }}
-          onScrollTop={reportScroll}
+          onScrollTop={handleReadingScroll}
           resolveUrl={resolveUrl}
           onToggleTask={isHistorical ? undefined : toggleTask}
           onHeadings={setHeadings}
-          jumpToHeading={jumpToHeading}
+          part={reading.part}
+          onJump={reading.jump}
           onLocationChange={({ line, section }) =>
             collab.sendPresence({
               activeLine: line,
@@ -966,10 +968,12 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     return (
       <SandboxView
         ref={sandboxRef}
-        artifactIdOrSlug={artifact.id}
+        artifactId={artifact.id}
         files={files}
+        saved={artifact}
         version={past?.version}
         theme={theme}
+        isHidden={!showStage}
         annotateMode={annotateMode}
         showPointers={showPointers}
         annotations={annotations}
@@ -984,8 +988,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         }}
         onPointerMove={(pointerPct) => collab.sendPresence({ pointerPct })}
         onScrollTop={reportScroll}
-        topInsetPx={floatingChrome && isScrollableSandbox ? 40 : 0}
+        onTopEdge={reveal}
         onKvMutated={refresh}
+        {...pageBar.page}
       />
     );
   };
@@ -995,6 +1000,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       {/* Top Swiss Pure Hairline Bar — pure GPU overlay slide when auto-hiding (0px layout shift), static in-flow when pinned */}
       <header
         data-noprint
+        onMouseDown={keepKeyboard}
         style={floatingChrome ? { top: "env(safe-area-inset-top, 0px)" } : undefined}
         className={`${
           floatingChrome
@@ -1243,7 +1249,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 type="button"
                 data-active={annotateMode}
                 onClick={() => {
-                  if (viewMode === "source") switchViewMode("preview");
+                  showArtifact();
                   setAnnotateMode((v) => !v);
                 }}
                 className={`sp-btn sp-btn-ghost ${isCompactEmbed ? "!px-1.5 !py-1.5" : "!py-1.5"}`}
@@ -1330,10 +1336,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => {
-                const from = Math.max(0, past.version - 1);
-                setDiffRange({ from, to: past.version });
-              }}
+              onClick={() => showChanges(Math.max(0, past.version - 1), past.version)}
               className="sp-btn sp-btn-ghost !py-1 !px-2 !text-[11px]"
             >
               Show changes
@@ -1358,8 +1361,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
       {/* Main Edge-to-Edge Workspace (ZERO outer padding; persistent CollabEditor across Split/Source!) */}
       <div className="relative flex-1 min-h-0 flex overflow-hidden">
-        <div className="flex-1 min-w-0 h-full flex overflow-hidden">
-          {diffRange ? (
+        <div className="relative flex-1 min-w-0 h-full flex overflow-hidden">
+          {diffRange && (
             <React.Suspense fallback={null}>
             <RevisionDiffView
               artifact={artifact}
@@ -1376,57 +1379,69 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               resolveUrl={resolveUrl}
             />
             </React.Suspense>
-          ) : (
-            <>
-              {showEditor && (
-                <div
-                  className={`h-full min-w-0 overflow-hidden ${
-                    viewMode === "split" ? "w-1/2 border-r border-[var(--border)]" : "w-full"
-                  }`}
-                >
-                  <React.Suspense
-                    fallback={
-                      <div className="w-full h-full flex items-center justify-center mono text-xs text-[var(--fg-muted)]">
-                        Loading editor…
-                      </div>
-                    }
-                  >
-                    <CollabEditor
-                      filePaths={filePaths}
-                      activeFile={activeFile}
-                      theme={theme}
-                      readOnlyContent={isHistorical ? (files[activeFile] ?? "") : undefined}
-                      synced={collab.isSynced}
-                      awareness={collab.awareness}
-                      onSelectFile={setSelectedFile}
-                      getYText={collab.getYText}
-                      onAddFile={collab.addFile}
-                      onDeleteFile={collab.deleteFile}
-                      onSaveCheckpoint={handleSaveCheckpoint}
-                      onInsertFiles={isMarkdown || isMarkdownDeck ? insertFiles : undefined}
-                      onScrollTop={reportScroll}
-                      onLocationChange={({ line }) =>
-                        collab.sendPresence({
-                          activeLine: line,
-                          status: `Editing ${activeFile} · L${line}`,
-                        })
-                      }
-                      jumpToLine={jumpToLine}
-                      initialAnchor={readingAnchor}
-                      onRegisterAnchorCapture={viewMode === "source" ? registerAnchorCapture : undefined}
-                      saving={saving}
-                      dirty={isDirty}
-                    />
-                  </React.Suspense>
-                </div>
-              )}
+          )}
 
-              {showStage && (
-                <div className={`h-full min-w-0 overflow-hidden ${viewMode === "split" ? "w-1/2" : "w-full"}`}>
-                  <React.Suspense fallback={null}>{renderPrimaryStage()}</React.Suspense>
-                </div>
-              )}
-            </>
+          {showEditor && (
+            <div
+              className={`h-full min-w-0 overflow-hidden ${
+                viewMode === "split" ? "w-1/2 border-r border-[var(--border)]" : "w-full"
+              }`}
+            >
+              <React.Suspense
+                fallback={
+                  <div className="w-full h-full flex items-center justify-center mono text-xs text-[var(--fg-muted)]">
+                    Loading editor…
+                  </div>
+                }
+              >
+                <CollabEditor
+                  artifactId={artifact.id}
+                  filePaths={filePaths}
+                  activeFile={activeFile}
+                  theme={theme}
+                  readOnlyContent={isHistorical ? (files[activeFile] ?? "") : undefined}
+                  synced={collab.isSynced}
+                  awareness={collab.awareness}
+                  onSelectFile={(path) => {
+                    carryOver();
+                    setSelectedFile(path);
+                  }}
+                  getYText={collab.getYText}
+                  onAddFile={collab.addFile}
+                  onDeleteFile={collab.deleteFile}
+                  onSaveCheckpoint={handleSaveCheckpoint}
+                  onInsertFiles={isMarkdown || isMarkdownDeck ? insertFiles : undefined}
+                  onScrollTop={handleReadingScroll}
+                  onLocationChange={({ line }) =>
+                    collab.sendPresence({
+                      activeLine: line,
+                      status: `Editing ${activeFile} · L${line}`,
+                    })
+                  }
+                  jumpToLine={jumpToLine}
+                  initialAnchor={isDocumentSource ? reading.anchor : null}
+                  onRegisterAnchorCapture={
+                    isDocumentSource && viewMode === "source" ? reading.registerCapture : undefined
+                  }
+                  saving={saving}
+                  dirty={isDirty}
+                />
+              </React.Suspense>
+            </div>
+          )}
+
+          {/* Pages and diagrams stay loaded behind the other views, or they would start over each time. */}
+          {(showStage || isWebPage || isDiagram) && (
+            <div
+              key={artifact.id}
+              className={
+                showStage
+                  ? `h-full min-w-0 overflow-hidden ${viewMode === "split" ? "w-1/2" : "w-full"}`
+                  : "absolute inset-0 invisible"
+              }
+            >
+              <React.Suspense fallback={null}>{renderPrimaryStage()}</React.Suspense>
+            </div>
           )}
         </div>
 
@@ -1443,12 +1458,12 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             className="absolute inset-0 z-30 flex justify-end bg-black/30"
             onClick={() => setRailOpen(false)}
           >
-            <div
+            <aside
               onClick={(e) => e.stopPropagation()}
               className="w-full sm:w-[340px] h-full border-l border-[var(--border)] bg-[var(--bg)]"
             >
               {renderInspector()}
-            </div>
+            </aside>
           </div>
         )}
       </div>
@@ -1506,7 +1521,6 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                     handleSubmitQuickPin();
                   } else if (e.key === "Escape") {
                     setPendingAnchor(null);
-                    setQuickPinBody("");
                   }
                 }}
                 placeholder={`Write a quick note on this pin… (${MOD}↵ to post)`}
@@ -1528,6 +1542,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       {isPhone && (
         <nav
           data-noprint
+          onMouseDown={keepKeyboard}
           className={`${
             floatingChrome
               ? `fixed bottom-0 left-0 right-0 z-20 transition-[transform,opacity] duration-200 ease-out will-change-transform ${
@@ -1593,7 +1608,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           <button
             type="button"
             onClick={() => {
-              setViewMode("preview");
+              showArtifact();
               setRailOpen(false);
               setAnnotateMode((v) => !v);
             }}
@@ -1815,7 +1830,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                 type="button"
                 onClick={() => {
                   setOutlineOpen(false);
-                  setJumpToHeading({ slug: h.slug, nonce: Date.now() });
+                  reading.jump(h.slug);
                 }}
                 style={{ paddingLeft: h.level * 14 }}
                 className="md-outline-item !text-[13.5px] !py-2"

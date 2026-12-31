@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Folder,
   House,
@@ -15,8 +15,10 @@ import {
 } from "lucide-react";
 import { MOD } from "../../lib/format.js";
 import { importFiles } from "../../lib/importFiles.js";
+import { stage, takeKeyboard } from "../../lib/keyboard.js";
 import { Link, navigate, projectPath, studioPath, useLocation, type WorkspaceView } from "../../lib/nav.js";
 import { openOverlay } from "../../lib/overlays.js";
+import { holdPlace, openingPlace, savePlace } from "../../lib/places.js";
 import { useWorkspace } from "../../lib/workspace.js";
 import { BackupLine } from "./Backups.js";
 import { BrandMark, Dialog, Kbd } from "../ui.js";
@@ -144,8 +146,6 @@ interface ShellProps extends AppChrome {
   children: React.ReactNode;
 }
 
-const scrollPositions = new Map<string, number>();
-
 /** Library frame: sidebar on wide screens, drawer behind a menu button on phones and side browsers. */
 export const Shell: React.FC<ShellProps> = ({ project, scrollKey, children, ...chrome }) => {
   const location = useLocation();
@@ -157,10 +157,15 @@ export const Shell: React.FC<ShellProps> = ({ project, scrollKey, children, ...c
 
   useEffect(() => setDrawer(false), [location]);
 
-  // Coming back from an artifact returns to the same spot in the list.
-  useEffect(() => {
-    if (loaded) mainRef.current!.scrollTop = scrollPositions.get(scrollKey) ?? 0;
-  }, [scrollKey, loaded]);
+  // Coming back from an artifact, or loading the page again, returns to the same spot in the list.
+  const subject = `list:${scrollKey}`;
+  useLayoutEffect(() => {
+    if (!loaded) return;
+    const main = mainRef.current!;
+    const top = openingPlace<number>(subject) ?? 0;
+    return holdPlace(main, main.firstElementChild!, () => (main.scrollTop = top));
+  }, [subject, location.step, loaded]);
+  useEffect(() => takeKeyboard(mainRef.current), [subject]);
 
   const handleDrop = async (e: React.DragEvent) => {
     dragDepth.current = 0;
@@ -227,9 +232,11 @@ export const Shell: React.FC<ShellProps> = ({ project, scrollKey, children, ...c
           </button>
         </header>
         <main
+          {...stage}
           ref={mainRef}
-          onScroll={(e) => scrollPositions.set(scrollKey, e.currentTarget.scrollTop)}
-          className="flex-1 min-h-0 overflow-y-auto pb-safe"
+          tabIndex={-1}
+          onScroll={(e) => savePlace(subject, e.currentTarget.scrollTop)}
+          className="flex-1 min-h-0 overflow-y-auto pb-safe outline-none"
         >
           <div className="max-w-[1240px] mx-auto px-4 sm:px-8 py-6 sm:py-9 flex flex-col gap-8">{children}</div>
         </main>

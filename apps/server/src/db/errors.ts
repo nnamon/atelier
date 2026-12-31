@@ -18,6 +18,19 @@ export class VersionConflictError extends ConflictError {
   }
 }
 
+/** An agent's update would undo what people changed, and nothing says that it knows. */
+export class OverwriteError extends ConflictError {
+  constructor(undone: string[], currentVersion: number) {
+    const more = undone.length > 5 ? ` and ${undone.length - 5} more` : "";
+    super(
+      `This would undo what people changed: ${undone.slice(0, 5).join(", ")}${more}. ` +
+        `Read v${currentVersion} and keep them, or patch only the passages you want to change. ` +
+        `If they are meant to go, send this again with ifVersion ${currentVersion}.`
+    );
+    this.name = "OverwriteError";
+  }
+}
+
 export class PatchConflictError extends Error {
   constructor(
     message: string,
