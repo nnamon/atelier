@@ -2,6 +2,7 @@ import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { CreateProjectInputSchema, UpdateProjectInputSchema, type ProjectFile } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
+import { syncBlobs } from "../db/blobs.js";
 import { ConflictError, describeError } from "../db/errors.js";
 import type { AtelierRepository } from "../db/repository.js";
 import type { ArtifactEventBus } from "../collab/events.js";
@@ -82,6 +83,7 @@ export function createProjectRouter(
       // There can be thousands, and others are waiting.
       await new Promise(setImmediate);
     }
+    await syncBlobs();
     if (files.length > 0) notifyFilesChanged(slug);
     if (failed.length > 0) {
       const [first] = failed;

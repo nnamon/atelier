@@ -1,4 +1,4 @@
-import { existsSync, statfsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import type { BackupStatus } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
 import type { RunSummary } from "./cli.js";
@@ -7,7 +7,6 @@ import type { SnapshotKind } from "./store.js";
 const CLI = new URL("./cli.ts", import.meta.url).pathname;
 const RUN_TIMEOUT_MS = 10 * 60_000;
 const UPGRADE_TIMEOUT_MS = 2 * 60_000;
-const LOW_DISK_BYTES = 1024 ** 3;
 
 function command(config: AtelierConfig, kind: SnapshotKind) {
   return {
@@ -92,7 +91,6 @@ export class BackupScheduler {
   status(): BackupStatus {
     const dir = this.config.backupDir;
     if (!dir) return { enabled: false };
-    const freeBytes = Math.min(freeSpace(this.config.dataDir), this.summary?.freeBytes ?? Infinity);
     return {
       enabled: true,
       running: this.running !== null,
@@ -103,17 +101,9 @@ export class BackupScheduler {
       oldestAt: this.summary?.oldestAt ?? null,
       folder: dir,
       intervalMinutes: this.config.backupIntervalMinutes,
-      freeBytes: Number.isFinite(freeBytes) ? freeBytes : null,
-      lowDisk: freeBytes < LOW_DISK_BYTES,
+      freeBytes: this.summary?.freeBytes ?? null,
+      lowDisk: this.summary?.lowDisk ?? false,
+      missing: this.summary?.missing ?? [],
     };
-  }
-}
-
-function freeSpace(path: string): number {
-  try {
-    const fs = statfsSync(path);
-    return fs.bavail * fs.bsize;
-  } catch {
-    return Infinity;
   }
 }

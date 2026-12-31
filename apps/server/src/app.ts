@@ -37,6 +37,8 @@ const MIME_BY_EXT: Record<string, string> = {
   ".wasm": "application/wasm",
 };
 
+const CLEAN_UP_MS = 60 * 60_000;
+
 const gzip = promisify(zlib.gzip);
 const COMPRESSIBLE = /^(text\/(?!event-stream)|application\/(javascript|json|manifest\+json)|image\/svg)/;
 
@@ -85,6 +87,18 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
   collab.onPresenceChange = () => events.pingWorkspace();
 
   const backups = new BackupScheduler(config, () => collab.flushAll());
+
+  const cleanUp = () => {
+    try {
+      repo.cleanUp();
+      events.cleanUp();
+    } catch (err) {
+      console.error("[atelier] could not clean up:", err);
+    }
+  };
+  cleanUp();
+  const cleaner = setInterval(cleanUp, CLEAN_UP_MS);
+  cleaner.unref?.();
 
   const app = new Hono();
   const NOT_FOUND = { error: "No such endpoint. The API reference is at GET /api/docs.", code: "NOT_FOUND" };
@@ -259,6 +273,7 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
     config,
     backups,
     close() {
+      clearInterval(cleaner);
       backups.stop();
       collab.dispose();
       repo.searchIndex.stop();

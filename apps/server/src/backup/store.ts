@@ -5,6 +5,7 @@ import {
   copyFileSync,
   existsSync,
   fsyncSync,
+  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -14,13 +15,16 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 
 /**
- * A backup folder holds `snapshots/<id>.db.gz`, one `snapshots/<id>.json` manifest per snapshot,
- * and `blobs/<sha256>` for uploaded files, which snapshots share. The manifest is written last, so
- * a snapshot without one was interrupted and is ignored.
+ * A backup folder holds `snapshots/<id>.slim.db.gz` and one `snapshots/<id>.json` manifest per snapshot. What takes the
+ * room is in `blobs`, once for all snapshots: uploaded files as `<sha256>` and the texts of all versions as `<sha256>.gz`.
+ * The manifest is written last, so a snapshot without one was interrupted and is ignored.
+ *
+ * Until 0.7.0 the database, then called `<id>.db.gz`, had its texts in it. Those versions don't find the new ones, which
+ * keeps them from restoring a library without any text.
  */
 export type SnapshotKind = "scheduled" | "manual" | "upgrade";
 
@@ -37,8 +41,10 @@ export interface SnapshotManifest {
   bytes: number;
   artifacts: number;
   blobs: Array<{ sha256: string; bytes: number }>;
-  /** Uploads the database mentions whose file was already gone from the data folder. */
-  missingBlobs: number;
+  /** The texts that are missing in the database file. Left out when it has them all. */
+  texts?: string[];
+  /** Uploads that are gone or damaged, and that no earlier snapshot has either, as `<artifact or project>/<file>`. */
+  missing?: string[];
 }
 
 export interface DataPaths {
@@ -54,9 +60,13 @@ const ID_PATTERN = /^\d{8}T\d{9}Z$/;
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const snapshotsDir = (dir: string) => join(dir, "snapshots");
-const dbFile = (dir: string, id: string) => join(snapshotsDir(dir), `${id}.db.gz`);
+const dbFile = (dir: string, { id, texts }: Pick<SnapshotManifest, "id" | "texts">) =>
+  join(snapshotsDir(dir), texts ? `${id}.slim.db.gz` : `${id}.db.gz`);
 const manifestFile = (dir: string, id: string) => join(snapshotsDir(dir), `${id}.json`);
 const tmpName = () => `${TMP_PREFIX}${randomBytes(6).toString("hex")}`;
+const textFile = (hash: string) => `${hash}.gz`;
+/** What a snapshot needs from `blobs`. */
+const sharedFiles = ({ blobs, texts = [] }: SnapshotManifest) => [...blobs.map((b) => b.sha256), ...texts.map(textFile)];
 
 /** Writes through a synced temporary file, so a crash never leaves half a file under the final name. */
 function writeAtomic(folder: string, name: string, bytes: Uint8Array): void {
@@ -73,6 +83,18 @@ function writeAtomic(folder: string, name: string, bytes: Uint8Array): void {
   } catch (err) {
     rmSync(tmp, { force: true });
     throw err;
+  }
+}
+
+const sizeOf = (path: string) => statSync(path, { throwIfNoEntry: false })?.size;
+
+/** Null if the file is gone or damaged. */
+function readIntact(path: string, hash: string): Buffer | null {
+  try {
+    const bytes = readFileSync(path);
+    return sha256(bytes) === hash ? bytes : null;
+  } catch {
+    return null;
   }
 }
 
@@ -106,43 +128,71 @@ export function readSnapshots(dir: string): { snapshots: SnapshotManifest[]; unr
 /** Database contents without the 100-byte header, whose change counters differ between equal copies. */
 const contentHashOf = (db: Uint8Array) => sha256(db.subarray(100));
 
-function inspectDatabase(path: string): { artifacts: number; blobs: string[] } {
+const tablesOf = (db: Database): Set<string> =>
+  new Set(db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name));
+
+const UPLOADS = {
+  previews: "SELECT sha256, NULL AS name FROM previews",
+  project_files: "SELECT sha256, slug || '/' || path AS name FROM project_files JOIN projects ON projects.id = project_id",
+  assets: "SELECT sha256, slug || '/' || filename AS name FROM assets JOIN artifacts ON artifacts.id = artifact_id",
+};
+
+/** `blobs` maps the hash of each upload to a file that has it, or to null for the pictures in the library. */
+function inspectDatabase(path: string): { artifacts: number; blobs: Map<string, string | null> } {
   const db = new Database(path, { readonly: true });
   try {
     const check = db.query<{ quick_check: string }, []>("PRAGMA quick_check").all();
     if (check.length !== 1 || check[0]!.quick_check !== "ok") {
       throw new Error(`Database check failed: ${check[0]?.quick_check ?? "no result"}`);
     }
-    const tables = new Set(
-      db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name)
-    );
+    const tables = tablesOf(db);
     if (!tables.has("artifacts")) throw new Error("Not an Atelier database");
-    const hashes = new Set<string>();
-    for (const table of ["assets", "project_files", "previews"]) {
+    const blobs = new Map<string, string | null>();
+    for (const [table, select] of Object.entries(UPLOADS)) {
       if (!tables.has(table)) continue;
-      for (const row of db.query<{ sha256: string }, []>(`SELECT DISTINCT sha256 FROM ${table}`).all()) {
-        hashes.add(row.sha256);
+      for (const row of db.query<{ sha256: string; name: string | null }, []>(select).all()) {
+        blobs.set(row.sha256, row.name);
       }
     }
-    return {
-      artifacts: db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM artifacts").get()!.n,
-      blobs: [...hashes],
-    };
+    return { artifacts: db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM artifacts").get()!.n, blobs };
   } finally {
     db.close();
   }
 }
 
 /**
- * Leaves out the documents of open tabs. They change when someone only looks at an artifact, and after a restore they
- * would let such a tab bring back what the snapshot does not have.
+ * Moves the texts from a copy of the database to the backup folder, and returns their hashes. Also leaves out
+ * - the search index, which the server makes again when it starts without one,
+ * - the documents of open tabs. They change when someone only looks at an artifact, and after a restore they would let such
+ *   a tab bring back what the snapshot does not have.
  */
-function dropCollabDocs(path: string): void {
-  const db = new Database(path);
+function slimDown(copy: string, blobsDir: string): string[] {
+  const db = new Database(copy);
   try {
-    if (!db.query("SELECT 1 FROM sqlite_master WHERE name = 'collab_docs'").get()) return;
-    db.exec("DELETE FROM collab_docs");
+    db.exec("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;");
+    const tables = tablesOf(db);
+    if (tables.has("artifact_fts")) db.exec("DROP TABLE artifact_fts");
+    for (const table of ["index_queue", "collab_docs", "unused_files"]) {
+      if (tables.has(table)) db.exec(`DELETE FROM ${table}`);
+    }
+
+    const texts: string[] = [];
+    if (tables.has("blobs")) {
+      const stored = new Set(readdirSync(blobsDir));
+      const read = db.query<{ content: string }, [string]>("SELECT content FROM blobs WHERE hash = ?");
+      const empty = db.query("UPDATE blobs SET content = '' WHERE hash = ?");
+      for (const { hash } of db.query<{ hash: string }, []>("SELECT hash FROM blobs ORDER BY hash").all()) {
+        if (!stored.has(textFile(hash))) {
+          const text = Buffer.from(read.get(hash)!.content);
+          if (sha256(text) !== hash) continue; // Not a text that UTF-8 can hold. It stays where it is.
+          writeAtomic(blobsDir, textFile(hash), gzipSync(text));
+        }
+        empty.run(hash);
+        texts.push(hash);
+      }
+    }
     db.exec("VACUUM");
+    return texts;
   } finally {
     db.close();
   }
@@ -158,11 +208,13 @@ export function createSnapshot(
   if (!existsSync(data.dbPath)) throw new Error(`Database not found: ${data.dbPath}`);
   mkdirSync(snapshotsDir(dir), { recursive: true });
   mkdirSync(join(dir, "blobs"), { recursive: true });
-  for (const folder of [snapshotsDir(dir), join(dir, "blobs")]) dropStaleTemporaries(folder);
+  const dataDir = dirname(data.dbPath);
+  for (const folder of [snapshotsDir(dir), join(dir, "blobs"), dataDir]) dropStaleTemporaries(folder);
 
   // The copy is made next to the live database: SQLite on a synced or network folder is unreliable.
-  const copy = `${data.dbPath}.${tmpName()}`;
+  const copy = join(dataDir, tmpName());
   let raw: Uint8Array;
+  let texts: string[];
   let info: ReturnType<typeof inspectDatabase>;
   try {
     const live = new Database(data.dbPath);
@@ -172,7 +224,7 @@ export function createSnapshot(
     } finally {
       live.close();
     }
-    dropCollabDocs(copy);
+    texts = slimDown(copy, join(dir, "blobs"));
     info = inspectDatabase(copy);
     raw = readFileSync(copy);
   } finally {
@@ -183,32 +235,28 @@ export function createSnapshot(
   const { snapshots } = readSnapshots(dir);
   // An upgrade always gets its own snapshot: those are kept longer than the hourly one it may equal.
   const latest = snapshots[0];
-  if (opts.kind !== "upgrade" && latest?.contentHash === contentHash && existsSync(dbFile(dir, latest.id))) {
+  if (opts.kind !== "upgrade" && latest?.contentHash === contentHash && existsSync(dbFile(dir, latest))) {
     return null;
   }
 
   const blobs: SnapshotManifest["blobs"] = [];
-  let missingBlobs = 0;
-  for (const hash of info.blobs) {
+  const missing: string[] = [];
+  for (const [hash, name] of info.blobs) {
     const source = join(data.blobsDir, hash);
-    if (!existsSync(source)) {
-      missingBlobs++;
-      continue;
-    }
-    const bytes = statSync(source).size;
     const target = join(dir, "blobs", hash);
-    if (!existsSync(target) || statSync(target).size !== bytes) {
-      const content = readFileSync(source);
-      if (sha256(content) !== hash) throw new Error(`Uploaded file ${hash.slice(0, 12)} is damaged`);
-      writeAtomic(join(dir, "blobs"), hash, content);
+    let bytes = sizeOf(target);
+    if (bytes === undefined || bytes !== sizeOf(source)) {
+      const live = readIntact(source, hash);
+      if (live) writeAtomic(join(dir, "blobs"), hash, live);
+      bytes = (live ?? readIntact(target, hash))?.byteLength;
     }
-    blobs.push({ sha256: hash, bytes });
+    if (bytes !== undefined) blobs.push({ sha256: hash, bytes });
+    else if (name) missing.push(name);
   }
 
   const now = opts.now ?? new Date();
   const id = now.toISOString().replace(/[-:.]/g, "");
   const packed = gzipSync(raw);
-  writeAtomic(snapshotsDir(dir), `${id}.db.gz`, packed);
   const manifest: SnapshotManifest = {
     id,
     createdAt: now.toISOString(),
@@ -219,13 +267,15 @@ export function createSnapshot(
     bytes: packed.byteLength,
     artifacts: info.artifacts,
     blobs,
-    missingBlobs,
+    texts,
+    missing,
   };
+  writeAtomic(snapshotsDir(dir), basename(dbFile(dir, manifest)), packed);
   try {
     // Read back from the backup folder: this is what a restore would get.
     unpackSnapshot(dir, manifest);
   } catch (err) {
-    rmSync(dbFile(dir, id), { force: true });
+    rmSync(dbFile(dir, manifest), { force: true });
     throw err;
   }
   writeAtomic(snapshotsDir(dir), `${id}.json`, Buffer.from(JSON.stringify(manifest, null, 2)));
@@ -234,7 +284,7 @@ export function createSnapshot(
 
 function dropStaleTemporaries(folder: string): void {
   for (const name of readdirSync(folder)) {
-    if (!name.startsWith(TMP_PREFIX)) continue;
+    if (!name.includes(TMP_PREFIX)) continue;
     const path = join(folder, name);
     try {
       if (Date.now() - statSync(path).mtimeMs > TMP_MAX_AGE_MS) rmSync(path, { force: true });
@@ -245,15 +295,36 @@ function dropStaleTemporaries(folder: string): void {
 }
 
 function unpackSnapshot(dir: string, manifest: SnapshotManifest): Uint8Array {
-  const packed = readFileSync(dbFile(dir, manifest.id));
+  const packed = readFileSync(dbFile(dir, manifest));
   if (sha256(packed) !== manifest.sha256) throw new Error(`Snapshot ${manifest.id} is damaged`);
   const raw = gunzipSync(packed);
   if (contentHashOf(raw) !== manifest.contentHash) throw new Error(`Snapshot ${manifest.id} is damaged`);
   return raw;
 }
 
-/** Full check of one snapshot: the database opens and passes SQLite's check, and every upload matches its hash. */
-export function verifySnapshot(dir: string, manifest: SnapshotManifest, scratchDir: string): void {
+/** Reads a file from `blobs`, and makes sure that it is what its name says. */
+function readShared(dir: string, name: string): Buffer {
+  const path = join(dir, "blobs", name);
+  const packed = readFileSync(path);
+  try {
+    const bytes = name.endsWith(".gz") ? gunzipSync(packed) : packed;
+    if (sha256(bytes) === basename(name, ".gz")) return bytes;
+  } catch {
+    // Not a zip file any more.
+  }
+  throw new Error(`${path} is damaged`);
+}
+
+/**
+ * Full check of one snapshot: the database opens and passes SQLite's check, and every upload and text matches its hash.
+ * `checked` saves checking a file again that other snapshots share.
+ */
+export function verifySnapshot(
+  dir: string,
+  manifest: SnapshotManifest,
+  scratchDir: string,
+  checked = new Set<string>()
+): void {
   const raw = unpackSnapshot(dir, manifest);
   const scratch = join(scratchDir, tmpName());
   try {
@@ -262,12 +333,14 @@ export function verifySnapshot(dir: string, manifest: SnapshotManifest, scratchD
   } finally {
     for (const suffix of ["", "-wal", "-shm"]) rmSync(scratch + suffix, { force: true });
   }
-  for (const blob of manifest.blobs) {
-    const path = join(dir, "blobs", blob.sha256);
-    if (!existsSync(path)) throw new Error(`Snapshot ${manifest.id} is missing upload ${blob.sha256.slice(0, 12)}`);
-    if (sha256(readFileSync(path)) !== blob.sha256) {
-      throw new Error(`Snapshot ${manifest.id} has a damaged upload ${blob.sha256.slice(0, 12)}`);
+  for (const name of sharedFiles(manifest)) {
+    if (checked.has(name)) continue;
+    try {
+      readShared(dir, name);
+    } catch (err) {
+      throw new Error(`Snapshot ${manifest.id} can't be restored: ${(err as Error).message}`);
     }
+    checked.add(name);
   }
 }
 
@@ -302,13 +375,13 @@ export function pruneSnapshots(dir: string): number {
   const dropped = snapshots.filter((s) => !keep.has(s.id));
   for (const s of dropped) {
     rmSync(manifestFile(dir, s.id), { force: true });
-    rmSync(dbFile(dir, s.id), { force: true });
+    rmSync(dbFile(dir, s), { force: true });
   }
-  // An unreadable manifest may still need uploads nothing else mentions.
+  // An unreadable manifest may still need files nothing else mentions.
   if (unreadable === 0 && dropped.length > 0) {
-    const used = new Set(snapshots.filter((s) => keep.has(s.id)).flatMap((s) => s.blobs.map((b) => b.sha256)));
-    for (const { sha256: hash } of dropped.flatMap((s) => s.blobs)) {
-      if (!used.has(hash)) rmSync(join(dir, "blobs", hash), { force: true });
+    const used = new Set(snapshots.filter((s) => keep.has(s.id)).flatMap(sharedFiles));
+    for (const name of new Set(dropped.flatMap(sharedFiles))) {
+      if (!used.has(name)) rmSync(join(dir, "blobs", name), { force: true });
     }
   }
   return dropped.length;
@@ -329,6 +402,28 @@ function assertNotInUse(dbPath: string): void {
     // Anything else means the current database is damaged, which is a reason to restore.
   } finally {
     db?.close();
+  }
+}
+
+function putTextsBack(dbPath: string, dir: string, texts: string[]): void {
+  const db = new Database(dbPath);
+  try {
+    const put = db.query("UPDATE blobs SET content = ? WHERE hash = ?");
+    db.transaction(() => {
+      for (const hash of texts) put.run(readShared(dir, textFile(hash)).toString(), hash);
+    })();
+  } finally {
+    db.close();
+  }
+}
+
+/** Keeps the uploads of a replaced database, which the server would delete a week later. Takes no room. */
+function linkUploads(blobsDir: string, folder: string): void {
+  mkdirSync(folder);
+  try {
+    for (const name of readdirSync(blobsDir)) linkSync(join(blobsDir, name), join(folder, name));
+  } catch {
+    // The disk can't link. That is no reason not to restore.
   }
 }
 
@@ -357,7 +452,9 @@ export function restoreSnapshot(
     renameSync(tmp, target);
   }
   const staged = `${data.dbPath}.restoring`;
+  for (const suffix of ["", "-journal"]) rmSync(staged + suffix, { force: true });
   writeFileSync(staged, unpackSnapshot(dir, manifest));
+  if (manifest.texts) putTextsBack(staged, dir, manifest.texts);
 
   let replacedDir: string | null = null;
   for (const suffix of ["", "-wal", "-shm"]) {
@@ -365,6 +462,7 @@ export function restoreSnapshot(
     if (!replacedDir) {
       replacedDir = join(dataDir, `replaced-${new Date().toISOString().replace(/[-:.]/g, "")}`);
       mkdirSync(replacedDir);
+      linkUploads(data.blobsDir, join(replacedDir, "blobs"));
     }
     renameSync(data.dbPath + suffix, join(replacedDir, `atelier.db${suffix}`));
   }

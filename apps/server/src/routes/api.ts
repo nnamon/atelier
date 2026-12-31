@@ -35,6 +35,7 @@ import {
   resetLoginRateLimit,
   verifyOwnerSecret,
 } from "../auth/auth.js";
+import { syncBlobs } from "../db/blobs.js";
 import { describeError } from "../db/errors.js";
 import { readImageInfo } from "../db/image.js";
 import {
@@ -380,6 +381,7 @@ export function createApiRouter(
         failed.push({ path: binary.name, error: describeError(err) });
       }
     }
+    await syncBlobs();
     events.publish(created.id, {
       type: "artifact_created",
       authorType: parsed.data.authorType,
@@ -653,6 +655,7 @@ export function createApiRouter(
     if (version > row.latest_version) return apiError(c, 400, "BAD_REQUEST", `There is no version ${version}`);
     const isDraft = draft === "1";
     const saved = repo.previews.save(row.id, { theme, version, viewportWidth, isDraft, mimeType: image.mimeType, bytes });
+    await syncBlobs();
     if (saved) events.pingWorkspace();
     return c.json({ saved });
   });
@@ -1245,6 +1248,7 @@ export function createApiRouter(
           collab.broadcastEvent(asset.artifactId, "asset_updated");
           assets.push(asset);
         }
+        await syncBlobs();
         return c.json({ asset: assets[0], assets }, 201);
       }
 
@@ -1265,6 +1269,7 @@ export function createApiRouter(
         bytes
       );
       if (!asset) return missingArtifact(c);
+      await syncBlobs();
       collab.broadcastEvent(asset.artifactId, "asset_updated");
       return c.json({ asset }, 201);
     } catch (err) {

@@ -174,4 +174,6 @@ export type BackupStatus =
       intervalMinutes: number;
       freeBytes: number | null;
       lowDisk: boolean;
+      /** Uploads that are gone or damaged, and that no backup has either, as `<artifact or project>/<file>`. */
+      missing: string[];
     };

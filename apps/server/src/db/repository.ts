@@ -36,7 +36,7 @@ import {
   type Visibility,
 } from "@atelier/shared";
 
-import { checkSize, findBlob, storeBlob, type StoredFile } from "./blobs.js";
+import { checkSize, dropUnusedBlobs, findBlob, storeBlob, type StoredFile } from "./blobs.js";
 import { CollabDocStore } from "./collabDocs.js";
 import { inferEntry, withContent } from "./entry.js";
 import { ConflictError, OverwriteError, PatchConflictError, VersionConflictError } from "./errors.js";
@@ -195,8 +195,15 @@ export class AtelierRepository {
     this.previews = new PreviewStore(db, blobsDir);
     this.collabDocs = new CollabDocStore(db);
     this.searchIndex = new SearchIndex(db, (id) => this.latestText(id));
-    this.purgeExpiredTrash();
     this.backfillIndexes();
+  }
+
+  /** Lets go of what is too old, and of texts and files that nothing refers to any more. */
+  cleanUp(): void {
+    this.purgeExpiredTrash();
+    this.collabDocs.cleanUp();
+    this.db.exec(`DELETE FROM blobs WHERE hash NOT IN (SELECT value FROM revisions, json_each(manifest_json))`);
+    dropUnusedBlobs(this.db, this.blobsDir);
   }
 
   /** Writes everything `run` writes, or nothing if it throws. */
@@ -257,7 +264,9 @@ export class AtelierRepository {
       .all(row.id, row.slug.toLowerCase(), row.id);
   }
 
-  private putTextBlob(content: string): string {
+  private putTextBlob(text: string): string {
+    // As UTF-8 has it. Older versions of Bun would read a text with half an emoji in it as an empty one.
+    const content = Buffer.from(text).toString();
     const hash = sha256Text(content);
     const bytes = Buffer.byteLength(content, "utf8");
     this.db

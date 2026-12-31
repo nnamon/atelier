@@ -12,9 +12,11 @@ export interface CollabDoc {
  * the versions, so a document that is missing or out of date can always be made again from the latest one.
  */
 export class CollabDocStore {
-  constructor(private readonly db: Database) {
+  constructor(private readonly db: Database) {}
+
+  cleanUp(): void {
     const cutoff = new Date(Date.now() - MAX_AGE_DAYS * 86_400_000).toISOString();
-    db.query(`DELETE FROM collab_docs WHERE updated_at < ?`).run(cutoff);
+    this.db.query(`DELETE FROM collab_docs WHERE updated_at < ?`).run(cutoff);
   }
 
   read(artifactId: string): CollabDoc | null {

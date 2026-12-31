@@ -133,6 +133,12 @@ CREATE TABLE IF NOT EXISTS project_files (
   UNIQUE(project_id, path)
 );
 
+-- Uploads that nothing refers to any more, and when that was noticed.
+CREATE TABLE IF NOT EXISTS unused_files (
+  name TEXT PRIMARY KEY,
+  since INTEGER NOT NULL
+) WITHOUT ROWID;
+
 -- The picture on a library card: per theme, the newest version somebody opened in a browser.
 CREATE TABLE IF NOT EXISTS previews (
   artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,

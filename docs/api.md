@@ -100,7 +100,7 @@ Artifacts in the project refer to a file as `@project/<path>`: as a React/3D imp
 - `DELETE /api/artifacts/:idOrSlug/kv/:key` → `{ deleted }`
 
 ### Backups
-- `GET /api/backups` → `{ enabled: false }`, or `{ enabled, running, lastBackupAt, error, snapshots, oldestAt, folder, intervalMinutes, freeBytes, lowDisk }`
+- `GET /api/backups` → `{ enabled: false }`, or `{ enabled, running, lastBackupAt, error, snapshots, oldestAt, folder, intervalMinutes, freeBytes, lowDisk, missing }`. `missing` lists uploads (`<artifact or project>/<file>`) that are gone or damaged and that no backup has
 - `POST /api/backups` — Backs up now and returns the same status (`400 BACKUPS_OFF` unless `ATELIER_BACKUP_DIR` is set)
 
 ### Public Unauthenticated Endpoints

@@ -97,7 +97,9 @@ export class ArtifactEventBus {
   private readonly subscribers = new Map<string, Set<Subscriber>>();
   private readonly workspaceListeners = new Set<() => void>();
 
-  constructor(private readonly db: Database) {
+  constructor(private readonly db: Database) {}
+
+  cleanUp(): void {
     const cutoff = new Date(Date.now() - EVENT_RETENTION_DAYS * 86_400_000).toISOString();
     this.db.query(`DELETE FROM events WHERE created_at < ?`).run(cutoff);
   }

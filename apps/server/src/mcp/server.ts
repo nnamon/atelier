@@ -16,6 +16,7 @@ import {
   type ProjectFile,
 } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
+import { syncBlobs } from "../db/blobs.js";
 import { describeError } from "../db/errors.js";
 import {
   ConflictError,
@@ -642,6 +643,7 @@ export function createAtelierMcpServer(
             args.content !== undefined ? Buffer.from(args.content, "utf8") : Buffer.from(args.base64!, "base64")
           );
           result = describe(repo.projects.putFile(slug, args.path, bytes, args.authorLabel));
+          await syncBlobs();
         } else {
           if (!repo.projects.deleteFile(slug, args.path)) return errText(`File not found: ${args.path}`);
           result = { deleted: true, path: args.path };
@@ -923,6 +925,7 @@ export function createAtelierMcpServer(
         const mime = inferMimeFromFilename(filename, args.mimeType);
         const asset = repo.uploadAsset(args.idOrSlug, filename, mime, bytes);
         if (!asset) return missingArtifact(args.idOrSlug);
+        await syncBlobs();
 
         collab.broadcastEvent(asset.artifactId, "asset_updated");
         return okJson({

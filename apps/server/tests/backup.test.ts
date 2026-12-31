@@ -1,11 +1,25 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statfsSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
 import * as Y from "yjs";
 import { ATELIER_VERSION } from "@atelier/shared";
 import { createAtelierApp, type AtelierAppContext } from "../src/app.js";
+import { diskSpace } from "../src/backup/disk.js";
 import {
   createSnapshot,
   pruneSnapshots,
@@ -46,11 +60,11 @@ function open(config: AtelierConfig): AtelierAppContext & { closed?: boolean } {
   return ctx;
 }
 
-const make = (ctx: AtelierAppContext, title: string) =>
+const make = (ctx: AtelierAppContext, title: string, content = `# ${title}`) =>
   ctx.repo.createArtifact({
     title,
     kind: "markdown",
-    content: `# ${title}`,
+    content,
     visibility: "private",
     authorType: "agent",
     authorLabel: "Agent",
@@ -145,14 +159,16 @@ describe("snapshots", () => {
     const a = make(ctx, "First");
     const asset = ctx.repo.uploadAsset(a.id, "pic.png", "image/png", new Uint8Array([1, 2, 3, 4]));
     const taken = snap(live)!;
-    expect(taken).toMatchObject({ artifacts: 1, missingBlobs: 0 });
+    expect(taken).toMatchObject({ artifacts: 1, missing: [] });
     expect(taken.blobs).toHaveLength(1);
-    make(ctx, "Second");
+    const second = make(ctx, "Second");
+    const { sha256: newer } = ctx.repo.uploadAsset(second.id, "new.png", "image/png", new Uint8Array([5]))!;
     ctx.close();
     const config = stopped(live);
     rmSync(join(config.blobsDir, taken.blobs[0]!.sha256));
 
     const { replacedDir } = restoreSnapshot(config, backups, "latest");
+    expect(readdirSync(join(replacedDir!, "blobs"))).toContain(newer);
     ctx = open(config);
     expect(titles(ctx)).toEqual(["First"]);
     expect([...ctx.repo.getAssetBytesList(a.id)[0]!.bytes]).toEqual([1, 2, 3, 4]);
@@ -243,14 +259,141 @@ describe("snapshots", () => {
     const s = snap(config)!;
     const blob = join(backups, "blobs", s.blobs[0]!.sha256);
     writeFileSync(blob, new Uint8Array([9, 9, 8]));
-    expect(() => verifySnapshot(backups, s, config.dataDir)).toThrow("damaged upload");
+    expect(() => verifySnapshot(backups, s, config.dataDir)).toThrow(`${blob} is damaged`);
     rmSync(blob);
-    expect(() => verifySnapshot(backups, s, config.dataDir)).toThrow("missing upload");
-    const db = join(backups, "snapshots", `${s.id}.db.gz`);
+    expect(() => verifySnapshot(backups, s, config.dataDir)).toThrow("no such file");
+    const text = join(backups, "blobs", `${s.texts![0]}.gz`);
+    writeFileSync(blob, new Uint8Array([9, 9, 9]));
+    verifySnapshot(backups, s, config.dataDir);
+    writeFileSync(text, gzipSync("something else"));
+    expect(() => verifySnapshot(backups, s, config.dataDir)).toThrow(`${text} is damaged`);
+    const db = join(backups, "snapshots", `${s.id}.slim.db.gz`);
     const bytes = readFileSync(db);
     bytes[bytes.length >> 1]! ^= 0xff;
     writeFileSync(db, bytes);
     expect(() => restoreSnapshot(config, backups, "latest")).toThrow("damaged");
+  });
+
+  it("goes on when uploads are gone or damaged, and says which ones no backup has", () => {
+    const { config: live, backups } = setup();
+    let ctx = open(live);
+    const a = make(ctx, "Notes");
+    const upload = (name: string) => ctx.repo.uploadAsset(a.id, name, "image/png", new TextEncoder().encode(name))!.sha256;
+    const [saved, savedToo] = [upload("saved.png"), upload("saved-too.png")];
+    snap(live, "2026-06-01T10:05:00.000Z");
+    const [gone, empty, good] = [upload("gone.png"), upload("empty.png"), upload("good.png")];
+    for (const hash of [saved, gone]) rmSync(join(live.blobsDir, hash));
+    for (const hash of [savedToo, empty]) writeFileSync(join(live.blobsDir, hash), "");
+
+    const taken = snap(live, "2026-06-01T10:35:00.000Z")!;
+    expect(taken.missing!.sort()).toEqual([`${a.slug}/empty.png`, `${a.slug}/gone.png`]);
+    expect(taken.blobs.map((b) => b.sha256).sort()).toEqual([saved, savedToo, good].sort());
+    expect(pruneSnapshots(backups)).toBe(1);
+    verifySnapshot(backups, taken, live.dataDir);
+    ctx.close();
+    const config = stopped(live);
+    restoreSnapshot(config, backups, "latest");
+    ctx = open(config);
+    const names = ctx.repo.getAssetBytesList(a.id).filter((f) => new TextDecoder().decode(f.bytes) === f.filename);
+    expect(names.map((f) => f.filename).sort()).toEqual(["good.png", "saved-too.png", "saved.png"]);
+  });
+
+  it("stores the text of a version once, however many snapshots have it", () => {
+    const { config: live, backups } = setup();
+    let ctx = open(live);
+    const a = make(ctx, "Notes");
+    const long = "A sentence that stands in every version. ".repeat(2000);
+    ctx.repo.updateArtifact(a.id, { content: long, authorType: "agent", authorLabel: "Agent" } as any);
+    const first = snap(live, "2026-06-01T10:05:00.000Z")!;
+    expect(first.texts).toHaveLength(2);
+    make(ctx, "Other");
+    const second = snap(live, "2026-06-01T11:05:00.000Z")!;
+    expect(second.texts).toHaveLength(3);
+    expect(second.texts).toContain(first.texts![0]!);
+    expect(readdirSync(join(backups, "blobs"))).toHaveLength(3);
+    const packed = readFileSync(join(backups, "snapshots", `${second.id}.slim.db.gz`));
+    expect(gunzipSync(packed).includes("stands in every version")).toBe(false);
+
+    ctx.close();
+    const config = stopped(live);
+    restoreSnapshot(config, backups, first.id);
+    ctx = open(config);
+    expect(titles(ctx)).toEqual(["Notes"]);
+    expect(Object.values(ctx.repo.getArtifact(a.id, 1)!.files)).toEqual(["# Notes"]);
+    expect(Object.values(ctx.repo.getArtifact(a.id, 2)!.files)).toEqual([long]);
+  });
+
+  it("can search what it restored, although snapshots leave the index out", () => {
+    const { config: live, backups } = setup();
+    let ctx = open(live);
+    make(ctx, "Waders", "One of them is the turnstone.");
+    snap(live);
+    ctx.close();
+    const config = stopped(live);
+    restoreSnapshot(config, backups, "latest");
+    ctx = open(config);
+    expect(ctx.repo.listArtifacts({ query: "turnstone" })).toHaveLength(1);
+  });
+
+  it("keeps texts that are no proper Unicode as they are", () => {
+    const { config: live, backups } = setup();
+    const ctx = open(live);
+    const odd = ["half a pair \ud800", "with a \u0000 in it", "\ufeffmarked", "", "naïve 😀"];
+    const ids = odd.map((content) => make(ctx, "Odd", content).id);
+    const textOf = (id: string, { repo }: AtelierAppContext) => Object.values(repo.getArtifact(id)!.files)[0];
+    const before = ids.map((id) => textOf(id, ctx));
+    expect(before[0]).toBe("half a pair \ufffd");
+    snap(live);
+    ctx.close();
+    const config = stopped(live);
+    restoreSnapshot(config, backups, "latest");
+    const restored = open(config);
+    expect(ids.map((id) => textOf(id, restored))).toEqual(before);
+  });
+
+  it("restores a snapshot of 0.7.0, which has the texts in its database", () => {
+    const { config: live, backups } = setup();
+    const ctx = open(live);
+    make(ctx, "Old");
+    snap(live);
+    ctx.close();
+    const [{ texts: _, ...manifest }] = readSnapshots(backups).snapshots as [SnapshotManifest];
+    const config = stopped(live);
+    const db = new Database(config.dbPath);
+    db.exec("PRAGMA journal_mode = DELETE");
+    db.close();
+    const raw = readFileSync(config.dbPath);
+    const packed = gzipSync(raw);
+    const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+    rmSync(join(backups, "blobs"), { recursive: true });
+    rmSync(join(backups, "snapshots", `${manifest.id}.slim.db.gz`));
+    writeFileSync(join(backups, "snapshots", `${manifest.id}.db.gz`), packed);
+    writeFileSync(
+      join(backups, "snapshots", `${manifest.id}.json`),
+      JSON.stringify({ ...manifest, sha256: hash(packed), contentHash: hash(raw.subarray(100)) })
+    );
+    restoreSnapshot(config, backups, "latest");
+    const restored = open(config);
+    expect(restored.repo.listArtifacts({}).map((a) => Object.values(restored.repo.getArtifact(a.id)!.files))).toEqual([["# Old"]]);
+  });
+
+  it("removes the copy of the database that an interrupted run left behind", () => {
+    const { config } = setup();
+    make(open(config), "One");
+    const left = join(config.dataDir, "atelier.db..tmp-0123456789ab");
+    const recent = join(config.dataDir, ".tmp-ba9876543210");
+    for (const path of [left, recent]) writeFileSync(path, "x");
+    const longAgo = new Date(Date.now() - 2 * 3_600_000);
+    utimesSync(left, longAgo, longAgo);
+    snap(config);
+    expect([existsSync(left), existsSync(recent)]).toEqual([false, true]);
+  });
+
+  it("knows how much room there is on a disk", () => {
+    const { bavail, bsize } = statfsSync(tmpdir());
+    const { freeBytes } = diskSpace(tmpdir())!;
+    expect(freeBytes / (bavail * bsize)).toBeCloseTo(1, 1);
+    expect(diskSpace("/no/such/folder")).toBeNull();
   });
 
   it("reports a missing backup folder instead of creating it", () => {
@@ -293,7 +436,7 @@ describe("retention", () => {
     const second = snap(config, "2026-06-01T10:10:00.000Z")!;
     expect(shared.id).toBeTruthy();
     expect(pruneSnapshots(backups)).toBe(1);
-    expect(readdirSync(join(backups, "blobs"))).toEqual([second.blobs[0]!.sha256]);
+    expect(readdirSync(join(backups, "blobs")).sort()).toEqual([second.blobs[0]!.sha256, `${second.texts![0]}.gz`].sort());
     expect(readSnapshots(backups).snapshots.map((s) => s.id)).toEqual([second.id]);
   });
 });
