@@ -15,6 +15,13 @@ export function normalizeText(text: string): string {
   return (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text).replace(/\r\n?/g, "\n");
 }
 
+/** The beginning of a text, up to the end of a line unless that would leave out more than half. */
+export function firstLines(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const end = text.lastIndexOf("\n", maxChars);
+  return text.slice(0, end > maxChars / 2 ? end : maxChars);
+}
+
 /** Replaces `remove` characters at `at` with `insert`. */
 export interface Splice {
   at: number;

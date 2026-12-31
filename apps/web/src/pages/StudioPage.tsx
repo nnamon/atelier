@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AnnotationAnchor, AnnotationThread, KvEntry, PresenceActor, TreeDiff } from "@atelier/shared";
+import type { AnnotationAnchor, AnnotationThread, PresenceActor, VersionDiff } from "@atelier/shared";
 import {
   ArrowLeft,
   BookOpen,
@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { api } from "../lib/api.js";
 import { actorInitials, shortActorLabel } from "../lib/actor.js";
+import { artifactLoader } from "../lib/artifactLoader.js";
 import { copyText } from "../lib/clipboard.js";
 import type { CollabTrouble } from "../lib/collabSession.js";
 import { commentDraft, hasDraft, useDraft } from "../lib/drafts.js";
@@ -78,7 +79,6 @@ interface StudioPageProps {
 type ViewMode = "preview" | "split" | "source";
 
 const NO_ANNOTATIONS: AnnotationThread[] = [];
-const NO_KV: KvEntry[] = [];
 
 /** `label` stands next to the title while the trouble lasts, `detail` is said once when someone's text is at stake. */
 function describeTrouble(trouble: CollabTrouble): { label: string; detail: string } {
@@ -120,10 +120,12 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const isDesktop = !embedMode && viewportWidth >= 1024;
   const canSplit = viewportWidth >= 680;
 
-  const { data: bundle, error, isUnreachable, reload: refresh } = useServerData(() => api.getArtifact(idOrSlug), [idOrSlug]);
+  const load = useMemo(() => artifactLoader(idOrSlug), [idOrSlug]);
+  const { data: bundle, error, isUnreachable, reload: refresh } = useServerData(load, [load]);
   const artifact = bundle?.artifact ?? null;
   const annotations = bundle?.annotations ?? NO_ANNOTATIONS;
-  const kv = bundle?.kv ?? NO_KV;
+  /** How often something stored in the artifact changed since this page opened. */
+  const [storedChanges, setStoredChanges] = useState(0);
 
   const [viewMode, setViewMode] = useState<ViewMode>("preview");
   const [markdownEditMode, setMarkdownEditMode] = useState(false);
@@ -133,11 +135,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const wantedVersion = useRef<number | undefined>(undefined);
   const isHistorical = past !== null;
   const [diffRange, setDiffRange] = useState<{ from: number; to: number } | null>(null);
-  const [customDiff, setCustomDiff] = useState<{
-    fromVersion: number;
-    toVersion: number;
-    diff: TreeDiff;
-  } | null>(null);
+  const [customDiff, setCustomDiff] = useState<VersionDiff | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [slideIndex, setSlideIndex] = useSlide(idOrSlug);
@@ -254,7 +252,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         return setPast(null);
       }
       try {
-        const { artifact: then } = await api.getArtifact(idOrSlug, version);
+        const { artifact: then } = await api.getArtifact(idOrSlug, { version });
         if (wantedVersion.current !== version) return;
         if (markdownEditMode) carryOver();
         setPast({ version, files: then.files });
@@ -309,6 +307,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     artifactId: artifact && !trashed ? artifact.id : null,
     onArtifactEvent: (event) => {
       if (event === "trashed") setTrashed(true);
+      else if (event === "kv_updated") setStoredChanges((n) => n + 1);
       else void refresh();
     },
     onConnected: () => void refresh(),
@@ -789,7 +788,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         annotations={annotations}
         pinNumbers={pinNumbers}
         diff={customDiff}
-        kv={kv}
+        storedChanges={storedChanges}
         presence={collab.presence}
         localActorLabel={collab.localActorLabel}
         activeTab={inspectorTab}
@@ -989,7 +988,6 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         onPointerMove={(pointerPct) => collab.sendPresence({ pointerPct })}
         onScrollTop={reportScroll}
         onTopEdge={reveal}
-        onKvMutated={refresh}
         {...pageBar.page}
       />
     );

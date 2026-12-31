@@ -3,9 +3,8 @@ import type {
   AnnotationAnchor,
   AnnotationThread,
   ArtifactDetail,
-  KvEntry,
   PresenceActor,
-  TreeDiff,
+  VersionDiff,
 } from "@atelier/shared";
 import {
   Check,
@@ -28,6 +27,7 @@ import { formatBytes, KIND_LABEL, MOD, relativeTime } from "../lib/format.js";
 import { Link, projectPath, studioPath } from "../lib/nav.js";
 import { toast } from "./ui.js";
 import { HistoryList } from "./studio/HistoryList.js";
+import { StoredData } from "./studio/StoredData.js";
 
 export type InspectorTab = "comments" | "history" | "assets" | "kv" | "export";
 
@@ -35,8 +35,8 @@ interface InspectorPanelProps {
   artifact: ArtifactDetail;
   annotations: AnnotationThread[];
   pinNumbers: Map<string, number>;
-  diff: { fromVersion: number; toVersion: number; diff: TreeDiff } | null;
-  kv: KvEntry[];
+  diff: VersionDiff | null;
+  storedChanges: number;
   presence: PresenceActor[];
   localActorLabel?: string;
   activeTab: InspectorTab;
@@ -63,7 +63,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   annotations,
   pinNumbers,
   diff,
-  kv,
+  storedChanges,
   presence,
   localActorLabel = "You",
   activeTab,
@@ -91,9 +91,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [dispatchSummary, setDispatchSummary] = useDraft(`note:${artifact.id}`, "");
   const [busy, setBusy] = useState(false);
-
-  const [kvKey, setKvKey] = useState("");
-  const [kvVal, setKvVal] = useState("");
 
   const annotationsRef = useRef(annotations);
   annotationsRef.current = annotations;
@@ -238,25 +235,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       flash(err instanceof Error ? err.message : "Upload failed", "error");
     } finally {
       setBusy(false);
-    }
-  };
-
-  const handleAddKv = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!kvKey.trim()) return;
-    let parsed: unknown = kvVal;
-    try {
-      parsed = JSON.parse(kvVal);
-    } catch {
-      parsed = kvVal;
-    }
-    try {
-      await api.setKv(artifact.id, kvKey.trim(), parsed);
-      setKvKey("");
-      setKvVal("");
-      onRefresh();
-    } catch (err) {
-      flash(err instanceof Error ? err.message : "Failed to save KV entry", "error");
     }
   };
 
@@ -747,61 +725,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </div>
       )}
 
-      {/* TAB 4: ARTIFACT-SCOPED KV */}
-      {activeTab === "kv" && (
-        <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-3">
-          <form onSubmit={handleAddKv} className="flex flex-col gap-1.5">
-            <input
-              value={kvKey}
-              onChange={(e) => setKvKey(e.target.value)}
-              placeholder="key (e.g. state)"
-              className="sp-input !py-1.5 mono text-[16px] md:text-[11px]"
-            />
-            <input
-              value={kvVal}
-              onChange={(e) => setKvVal(e.target.value)}
-              placeholder='JSON or string value (e.g. {"count":1})'
-              className="sp-input !py-1.5 mono text-[16px] md:text-[11px]"
-            />
-            <button type="submit" className="sp-btn sp-btn-solid !py-1.5">
-              Save entry
-            </button>
-          </form>
-
-          {kv.length === 0 ? (
-            <div className="text-[11.5px] text-[var(--fg-muted)] text-center py-4">
-              Nothing stored. Apps save state here with <code className="mono">window.atelier.storage</code>.
-            </div>
-          ) : (
-            <div className="divide-y divide-[var(--border-subtle)] border border-[var(--border)]">
-              {kv.map((entry) => (
-                <div key={entry.key} className="p-2.5 flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="mono text-[11px] font-semibold">{entry.key}</div>
-                    <pre className="mono text-[11px] text-[var(--fg-muted)] whitespace-pre-wrap break-all mt-0.5">
-                      {JSON.stringify(entry.value)}
-                    </pre>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await api.deleteKv(artifact.id, entry.key);
-                        onRefresh();
-                      } catch (err) {
-                        flash(err instanceof Error ? err.message : "Delete failed", "error");
-                      }
-                    }}
-                    className="text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
-                  >
-                    <Trash2 size={11} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+      {/* TAB 4: STORED DATA */}
+      {activeTab === "kv" && <StoredData artifactId={artifact.id} changes={storedChanges} />}
 
       {/* TAB 5: EXPORTS */}
       {activeTab === "export" && (

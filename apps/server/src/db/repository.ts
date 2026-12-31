@@ -31,8 +31,8 @@ import {
   type ResolveAnnotationInput,
   type RevisionSummary,
   type SetShareInput,
-  type TreeDiff,
   type UpdateArtifactInput,
+  type VersionDiff,
   type Visibility,
 } from "@atelier/shared";
 
@@ -1032,91 +1032,36 @@ export class AtelierRepository {
       }));
   }
 
+  /**
+   * Compares two versions, or with the live text. Without versions: what people changed since an agent last wrote one.
+   * With only `toVersion`: what that version changed.
+   */
   getDiff(
     idOrSlug: string,
     fromVersion?: number,
     toVersion?: number,
-    liveFilesOverride?: Record<string, string>
-  ): { fromVersion: number; toVersion: number; diff: TreeDiff } | null {
+    liveFiles?: Record<string, string>
+  ): VersionDiff | null {
     const row = this.findArtifactRow(idOrSlug);
     if (!row) return null;
-
-    const revRows = this.db
-      .query<RevisionRow, [string]>(
-        `SELECT * FROM revisions WHERE artifact_id = ? ORDER BY version ASC`
+    const versions = this.db
+      .query<{ version: number; author_type: AuthorType; manifest_json: string }, [string]>(
+        `SELECT version, author_type, manifest_json FROM revisions WHERE artifact_id = ? ORDER BY version DESC`
       )
       .all(row.id);
-    if (revRows.length === 0) return null;
+    const to = versions.find(({ version }) => version === (toVersion ?? versions[0]!.version));
+    if (!to) return null;
+    const agents = versions.find(({ author_type }) => author_type === "agent") ?? versions.at(-1)!;
+    const wanted = fromVersion ?? (toVersion === undefined ? agents.version : toVersion - 1);
+    const from = versions.find(({ version }) => version === wanted);
+    if (!from && wanted !== 0) return null;
 
-    const latestRev = revRows[revRows.length - 1]!;
-    const toRev = toVersion !== undefined ? revRows.find((r) => r.version === toVersion) : latestRev;
-    if (!toRev) return null;
-
-    const toIdx = revRows.indexOf(toRev);
-    const newFiles =
-      liveFilesOverride && toVersion === undefined
-        ? liveFilesOverride
-        : this.getFilesFromManifest(JSON.parse(toRev.manifest_json));
-
-    if (fromVersion === 0) {
-      return {
-        fromVersion: 0,
-        toVersion: toRev.version,
-        diff: computeTreeDiff({}, newFiles),
-      };
-    }
-
-    let fromRev: RevisionRow | undefined;
-    if (fromVersion !== undefined) {
-      fromRev = revRows.find((r) => r.version === fromVersion);
-      if (!fromRev) return null;
-    } else {
-      // Check if there are unsaved live edits on top of the latest revision
-      const latestFiles = this.getFilesFromManifest(JSON.parse(toRev.manifest_json));
-      const hasUnsavedLiveChanges =
-        Boolean(liveFilesOverride && toVersion === undefined) &&
-        computeTreeDiff(latestFiles, newFiles).files.length > 0;
-
-      // When the latest state is a human edit (committed or unsaved live Yjs), diff
-      // against the most recent agent revision so feedback captures all human edits
-      // since the agent's last turn. When the latest revision itself is an agent push
-      // with no unsaved human edits, diff against its immediate predecessor (v(N-1) -> vN).
-      if (hasUnsavedLiveChanges || toRev.author_type === "human") {
-        for (let i = revRows.length - 1; i >= 0; i--) {
-          const candidate = revRows[i]!;
-          if (
-            candidate.author_type === "agent" &&
-            (hasUnsavedLiveChanges
-              ? candidate.version <= toRev.version
-              : candidate.version < toRev.version)
-          ) {
-            fromRev = candidate;
-            break;
-          }
-        }
-      }
-      if (!fromRev) {
-        if (toIdx > 0) {
-          fromRev = revRows[toIdx - 1]!;
-        } else if (hasUnsavedLiveChanges) {
-          fromRev = toRev;
-        } else {
-          // v1 with no prior revision: diff from empty state so initial creation is inspectable
-          return {
-            fromVersion: 0,
-            toVersion: toRev.version,
-            diff: computeTreeDiff({}, newFiles),
-          };
-        }
-      }
-    }
-
-    const oldFiles = this.getFilesFromManifest(JSON.parse(fromRev.manifest_json));
-
+    const filesOf = (v: { manifest_json: string }) => this.getFilesFromManifest(JSON.parse(v.manifest_json));
+    const newFiles = (toVersion === undefined && liveFiles) || filesOf(to);
     return {
-      fromVersion: fromRev.version,
-      toVersion: toRev.version,
-      diff: computeTreeDiff(oldFiles, newFiles),
+      fromVersion: wanted,
+      toVersion: to.version,
+      diff: computeTreeDiff(from ? filesOf(from) : {}, newFiles),
     };
   }
 
@@ -1270,10 +1215,6 @@ export class AtelierRepository {
       ? allAnnotations.filter((a) => input.annotationIds!.includes(a.id))
       : allAnnotations;
 
-    const diffResult = input.includeDiff
-      ? this.getDiff(artifact.id, undefined, undefined, liveFilesOverride)
-      : null;
-
     const payloadMarkdown = formatFeedbackPrompt({
       artifactId: artifact.id,
       slug: artifact.slug,
@@ -1282,7 +1223,7 @@ export class AtelierRepository {
       studioUrl,
       summary: input.summary,
       annotations: selected,
-      diff: diffResult?.diff ?? null,
+      edits: input.includeDiff ? this.getDiff(artifact.id, undefined, undefined, liveFilesOverride) : null,
     });
 
     const id = uid("fb");

@@ -241,3 +241,57 @@ test("a new version takes over without an empty moment", async ({ atelier, page 
   await expect.poll(look, { intervals: [20] }).toBe("Version two");
   expect([...seen]).toEqual(["Version one", "Version two"]);
 });
+
+/** What the studio asks the server for from now on. */
+function watchRequests(page: Page): string[] {
+  const paths: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith("/api/")) paths.push(pathname);
+  });
+  return paths;
+}
+
+const SAVER = `<p>Saved <b>0</b></p>
+<script>
+  let n = 0;
+  setInterval(async () => {
+    await atelier.storage.set("count", ++n);
+    document.querySelector("b").textContent = n;
+  }, 50);
+</script>`;
+
+test("what a page stores shows up in the panel, and loads nothing else again", async ({ atelier, page }) => {
+  const slug = await atelier.add("html", SAVER);
+  const text = await open(page, `${atelier.url}/a/${slug}`);
+  const count = async () => Number(await text.locator("b").textContent());
+  await expect.poll(count).toBeGreaterThan(5);
+
+  const requests = watchRequests(page);
+  await page.keyboard.press("r");
+  await page.getByRole("button", { name: "Data", exact: true }).click();
+  const stored = page.locator("pre");
+  await expect.poll(async () => Number(await stored.textContent())).toBeGreaterThan((await count()) + 5);
+  expect(requests.filter((path) => !/\/kv(\/count)?$/.test(path))).toEqual([]);
+});
+
+test("a tab that nobody looks at waits with a new version until somebody does", async ({ atelier, page }) => {
+  const slug = await atelier.add("html", "<p>Version one</p>");
+  const words = (await open(page, `${atelier.url}/a/${slug}`)).locator("p");
+  await expect(words).toHaveText("Version one");
+  const turn = (visibilityState: string) =>
+    page.evaluate((value) => {
+      Object.defineProperty(document, "visibilityState", { value, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, visibilityState);
+
+  await turn("hidden");
+  const requests = watchRequests(page);
+  for (const number of ["two", "three", "four"]) await atelier.update(slug, `<p>Version ${number}</p>`);
+  await page.waitForTimeout(1_500);
+  expect(requests).toEqual([]);
+  await expect(words).toHaveText("Version one");
+  await turn("visible");
+  await expect(words).toHaveText("Version four");
+  expect(requests.filter((path) => path.endsWith("/sandbox"))).toHaveLength(1);
+});

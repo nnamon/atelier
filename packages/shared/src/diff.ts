@@ -52,6 +52,13 @@ export interface TreeDiff {
   unified: string;
 }
 
+/** What changed from one version to another. 0 is before the first one. */
+export interface VersionDiff {
+  fromVersion: number;
+  toVersion: number;
+  diff: TreeDiff;
+}
+
 function splitLines(text: string): string[] {
   if (text === "") return [];
   const normalized = text.replace(/\r\n/g, "\n");

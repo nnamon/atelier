@@ -3,6 +3,8 @@ import { isTemporary } from "./api.js";
 
 const FIRST_RETRY_MS = 1_000;
 const MAX_RETRY_MS = 5_000;
+/** A tab that nobody looks at is at most this far behind. */
+const HIDDEN_WAIT_MS = 10_000;
 
 export interface ServerData<T> {
   /** The latest answer. It stays when a later request fails: it is still the best there is. */
@@ -13,22 +15,30 @@ export interface ServerData<T> {
   isUnreachable: boolean;
 }
 
-/** Waits, but not longer than until the network is back. */
-export function pause(ms: number): Promise<void> {
+function waitFor(target: EventTarget, event: string, maxMs: number): Promise<void> {
   return new Promise((resolve) => {
     const done = () => {
       clearTimeout(timer);
-      window.removeEventListener("online", done);
+      target.removeEventListener(event, done);
       resolve();
     };
-    const timer = setTimeout(done, ms);
-    window.addEventListener("online", done);
+    const timer = setTimeout(done, maxMs);
+    target.addEventListener(event, done);
   });
+}
+
+/** Waits, but not longer than until the network is back. */
+export const pause = (ms: number) => waitFor(window, "online", ms);
+
+/** Waits until somebody looks at this tab, or for a while: it should be up to date when they come back. */
+export async function whenSeen(): Promise<void> {
+  if (document.visibilityState === "hidden") await waitFor(document, "visibilitychange", HIDDEN_WAIT_MS);
 }
 
 /**
  * Asks the server for something, and again on every `reload`. Only one request runs at a time, so an old answer can't
- * replace a newer one, and a burst of changes takes one more request instead of one each.
+ * replace a newer one, and a burst of changes takes one more request instead of one each. A tab that nobody looks at takes its
+ * time once it has something to show.
  */
 export function keepLoaded<T>(load: () => Promise<T>, onChange: (next: ServerData<T>) => void) {
   let running: Promise<void> | null = null;
@@ -39,6 +49,7 @@ export function keepLoaded<T>(load: () => Promise<T>, onChange: (next: ServerDat
   const run = async () => {
     let wait = FIRST_RETRY_MS;
     while (isStale && !isStopped) {
+      if (hasData) await whenSeen();
       isStale = false;
       try {
         const data = await load();

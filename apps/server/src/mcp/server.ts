@@ -665,7 +665,7 @@ export function createAtelierMcpServer(
 
   tool(
     "get_diff",
-    "Get compact unified diff between two artifact revisions. By default, returns all direct human edits made since the latest agent revision.",
+    "Get a compact unified diff. By default, returns what people changed since the last version an agent wrote. With only `toVersion`, what that version changed.",
     {
       idOrSlug: z.string().min(1),
       fromVersion: z.number().int().positive().optional(),
@@ -681,7 +681,9 @@ export function createAtelierMcpServer(
       const only = args.filePath ? result.diff.files.find((f) => f.path === args.filePath) : undefined;
       if (args.filePath && !only) return errText(`No changes in "${args.filePath}" between these versions.`);
       const shown = only ?? result.diff;
+      const isUntouched = args.fromVersion === undefined && args.toVersion === undefined && result.diff.files.length === 0;
       return okJson({
+        ...(isUntouched ? { note: `Nobody changed anything since v${result.fromVersion}. Pass \`toVersion\` to see what a version changed.` } : {}),
         fromVersion: result.fromVersion,
         toVersion: result.toVersion,
         additions: shown.additions,
@@ -721,7 +723,7 @@ export function createAtelierMcpServer(
         args.includeResolved ? undefined : "open"
       );
       const liveFiles = collab.getLiveFiles(artifact.id) ?? undefined;
-      const diffResult = repo.getDiff(artifact.id, undefined, undefined, liveFiles);
+      const edits = repo.getDiff(artifact.id, undefined, undefined, liveFiles);
 
       if (args.acknowledgePending) {
         for (const d of repo.listFeedbackDispatches(artifact.id)) {
@@ -739,7 +741,7 @@ export function createAtelierMcpServer(
         version: artifact.latestVersion,
         studioUrl: studioUrlFor(artifact.slug),
         annotations,
-        diff: diffResult?.diff ?? null,
+        edits,
       });
 
       return okJson({
@@ -750,12 +752,12 @@ export function createAtelierMcpServer(
         resolvedCount: args.includeResolved
           ? annotations.filter((a) => a.status === "resolved").length
           : undefined,
-        humanDiff: diffResult
+        humanDiff: edits?.diff.files.length
           ? {
-              fromVersion: diffResult.fromVersion,
-              toVersion: diffResult.toVersion,
-              additions: diffResult.diff.additions,
-              deletions: diffResult.diff.deletions,
+              fromVersion: edits.fromVersion,
+              toVersion: edits.toVersion,
+              additions: edits.diff.additions,
+              deletions: edits.diff.deletions,
             }
           : null,
         recentDispatches: dispatches.map((d) => ({

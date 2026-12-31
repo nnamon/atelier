@@ -10,10 +10,9 @@ import type {
   FeedbackDispatch,
   InboxThread,
   KvEntry,
-  PresenceActor,
   ProjectFile,
   ProjectSummary,
-  TreeDiff,
+  VersionDiff,
   Visibility,
 } from "@atelier/shared";
 
@@ -25,12 +24,9 @@ export interface SessionInfo {
   version?: string;
 }
 
-export interface ArtifactBundleResponse {
+export interface ArtifactBundle {
   artifact: ArtifactDetail;
   annotations: AnnotationThread[];
-  diff: { fromVersion: number; toVersion: number; diff: TreeDiff } | null;
-  kv: KvEntry[];
-  presence: PresenceActor[];
 }
 
 export interface PublicArtifact {
@@ -224,10 +220,13 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  getArtifact: (idOrSlug: string, version?: number) => {
-    const suffix = version !== undefined ? `?v=${version}` : "";
-    return reqJson<ArtifactBundleResponse>(
-      `/api/artifacts/${encodeURIComponent(idOrSlug)}${suffix}`
+  /** `have`: tags of texts that `files` can leave out. */
+  getArtifact: (idOrSlug: string, { version, have = [] }: { version?: number; have?: string[] } = {}) => {
+    const qs = new URLSearchParams();
+    if (version !== undefined) qs.set("v", String(version));
+    if (have.length > 0) qs.set("have", have.join(","));
+    return reqJson<ArtifactBundle & { fileTags: Record<string, string> }>(
+      `/api/artifacts/${encodeURIComponent(idOrSlug)}${qs.size > 0 ? `?${qs}` : ""}`
     );
   },
 
@@ -287,7 +286,7 @@ export const api = {
     if (from !== undefined) qs.set("from", String(from));
     if (to !== undefined) qs.set("to", String(to));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return reqJson<{ fromVersion: number; toVersion: number; diff: TreeDiff }>(
+    return reqJson<VersionDiff>(
       `/api/artifacts/${encodeURIComponent(idOrSlug)}/diff${suffix}`
     );
   },

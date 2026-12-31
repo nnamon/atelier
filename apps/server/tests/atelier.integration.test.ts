@@ -105,7 +105,7 @@ describe("Navuln Atelier Production Integration Suite", () => {
     expect(diff?.diff.deletions).toBe(1);
     expect(diff?.diff.unified).toContain("+Line B updated by human");
 
-    // Agent pushing a newer revision (v3) must default-diff v2 -> v3 instead of empty v3 -> v3
+    // Once an agent has written v3, it knows what people changed before.
     ctx.repo.updateArtifact(created.id, {
       content: "# RFC\n\nLine A\nLine B finalized by agent\nLine C\n",
       ifVersion: 2,
@@ -114,9 +114,7 @@ describe("Navuln Atelier Production Integration Suite", () => {
       message: "Agent polish",
       replaceAll: false,
     });
-    const agentDiff = ctx.repo.getDiff(created.id);
-    expect(agentDiff?.fromVersion).toBe(2);
-    expect(agentDiff?.toVersion).toBe(3);
+    expect(ctx.repo.getDiff(created.id)).toMatchObject({ fromVersion: 3, toVersion: 3, diff: { files: [] } });
 
     // Explicit revision-to-revision & initial creation (from=0) diffs work cleanly
     const stepDiff = ctx.repo.getDiff(created.id, 2, 3);

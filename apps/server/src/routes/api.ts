@@ -14,6 +14,8 @@ import {
   SetShareInputSchema,
   UpdateArtifactInputSchema,
   VisibilitySchema,
+  MAX_FEEDBACK_DIFF_CHARS,
+  firstLines,
   formatFeedbackPrompt,
   hasSameFiles,
   normalizeFilePath,
@@ -65,6 +67,9 @@ function effectivePublicOrigin(req: Request, config: AtelierConfig): string {
     return config.publicUrl;
   }
 }
+
+/** Names a text by its contents, so that whoever has it already doesn't have to be sent it again. */
+const tagOf = (text: string) => Bun.hash(text).toString(36);
 
 const SandboxPostSchema = z.object({
   version: z.number().int().positive().optional(),
@@ -450,21 +455,17 @@ export function createApiRouter(
     );
     if (!artifact) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
 
-    const liveFiles = version === undefined ? collab.getLiveFiles(artifact.id) : null;
-    const annotations = repo.listAnnotations(artifact.id);
-    const diff = repo.getDiff(artifact.id, undefined, undefined, liveFiles ?? undefined);
-    const kv = repo.listKv(artifact.id);
-    const presence = collab.getPresence(artifact.id);
-
+    const files = (version === undefined && collab.getLiveFiles(artifact.id)) || artifact.files;
+    const fileTags = Object.fromEntries(Object.entries(files).map(([path, text]) => [path, tagOf(text)]));
+    const had = new Set(c.req.query("have")?.split(","));
     return c.json({
       artifact: {
         ...artifact,
-        files: liveFiles ?? artifact.files,
+        files: Object.fromEntries(Object.entries(files).filter(([path]) => !had.has(fileTags[path]!))),
       },
-      annotations,
-      diff,
-      kv,
-      presence,
+      fileTags,
+      annotations: repo.listAnnotations(artifact.id),
+      presence: collab.getPresence(artifact.id),
       watchers: events.getWatchers(artifact.id),
     });
   });
@@ -963,7 +964,6 @@ export function createApiRouter(
     if (!artifact) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     const liveFiles = collab.getLiveFiles(artifact.id) ?? undefined;
     const annotations = repo.listAnnotations(artifact.id, "open");
-    const diff = repo.getDiff(artifact.id, undefined, undefined, liveFiles);
     const summary = c.req.query("summary") || undefined;
     const prompt = formatFeedbackPrompt({
       artifactId: artifact.id,
@@ -973,7 +973,7 @@ export function createApiRouter(
       studioUrl: `${effectivePublicOrigin(c.req.raw, config)}/a/${artifact.slug}`,
       summary,
       annotations,
-      diff: diff?.diff ?? null,
+      edits: repo.getDiff(artifact.id, undefined, undefined, liveFiles),
     });
     return c.json({ prompt });
   });
@@ -1034,7 +1034,7 @@ export function createApiRouter(
   ) => {
     const liveFiles = collab.getLiveFiles(artifactId) ?? undefined;
     const openAnnotations = repo.listAnnotations(artifactId, "open");
-    const diff = repo.getDiff(artifactId, undefined, undefined, liveFiles);
+    const edits = repo.getDiff(artifactId, undefined, undefined, liveFiles);
     const artifact = repo.getArtifact(artifactId);
     const prompt = formatFeedbackPrompt({
       artifactId,
@@ -1047,7 +1047,7 @@ export function createApiRouter(
           | string
           | undefined,
       annotations: openAnnotations,
-      diff: diff?.diff ?? null,
+      edits,
     });
     return {
       timedOut,
@@ -1056,13 +1056,13 @@ export function createApiRouter(
       cursor: events.getCursor(artifactId),
       events: matchedEvents,
       openAnnotations,
-      diff: diff
+      diff: edits?.diff.files.length
         ? {
-            fromVersion: diff.fromVersion,
-            toVersion: diff.toVersion,
-            additions: diff.diff.additions,
-            deletions: diff.diff.deletions,
-            unified: diff.diff.unified,
+            fromVersion: edits.fromVersion,
+            toVersion: edits.toVersion,
+            additions: edits.diff.additions,
+            deletions: edits.diff.deletions,
+            unified: firstLines(edits.diff.unified, MAX_FEEDBACK_DIFF_CHARS),
           }
         : null,
       prompt,
