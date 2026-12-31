@@ -28,6 +28,7 @@ class FakeStorage {
   removeItem = (key: string) => void this.items.delete(key);
 }
 
+const page = { document: globalThis.document, window: globalThis.window, localStorage: globalThis.localStorage };
 const mocks: Array<{ mockRestore(): void }> = [];
 beforeAll(() => {
   const start = real.now();
@@ -45,6 +46,7 @@ beforeAll(() => {
 });
 afterAll(() => {
   for (const mock of mocks) mock.mockRestore();
+  Object.assign(globalThis, page);
 });
 
 const cleanups: Array<() => void> = [];
