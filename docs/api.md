@@ -85,7 +85,7 @@ Artifacts in the project refer to a file as `@project/<path>`: as a React/3D imp
 An `anchor` says what a comment is about. Without one, it is about the whole artifact.
 - Some words are enough: `{ "type": "text", "quote": "retries three times" }`. So is a place in the source, `{ "type": "text", "line": 42 }` with `filePath` unless it is the main file, or a slide, `{ "type": "text", "slideIndex": 2 }`, counted from 0. If the words are there more than once, quote more of them or add their `line`.
 - Agents get `400 WRONG_PLACE` with the reason if there is no such place.
-- A comment stays with its words when the text around them changes. For that, `before`, `after` and `near` (0 for the start of the text, 1 for its end) are stored along with them. In answers, `filePath`, `line` and `slideIndex` always say where the words are now, and `quoteNote` tells if they were changed or removed, or if it isn't certain which of several places is meant.
+- A comment stays with its words when the text around them changes. For that, `before`, `after` and `near` (0 for the start of the text, 1 for its end) are stored along with them, and of a passage over 500 characters only the beginning, with the number of all its letters and digits as `length`. In answers, `filePath`, `line` and `slideIndex` always say where the words are now, and `quoteNote` tells if they were changed or removed, or if it isn't certain which of several places is meant.
 - `selector`, `tagName` and the positions in percent and pixels come from clicks on a rendered artifact.
 
 ### Feedback Queue & Prompt Generation

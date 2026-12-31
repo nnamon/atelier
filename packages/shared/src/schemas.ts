@@ -157,8 +157,9 @@ export const AnchorSchema = z.object({
   type: z.enum(["element", "text", "point", "general"]).default("general"),
   selector: shortened(2000).optional(),
   tagName: shortened(60).optional(),
-  /** The words it is about. */
+  /** The words it is about, or the beginning of a long passage, and how many letters and digits all of that has. */
   quote: shortened(MAX_QUOTE).optional(),
+  length: z.number().int().min(1).optional(),
   /** What stands around them, and about where in the text they are (0–1). The same words can be in a text more than once. */
   before: z.string().transform((value) => value.slice(-200)).optional(),
   after: z.string().transform((value) => value.slice(0, 200)).optional(),

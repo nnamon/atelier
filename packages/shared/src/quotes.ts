@@ -5,6 +5,8 @@ import { shorten } from "./text.js";
 export interface Quote {
   /** Only the beginning of a long passage, and then it ends with "…". */
   quote?: string | undefined;
+  /** How many letters and digits all of a long passage has. */
+  length?: number | undefined;
   before?: string | undefined;
   after?: string | undefined;
   /** About where in the text they were, from 0 (its start) to 1 (its end). */
@@ -54,6 +56,8 @@ const MARKUP = new RegExp(
     /^[ \t>]*(?:`{3,}|~{3,}).*/,
     /^[ \t>]*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ x]\][ \t])?/,
     /&#?\w+;/,
+    // The beginning of a long passage can end within a link or a tag.
+    /(?:\]\([^()\n]*|\[\[[^\]|\n]*|<\/?[a-z][^<>]*|&#?\w*)…(?![^])/,
   ]
     .map((it) => it.source)
     .join("|"),
@@ -90,12 +94,12 @@ class Letters {
     this.row = words.join("");
   }
 
-  /** Which word a letter of the row belongs to. */
-  private wordAt(at: number): number {
-    let [low, high] = [0, this.rowAt.length - 1];
+  /** Which word a place belongs to, or comes after, by where the words start. */
+  private wordAt(place: number, starts = this.rowAt): number {
+    let [low, high] = [0, starts.length - 1];
     while (low < high) {
       const middle = (low + high + 1) >> 1;
-      if (this.rowAt[middle]! <= at) low = middle;
+      if (starts[middle]! <= place) low = middle;
       else high = middle - 1;
     }
     return low;
@@ -105,6 +109,13 @@ class Letters {
   placeOf(at: number): number {
     const word = this.wordAt(at);
     return (this.textAt[word] ?? 0) + at - (this.rowAt[word] ?? 0);
+  }
+
+  /** How many letters stand before a place in the text. */
+  before(place: number): number {
+    const word = this.wordAt(place, this.textAt);
+    const inWord = Math.max(0, place - (this.textAt[word] ?? 0));
+    return Math.min((this.rowAt[word] ?? 0) + inWord, this.rowAt[word + 1] ?? this.row.length);
   }
 
   passage(start: number, end: number): Passage {
@@ -129,8 +140,8 @@ function readingsOf(text: string): Letters[] {
   return bare.row === plain.row ? [plain] : [plain, bare];
 }
 
-function* placesOf(row: string, part: string): Generator<number> {
-  for (let at = part ? row.indexOf(part) : -1; at >= 0; at = row.indexOf(part, at + 1)) yield at;
+function* placesOf(row: string, part: string, from = 0): Generator<number> {
+  for (let at = part ? row.indexOf(part, from) : -1; at >= 0; at = row.indexOf(part, at + 1)) yield at;
 }
 
 /** How many letters on both sides of a passage are still the same. */
@@ -154,10 +165,16 @@ function restOf(words: string, row: string): [start: number, end: number] | unde
   return found;
 }
 
-/** Where a long passage ends, of which the quote has only the beginning: before what followed it. */
-function endOfPassage(row: string, from: number, after: string): number {
+/** All of a long passage, of which only the beginning was found: up to what followed it. `letters` are those without markup. */
+function wholePassage(letters: Letters, { from, to }: Passage, after: string, length?: number): Passage {
+  const { row } = letters;
+  const [start, quoted] = [letters.before(from), letters.before(to)];
   const next = after.slice(0, TELLING);
-  return Math.max(from, next.length < TELLING ? row.lastIndexOf(next) : row.indexOf(next, from));
+  // The same can follow several parts of it, such as the rows of a table.
+  const last = length === undefined ? quoted : Math.max(quoted, Math.min(row.length, start + length));
+  const costOf = (at: number) => Math.abs(at - last) / SLACK - Math.floor(sameAround(row, at, at, "", after) / 8);
+  const end = next ? best(placesOf(row, next, quoted), costOf) ?? last : row.length;
+  return { from, to: letters.passage(start, end).to };
 }
 
 function best<T>(all: Iterable<T>, costOf: (it: T) => number): T | undefined {
@@ -251,7 +268,7 @@ function findArea(letters: Letters, left: string, words: string, right: string, 
   };
 }
 
-function find(text: string, readings: Letters[], { quote = "", before, after, near = 0 }: Quote): FoundQuote | null {
+function find(text: string, readings: Letters[], { quote = "", length, before, after, near = 0 }: Quote): FoundQuote | null {
   const away = (from: number) => Math.abs(from / Math.max(1, text.length) - near);
   const wanted = readingsOf(quote).flatMap(({ row }) => row || []);
   if (!wanted.length) {
@@ -265,6 +282,7 @@ function find(text: string, readings: Letters[], { quote = "", before, after, ne
   const right = new Letters(after ?? "", true).row;
   /** Only the beginning of a long passage, so what stands after it isn't what follows the quote. */
   const isCut = quote.endsWith("…") && after !== undefined;
+  const all = (passage: Passage) => (isCut ? wholePassage(readings.at(-1)!, passage, right, length) : passage);
   const places = wanted.map((words) =>
     readings.flatMap((letters) =>
       [...placesOf(letters.row, words)].map((start) => {
@@ -275,12 +293,7 @@ function find(text: string, readings: Letters[], { quote = "", before, after, ne
   ).find((it) => it.length > 0) ?? [];
   type Place = (typeof places)[number];
   const isPartOfWord = ({ from, to }: Place) => LETTER.test(text[from - 1] ?? "") || LETTER.test(text[to] ?? "");
-  const same = (place: Place, isClear: boolean): FoundQuote => ({
-    from: place.from,
-    to: isCut ? place.letters.passage(place.start, endOfPassage(place.letters.row, place.end, right)).to : place.to,
-    isSame: true,
-    isClear,
-  });
+  const same = ({ from, to }: Place, isClear: boolean): FoundQuote => ({ ...all({ from, to }), isSame: true, isClear });
 
   // A few letters around it are the same by chance.
   const costOf = (it: Place) => (isPartOfWord(it) ? 0.5 : 0) - Math.floor(it.around / 8);
@@ -308,7 +321,7 @@ function find(text: string, readings: Letters[], { quote = "", before, after, ne
     if (inARow < (isReplaced ? Math.max(TELLING, (count * PART) / 2) : MOVED)) {
       const from = after ?? rest?.start ?? before ?? middle;
       const [start, end] = letters.wholeWords(from, Math.max(from, before ?? rest?.end ?? from), false);
-      if (isCut) return { ...letters.passage(start, endOfPassage(letters.row, end, right)), isSame: false, isClear };
+      if (isCut) return { ...all(letters.passage(start, end)), isSame: false, isClear };
       // Their neighbours were changed, too.
       const left = end - start > 1.5 * words.length ? restOf(words, letters.row.slice(start, end)) : undefined;
       const passage = left ? letters.wholeWords(start + left[0], start + left[1], true) : [start, end] as const;
@@ -328,7 +341,7 @@ export function quoteFinder(text: string): (quote: Quote) => FoundQuote | null {
 }
 
 /** What to keep of a passage, so that it can be found again in a later version of the text. */
-export function quoteAt(text: string, from: number, to: number): Required<{ [K in keyof Quote]: NonNullable<Quote[K]> }> {
+export function quoteAt(text: string, from: number, to: number): { quote: string; length?: number; before: string; after: string; near: number } {
   const words = text.slice(from, to);
   const start = from + words.length - words.trimStart().length;
   const quote = words.trim();
@@ -337,6 +350,7 @@ export function quoteAt(text: string, from: number, to: number): Required<{ [K i
   const bare = (part: string) => part.replace(MARKUP, "");
   return {
     quote: shorten(quote, MAX_QUOTE),
+    ...(quote.length > MAX_QUOTE ? { length: new Letters(quote, true).row.length } : {}),
     before: bare(text.slice(Math.max(0, start - 10 * CONTEXT), start)).slice(-CONTEXT),
     after: bare(text.slice(end, end + 10 * CONTEXT)).slice(0, CONTEXT),
     near: start / Math.max(1, text.length),
@@ -344,8 +358,9 @@ export function quoteAt(text: string, from: number, to: number): Required<{ [K i
 }
 
 /** The words that a comment is about. Before 0.9 one only knew how far down the page they were. */
-export const quoteOf = ({ quote, before, after, near, yPct = 0 }: AnnotationAnchor): Quote => ({
+export const quoteOf = ({ quote, length, before, after, near, yPct = 0 }: AnnotationAnchor): Quote => ({
   quote,
+  length,
   before,
   after,
   near: near ?? yPct / 100,

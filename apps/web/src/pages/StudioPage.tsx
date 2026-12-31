@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   locateComments,
+  quoteOf,
   type AnnotationAnchor,
   type AnnotationThread,
   type PresenceActor,
+  type Quote,
   type VersionDiff,
 } from "@atelier/shared";
 import {
@@ -176,9 +178,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const [outlineOpen, setOutlineOpen] = useState(false);
 
   const [followingActorId, setFollowingActorId] = useState<string | null>(null);
-  /** The line to go to, until a view did. */
-  const [jumpToLine, setJumpToLine] = useState<number | null>(null);
-  const onJumped = useCallback(() => setJumpToLine(null), []);
+  /** The line to go to, until a view did. In the code, `words` are selected. */
+  const [jumpTo, setJumpTo] = useState<{ line: number; words?: Quote } | null>(null);
+  const onJumped = useCallback(() => setJumpTo(null), []);
   const [showPointers, setShowPointers] = useState(true);
   const [presenceOpen, setPresenceOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
@@ -231,7 +233,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     setActiveAnnotationId(null);
     setWantedComment(null);
     setFollowingActorId(null);
-    setJumpToLine(null);
+    setJumpTo(null);
     setPresenceOpen(false);
     setShareOpen(false);
     setTrashed(false);
@@ -390,7 +392,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       setSlideIndex(followedActor.slideIndex);
     }
     if (followedActor.activeLine !== undefined) {
-      setJumpToLine(followedActor.activeLine);
+      setJumpTo({ line: followedActor.activeLine });
     }
     if (followedActor.activeView === "code") {
       setViewMode("source");
@@ -500,11 +502,12 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const currentEntryContent = (artifact && files[artifact.entryFile]) ?? "";
 
   /** Opens the code at what a comment is about. */
-  const showInCode = ({ filePath = "", line }: AnnotationAnchor) => {
+  const showInCode = (anchor: AnnotationAnchor) => {
+    const { filePath = "", line } = anchor;
     if (files[filePath] === undefined) return toast(`There is no file “${filePath}” anymore`);
     carryOver();
     setSelectedFile(filePath);
-    setJumpToLine(line ?? null);
+    setJumpTo(line ? { line, words: quoteOf(anchor) } : null);
     if (showStage) switchViewMode(canSplit ? "split" : "source");
   };
   const onShown = (isThere: boolean) => {
@@ -517,9 +520,18 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   };
   /** Goes to what a comment is about. */
   const showComment = (thread: AnnotationThread) => {
-    const { filePath } = thread.anchor;
+    const { type, filePath } = thread.anchor;
     setActiveAnnotationId(thread.id);
-    if ((isMarkdown || isMarkdownDeck) && filePath && filePath !== artifact?.entryFile) return showInCode(thread.anchor);
+    if (!artifact || type === "general") return;
+    const { kind, entryFile } = artifact;
+    const isText = isMarkdown || isMarkdownDeck;
+    if (isText && filePath && filePath !== entryFile) return showInCode(thread.anchor);
+    if (viewMode === "source" && !diffRange) {
+      // Somebody who reads the source wants to see it there.
+      const [{ anchor }] = locateComments([thread], { kind, entryFile, files }, "all") as [AnnotationThread];
+      if (anchor.line) return showInCode({ filePath: entryFile, ...anchor });
+      if (isText && anchor.quote) return toast("What this comment is about isn't there anymore");
+    }
     setWantedComment(thread.id);
     showArtifact();
   };
@@ -905,7 +917,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               onShown={onShown}
               presence={authors}
               remotePresence={remotePresence}
-              jumpToLine={jumpToLine}
+              jumpToLine={jumpTo?.line}
               onJumped={onJumped}
               initialAnchor={reading.anchor}
               onRegisterAnchorCapture={reading.registerCapture}
@@ -939,7 +951,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           activeAnnotationId={activeAnnotationId}
           wanted={wantedComment}
           onShown={onShown}
-          jumpToLine={jumpToLine}
+          jumpToLine={jumpTo?.line}
           onJumped={onJumped}
           initialAnchor={reading.anchor}
           onRegisterAnchorCapture={reading.registerCapture}
@@ -1461,7 +1473,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                       status: `Editing ${activeFile} · L${line}`,
                     })
                   }
-                  jumpToLine={jumpToLine}
+                  jumpTo={jumpTo}
                   onJumped={onJumped}
                   initialAnchor={isDocumentSource ? reading.anchor : null}
                   onRegisterAnchorCapture={
@@ -1788,7 +1800,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                             setFollowingActorId(null);
                           } else {
                             setFollowingActorId(actor.actorId);
-                            if (actor.activeLine) setJumpToLine(actor.activeLine);
+                            if (actor.activeLine) setJumpTo({ line: actor.activeLine });
                           }
                           setPresenceOpen(false);
                         }}

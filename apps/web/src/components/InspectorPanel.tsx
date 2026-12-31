@@ -402,6 +402,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 const pinNum = pinNumbers.get(ann.id);
                 const pinColor = colorForAuthor(ann.authorLabel, ann.authorType, presence);
                 const confirming = confirmDeleteId === ann.id;
+                const hasPlace = ann.anchor.type !== "general";
                 return (
                   <div
                     key={ann.id}
@@ -409,8 +410,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       if (el) threadRefs.current.set(ann.id, el);
                       else threadRefs.current.delete(ann.id);
                     }}
-                    className={`p-3 flex flex-col gap-2 ${
-                      isSelected ? "bg-[var(--bg-subtle)]" : ""
+                    onClick={(e) => {
+                      // Not when somebody uses one of its buttons, or selects some of its words.
+                      const isMeant = !(e.target as Element).closest("button, form") && !window.getSelection()?.toString();
+                      if (hasPlace && isMeant) onFocusAnnotation(ann);
+                    }}
+                    className={`p-3 flex flex-col gap-2 ${isSelected ? "bg-[var(--bg-subtle)]" : ""} ${
+                      hasPlace ? "cursor-pointer" : ""
                     }`}
                   >
                     <div className="flex items-center gap-1.5">

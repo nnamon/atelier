@@ -33,6 +33,7 @@ import { html } from "@codemirror/lang-html";
 import { css } from "@codemirror/lang-css";
 import { json } from "@codemirror/lang-json";
 import { markdown } from "@codemirror/lang-markdown";
+import { quoteFinder, type Quote } from "@atelier/shared";
 import { Plus, Save, Trash2 } from "lucide-react";
 import { catchSearchKey, editorSearch } from "../lib/editorSearch.js";
 import { fileDropExtension, type FileInserter } from "../lib/fileDrop.js";
@@ -60,8 +61,8 @@ interface CollabEditorProps {
   onInsertFiles?: FileInserter;
   onScrollTop?: (scrollTop: number, maxScrollTop?: number, silent?: boolean) => void;
   onLocationChange?: (loc: { line: number }) => void;
-  /** The line to go to, until `onJumped`. */
-  jumpToLine?: number | null;
+  /** The line to go to, or some words to go to and to select, until `onJumped`. */
+  jumpTo?: { line: number; words?: Quote } | null;
   onJumped?: () => void;
   initialAnchor?: ReadingAnchor | null;
   onRegisterAnchorCapture?: (fn: (() => ReadingPlace | null) | null) => void;
@@ -149,7 +150,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
   onInsertFiles,
   onScrollTop,
   onLocationChange,
-  jumpToLine = null,
+  jumpTo = null,
   onJumped,
   initialAnchor = null,
   onRegisterAnchorCapture,
@@ -305,10 +306,13 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
   }, [onRegisterAnchorCapture]);
 
   useEffect(() => {
-    if (!placeRef.current || jumpToLine === null) return;
+    const view = viewRef.current;
+    if (!view || !jumpTo) return;
     onJumped?.();
-    placeRef.current.goTo({ line: jumpToLine });
-  }, [jumpToLine, artifactId, activeFile, ytext, awareness, isReadOnly, readOnlyContent]);
+    const words = jumpTo.words && quoteFinder(view.state.doc.toString())(jumpTo.words);
+    if (words) view.dispatch({ selection: { anchor: words.from, head: words.to } });
+    placeRef.current!.goTo(words ? { position: words.from } : jumpTo);
+  }, [jumpTo, artifactId, activeFile, ytext, awareness, isReadOnly, readOnlyContent]);
 
   const submitNewFile = (e: React.FormEvent) => {
     e.preventDefault();

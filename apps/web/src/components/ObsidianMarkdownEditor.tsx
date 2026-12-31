@@ -401,6 +401,8 @@ export const ObsidianMarkdownEditor: React.FC<ObsidianMarkdownEditorProps> = ({
                   pick("text", selection.passage);
                   setSelection(null);
                   window.getSelection()?.removeAllRanges();
+                  // The next key would replace all of it.
+                  viewRef.current?.dispatch({ selection: { anchor: selection.passage.to } });
                 }}
                 style={{ top: selection.top, left: selection.left }}
                 className="absolute z-30 sp-btn sp-btn-solid shadow-sm"

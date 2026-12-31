@@ -69,8 +69,23 @@ describe("quoteFinder", () => {
     expect(findQuote(`New. Something before. ${passage}`, quoteAt(text.slice(0, 18 + passage.length), 18, 1e9))).toMatchObject({
       from: 23, to: 22 + passage.length,
     });
-    // If what came after it is gone, the beginning will do.
-    expect(findQuote(`Something before. ${passage} An end.`, quote)?.to).toBe(18 + 499);
+    expect(findQuote(`Something before. ${passage} An end.`, quote)).toMatchObject({ from: 18, to: 17 + passage.length });
+    // In comments from before 0.9 only its beginning is known.
+    expect(findQuote(`Something before. ${passage} An end.`, { ...quote, length: undefined })?.to).toBe(18 + 499);
+  });
+
+  test("knows which part of a repetitive text a long passage ends with", () => {
+    const row = (i: number) => `| [Row ${i}](https://example.com/rows/${i}) | 1 | and what every row ends with, whatever its number |\n`;
+    const [from, to] = [5, 55].map((i) => Array.from({ length: i }, (_, k) => row(k)).join("").length) as [number, number];
+    const table = Array.from({ length: 80 }, (_, i) => row(i)).join("");
+    const quote = quoteAt(table, from, to);
+    const [start, end] = [table.indexOf("Row 5]"), table.lastIndexOf(" |", to)];
+    expect(findQuote(table, quote)).toMatchObject({ from: start, to: end });
+    expect(findQuote(`${"Something new. ".repeat(50)}${table}`, quote)).toMatchObject({ from: start + 750, to: end + 750 });
+    // As it looks in the finished document.
+    const shown = table.replace(/\]\([^)]*\)|\[/g, "");
+    const found = findQuote(shown, quote)!;
+    expect(shown.slice(found.from, found.to)).toMatch(/^Row 5 [^]*\n\| Row 54 .* whatever its number$/);
   });
 
   test("leaves out the spaces around a selection", () => {
