@@ -12,7 +12,7 @@ import { useFullscreen } from "../lib/useFullscreen.js";
 import { usePageBar } from "../lib/usePageBar.js";
 import { useReadingPlace } from "../lib/useReadingPlace.js";
 import { useScrollChrome } from "../lib/useScrollChrome.js";
-import { Centered, Unreachable } from "../components/ui.js";
+import { bringIntoView, Centered, FilePath, Unreachable } from "../components/ui.js";
 
 const MarkdownView = lazyPart(() => import("../components/MarkdownView.js").then((m) => m.MarkdownView));
 const DeckView = lazyPart(() => import("../components/DeckView.js").then((m) => m.DeckView));
@@ -175,7 +175,9 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
                 {filePaths.map((fp) => (
                   <button
                     key={fp}
+                    ref={fp === sourceFile ? bringIntoView : undefined}
                     type="button"
+                    title={fp}
                     onClick={() => setActiveSourceFile(fp)}
                     className={`px-2.5 py-1 mono text-[11px] border cursor-pointer whitespace-nowrap ${
                       fp === sourceFile
@@ -183,7 +185,7 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
                         : "border-transparent text-[var(--fg-muted)]"
                     }`}
                   >
-                    {fp}
+                    <FilePath path={fp} />
                   </button>
                 ))}
               </div>

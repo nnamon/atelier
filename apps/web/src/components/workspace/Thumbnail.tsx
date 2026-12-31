@@ -84,7 +84,7 @@ const TextThumb: React.FC<{ artifact: ArtifactSummary }> = ({ artifact }) => {
   return (
     <div ref={ref} className="absolute inset-0 bg-[var(--bg)] [content-visibility:auto]">
       <div
-        className={`sp-thumb-prose ${kind === "deck" ? "h-[400px] flex flex-col justify-center" : ""}`}
+        className={`sp-thumb-prose ${kind === "deck" ? "h-[400px] flex flex-col justify-center-safe" : ""}`}
         style={{ transform: `scale(${width / 640})` }}
       >
         {markdown && <Prose markdown={markdown} />}

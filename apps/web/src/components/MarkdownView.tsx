@@ -129,10 +129,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
   const lastPartNonceRef = useRef<number>(0);
   const restoredAnchorNonceRef = useRef<number>(0);
   const releaseHoldRef = useRef<(() => void) | null>(null);
-  useEffect(() => {
-    takeKeyboard(scrollRef.current);
-    return () => releaseHoldRef.current?.();
-  }, []);
+  useEffect(() => takeKeyboard(scrollRef.current), []);
   const suppressChromeUntilRef = useRef<number>(0);
 
   const lineCount = useMemo(() => content.split("\n").length, [content]);
@@ -166,7 +163,14 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
   /** Where somebody has scrolled to, for when everything around it changes size. */
   const placeRef = useRef<ReadingPlace | null>(null);
   const placeTimerRef = useRef(0);
-  useEffect(() => () => clearTimeout(placeTimerRef.current), []);
+  // Not later: once another view is there, nothing may measure this one any more.
+  useLayoutEffect(
+    () => () => {
+      releaseHoldRef.current?.();
+      clearTimeout(placeTimerRef.current);
+    },
+    []
+  );
   const latest = useRef({ capture, goTo });
   latest.current = { capture, goTo };
   const lastSectionRef = useRef<string>("");

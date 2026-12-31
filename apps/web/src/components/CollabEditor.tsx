@@ -35,6 +35,7 @@ import { json } from "@codemirror/lang-json";
 import { markdown } from "@codemirror/lang-markdown";
 import { quoteFinder, type Quote } from "@atelier/shared";
 import { Plus, Save, Trash2 } from "lucide-react";
+import { bringIntoView, FilePath } from "./ui.js";
 import { catchSearchKey, editorSearch } from "../lib/editorSearch.js";
 import { fileDropExtension, type FileInserter } from "../lib/fileDrop.js";
 import { openEditorAt, type EditorPlace } from "../lib/editorAnchor.js";
@@ -335,6 +336,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
             return (
               <div
                 key={fp}
+                ref={active ? bringIntoView : undefined}
                 className={`flex items-center border-r border-[var(--border)] shrink-0 ${
                   active ? "bg-[var(--bg)] text-[var(--fg)]" : "text-[var(--fg-muted)]"
                 }`}
@@ -345,9 +347,10 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
                     setConfirmDeleteFile(null);
                     onSelectFile(fp);
                   }}
+                  title={fp}
                   className="px-3 h-full mono text-[11px] font-medium cursor-pointer whitespace-nowrap"
                 >
-                  {fp}
+                  <FilePath path={fp} />
                 </button>
                 {!isReadOnly && filePaths.length > 1 && active && (
                   confirming ? (
@@ -366,7 +369,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
                       type="button"
                       onClick={() => setConfirmDeleteFile(fp)}
                       title={`Delete ${fp}`}
-                      className="pr-2 text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
+                      className="h-full pr-2 text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
                     >
                       <Trash2 size={11} />
                     </button>
