@@ -247,9 +247,14 @@ const comments = atelierComments?.startComments({
   },
 });
 
+/** What a page without a body can do nothing with. The studio says all of it again when the page is ready. */
+const NEEDS_BODY = new Set(["set_annotate_mode", "sync_pins", "show_anchor", "set_chrome_inset", "go_to"]);
+
 window.addEventListener("message", (ev) => {
   const msg = ev.data;
   if (!msg || msg.channel !== "atelier-host" || msg.nonce !== CFG.nonce) return;
+  // Scripts in its head may take a while to load.
+  if (!document.body && NEEDS_BODY.has(msg.type)) return;
   if (comments?.receive(msg)) return;
 
   if (msg.type === "kv_response") {

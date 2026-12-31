@@ -181,6 +181,31 @@ test("a comment on a web page finds its words in the next version, and no dialog
   await expect(pin).toBeHidden();
 });
 
+test("a page that still waits for a script gets its comments when it has loaded, and pins follow what scrolls in it", async ({ atelier, page }) => {
+  const script = "https://cdn.jsdelivr.net/npm/slow";
+  let answer: (() => Promise<void>) | undefined;
+  await page.route(script, (route) => {
+    answer = () => route.fulfill({ contentType: "text/javascript", body: "" });
+  });
+  const rows = Array.from({ length: 60 }, (_, i) => `<p>Row ${i}.</p>`).join("");
+  const slug = await atelier.add("html", `<head><script src="${script}"></script></head><body><div style="height: 300px; overflow: auto">${rows}</div>`);
+  const comment = (body: string, quote: string) =>
+    atelier.api(`/artifacts/${slug}/annotations`, "POST", { body, authorLabel: "Somebody", anchor: { type: "element", tagName: "p", quote } });
+  await comment("Why the second?", "Row 2.");
+  await page.goto(`${atelier.url}/a/${slug}`);
+  await expect.poll(() => Boolean(answer)).toBe(true);
+  await comment("Why the fourth?", "Row 4.");
+  await expect(panel(page).getByText("Why the fourth?", { exact: true })).toBeVisible();
+  await answer!();
+
+  const text = page.locator("[data-stage]").contentFrame();
+  const pins = text.locator("[data-atelier-pin-id]");
+  await expect(pins.filter({ visible: true })).toHaveCount(2);
+  await expect(page.getByText("Runtime error")).toHaveCount(0);
+  await text.locator("div").first().evaluate((box) => (box.scrollTop = 600));
+  await expect(pins.filter({ visible: true })).toHaveCount(0);
+});
+
 test("a finger can scroll while annotating, and picks something with a tap", async ({ atelier, browser, browserName }) => {
   test.skip(browserName !== "chromium", "Only Chromium lets a test move a finger");
   const context = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
