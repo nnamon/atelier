@@ -215,8 +215,13 @@ export const Menu: React.FC<{
       top: below + list.height > innerHeight - 8 ? Math.max(8, btn.top - list.height - 4) : below,
       left: Math.max(8, Math.min(btn.right - list.width, innerWidth - list.width - 8)),
     });
-    listRef.current!.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
   }, [open]);
+
+  // Nothing can be focused before it is visible.
+  const isPlaced = open && pos !== null;
+  useLayoutEffect(() => {
+    if (isPlaced) listRef.current!.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
+  }, [isPlaced]);
 
   useEffect(() => {
     if (!open) return;
@@ -319,6 +324,24 @@ export const Menu: React.FC<{
   );
 };
 
+// -------------------- File tabs --------------------
+
+/** The path of a file. Where there is too little room for it, the folders are cut off before the name. */
+export const FilePath: React.FC<{ path: string }> = ({ path }) => {
+  const at = path.lastIndexOf("/") + 1;
+  return (
+    <span className="flex max-w-72">
+      {at > 0 && <span className="truncate shrink-[9999]">{path.slice(0, at)}</span>}
+      <span className="truncate">{path.slice(at)}</span>
+    </span>
+  );
+};
+
+/** For the tab of the file that is open: there can be more tabs than fit. */
+export const bringIntoView = (tab: HTMLElement | null): void => {
+  tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
+};
+
 // -------------------- Toasts --------------------
 
 interface Toast {
@@ -363,7 +386,7 @@ export const Toaster: React.FC = () => {
       {items.map((t) => (
         <div
           key={t.id}
-          className={`pointer-events-auto max-w-full inline-flex items-center gap-3 px-3.5 py-2 text-[12.5px] font-medium rounded-[2px] shadow-lg ${
+          className={`max-w-full inline-flex items-center gap-3 px-3.5 py-2 text-[12.5px] font-medium rounded-[2px] shadow-lg ${
             t.error ? "bg-[var(--danger)] text-white" : "bg-[var(--fg)] text-[var(--bg)]"
           }`}
         >
@@ -375,7 +398,7 @@ export const Toaster: React.FC = () => {
                 dropToast(t.id);
                 t.action!.onClick();
               }}
-              className="font-semibold underline underline-offset-2 cursor-pointer shrink-0"
+              className="pointer-events-auto font-semibold underline underline-offset-2 cursor-pointer shrink-0"
             >
               {t.action.label}
             </button>

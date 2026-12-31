@@ -128,6 +128,15 @@ export async function open(page: Page, url: string): Promise<Locator> {
   return textOf(page);
 }
 
+/** Opens a document in an editor. */
+export async function edit(page: Page, url: string, view: "Edit" | "Split" | "Raw" = "Edit"): Promise<Locator> {
+  await page.goto(url);
+  await page.getByRole("button", { name: view, exact: true }).click();
+  const text = page.locator(".cm-content");
+  await expect(text).toBeVisible();
+  return text;
+}
+
 /** What somebody reads: the first paragraph that starts below the bar, and where it is in the window. */
 interface Passage {
   words: string;

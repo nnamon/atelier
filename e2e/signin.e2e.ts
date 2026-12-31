@@ -12,7 +12,8 @@ test.afterEach(async ({ atelier }) => {
 
 async function signIn(page: Page): Promise<void> {
   await page.getByLabel("Owner secret").fill(OWNER_SECRET);
-  await page.getByRole("button", { name: "Sign in" }).click();
+  // Firefox loses some clicks that come this soon after a page was opened.
+  await page.keyboard.press("Enter");
 }
 
 test("whoever is not signed in any more can sign in where they are", async ({ atelier, page, context }) => {
@@ -48,4 +49,12 @@ test("text typed after the sign-in ran out is saved once somebody signs in again
   await page.bringToFront();
   await expect.poll(() => atelier.textOf(slug), { timeout: 30_000 }).toContain("Typed meanwhile.");
   await expect(page.getByRole("link", { name: "Signed out" })).toHaveCount(0);
+});
+
+test("whoever has the right secret but keeps no cookie is told why nothing happens", async ({ atelier, page }) => {
+  // The server's answer, without its cookie.
+  await page.route("**/api/auth/login", (route) => route.fulfill({ json: { ok: true, authenticated: true } }));
+  await page.goto(atelier.url);
+  await signIn(page);
+  await expect(page.getByRole("alert")).toContainText("your browser refused the cookie");
 });

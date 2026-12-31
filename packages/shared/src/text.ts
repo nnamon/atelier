@@ -54,6 +54,10 @@ export function formatBytes(n: number): string {
   return `${(n / 1024 ** 3).toFixed(1).replace(/\.0$/, "")} GB`;
 }
 
+/** Cuts a text off with "…" if it is too long, but not in the middle of a character. */
+export const shorten = (text: string, maxChars: number): string =>
+  text.length <= maxChars ? text : `${text.slice(0, maxChars - 1).replace(/[\ud800-\udbff]$/, "")}…`;
+
 /** The beginning of a text, up to the end of a line unless that would leave out more than half. */
 export function firstLines(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;

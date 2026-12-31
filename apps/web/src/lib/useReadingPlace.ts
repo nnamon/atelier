@@ -1,3 +1,4 @@
+import { decodeName } from "@atelier/shared";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { addJump, entryKey, onLeave, useLocation } from "./nav.js";
 import { openingPlace, placeOfStep, savePlace } from "./places.js";
@@ -21,14 +22,8 @@ interface Target {
 let lastNonce = 0;
 const SAVE_MS = 200;
 
-function partInAddress(): string {
-  const raw = window.location.hash.slice(1);
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return raw;
-  }
-}
+/** The heading or footnote that the address names. */
+export const partInAddress = () => decodeName(window.location.hash.slice(1));
 
 /**
  * Where somebody is in a document. The place goes along from one view of it to another, and it is returned to after Back,

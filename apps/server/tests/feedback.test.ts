@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,60 @@ const cleanups: Array<() => void> = [];
 afterEach(() => cleanups.splice(0).forEach((clean) => clean()));
 
 const PAGE = Array.from({ length: 5_000 }, (_, i) => `<p>Paragraph ${i} of a long page.</p>`).join("\n");
+
+describe("an agent that waits", () => {
+  function waiting(headers = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "atelier-waiting-"));
+    const { app, repo, events, close } = createAtelierApp(loadConfig({ ATELIER_MODE: "local", ATELIER_DATA_DIR: dir }));
+    cleanups.push(() => (close(), rmSync(dir, { recursive: true, force: true })));
+    const { id } = repo.createArtifact({
+      title: "Notes",
+      files: { "index.md": "One" },
+      visibility: "private",
+      authorType: "agent",
+      authorLabel: "Agent",
+    });
+    const url = `/api/artifacts/${id}`;
+    const send = (method: string, path: string, body?: object) =>
+      app.request(url + path, { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body) });
+    return { answer: app.request(`${url}/wait`, { headers }) as Promise<Response>, send, count: () => events.getWatchers(id).count };
+  }
+
+  it("hears something now and then, so that no proxy or client hangs up", async () => {
+    const { setInterval } = globalThis;
+    const faster = spyOn(globalThis, "setInterval").mockImplementation(((run: () => void, ms: number, ...args: []) =>
+      setInterval(run, ms / 1000, ...args)) as never);
+    cleanups.push(() => faster.mockRestore());
+    const { answer, send, count } = waiting({ "accept-encoding": "gzip" });
+    const { headers, body } = await answer;
+    // Compressed, it would only leave the server once it is complete.
+    expect([headers.get("content-type"), headers.get("content-encoding")]).toEqual(["application/json", null]);
+    const reader = body!.pipeThrough(new TextDecoderStream()).getReader();
+    let text = "";
+    while (text.length < 5) text += (await reader.read()).value;
+    expect(text.trim()).toBe("");
+    await send("POST", "/annotations", { body: "Shorter, please." });
+    for (let part = await reader.read(); !part.done; part = await reader.read()) text += part.value;
+    expect(JSON.parse(text)).toMatchObject({ timedOut: false, events: [{ payload: { body: "Shorter, please." } }] });
+    expect(count()).toBe(0);
+  });
+
+  it("is told when the artifact is thrown away", async () => {
+    const { answer, send, count } = waiting();
+    const res = await answer;
+    await send("DELETE", "");
+    expect(await res.json()).toEqual({ error: "This artifact was moved to Trash", code: "IN_TRASH" });
+    expect(count()).toBe(0);
+  });
+
+  it("is forgotten when it hangs up", async () => {
+    const { answer, count } = waiting();
+    const { body } = await answer;
+    expect(count()).toBe(1);
+    await body!.cancel();
+    expect(count()).toBe(0);
+  });
+});
 
 /** An artifact that an agent wrote in two versions. */
 function longPage() {

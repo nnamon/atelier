@@ -17,6 +17,7 @@ import {
   TitleSchema,
   VisibilitySchema,
   WordsSchema,
+  completeAnchor,
   formatFeedbackPrompt,
   normalizeFilePath,
   unifiedDiff,
@@ -745,11 +746,8 @@ export function createAtelierMcpServer(
         activeView: "review",
       });
 
-      const annotations = repo.listAnnotations(
-        artifact.id,
-        args.includeResolved ? undefined : "open"
-      );
       const liveFiles = collab.getLiveFiles(artifact.id) ?? undefined;
+      const annotations = repo.locateAnnotations(artifact, liveFiles, args.includeResolved ? undefined : "open");
       const edits = repo.getDiff(artifact.id, undefined, undefined, liveFiles);
 
       if (args.acknowledgePending) {
@@ -804,7 +802,7 @@ export function createAtelierMcpServer(
 
   tool(
     "create_annotation",
-    "Post an agent comment or question in the artifact's Comments panel without modifying artifact content.",
+    'Post an agent comment or question without modifying artifact content. `anchor` says what it is about: some words, `{ type: "text", quote }`, a line, `{ type: "text", filePath, line }`, or a slide, `{ type: "text", slideIndex }`, counted from 0. Without it, the comment is about the whole artifact.',
     {
       idOrSlug: z.string().min(1),
       body: CommentSchema,
@@ -812,13 +810,15 @@ export function createAtelierMcpServer(
       authorLabel: AuthorLabelSchema.default("T3 Agent"),
     },
     async (args) => {
-      const thread = repo.createAnnotation(args.idOrSlug, {
-        authorType: "agent",
-        authorLabel: args.authorLabel,
-        anchor: args.anchor ?? { type: "general" },
-        body: args.body,
+      const artifact = repo.getArtifact(args.idOrSlug);
+      if (!artifact) return missingArtifact(args.idOrSlug);
+      const { anchor, problem } = completeAnchor(args.anchor ?? { type: "general" }, {
+        ...artifact,
+        files: collab.getLiveFiles(artifact.id) ?? artifact.files,
       });
-      if (!thread) return missingArtifact(args.idOrSlug);
+      if (problem) return errText(problem);
+      const { authorLabel, body } = args;
+      const thread = repo.createAnnotation(artifact.id, { authorType: "agent", authorLabel, anchor, body })!;
       collab.touchAgentPresence(thread.artifactId, {
         label: args.authorLabel,
         status: "Left a comment",
@@ -967,11 +967,11 @@ export function createAtelierMcpServer(
       }
       if (args.op === "set") {
         const entry = repo.setKv(row.id, args.key, args.value);
-        collab.broadcastEvent(row.id, "kv_updated");
+        collab.broadcastStorage(row.id, args.key);
         return okJson(entry);
       }
       const deleted = repo.deleteKv(row.id, args.key);
-      collab.broadcastEvent(row.id, "kv_updated");
+      if (deleted) collab.broadcastStorage(row.id, args.key);
       return okJson({ deleted });
     }
   );

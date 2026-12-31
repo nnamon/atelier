@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { SANDBOX_STATE_MARK } from "@atelier/shared";
 import { createAtelierApp, type AtelierAppContext } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
+import { BuiltPages, type BundleResult } from "../src/runtime/bundler.js";
 import { PageFiles } from "../src/runtime/page.js";
 import { readable } from "./helpers.js";
 
@@ -279,4 +280,21 @@ describe("whole artifacts", () => {
     const react = await render({ "App.tsx": `import n from "./data.json"; import "./a.css"; export default () => <p>{n.n}</p>;`, "data.json": `{"n":1}`, "a.css": "p{}", "more.csv": "a" });
     expect(react).toContain(`"assets":{"more.csv":"${embedded("text/csv;charset=utf-8", "a")}"}`);
   });
+});
+
+it("keeps built pages by their size, the ones that were opened last", () => {
+  const built = new BuiltPages(100);
+  const page = (length: number): BundleResult => ({ code: "x".repeat(length), styles: [], files: [], externalImports: [], compileMs: 1, cached: false });
+  const kept = () => ["a", "b", "c", "d"].filter((key) => built.get(key)).join("");
+  built.set("a", page(40));
+  built.set("b", page(40));
+  built.get("a");
+  built.set("c", page(40));
+  expect(kept()).toBe("ac");
+  built.set("c", page(60));
+  expect(kept()).toBe("ac");
+  built.set("d", page(101));
+  expect(kept()).toBe("");
+  built.set("b", page(100));
+  expect(kept()).toBe("b");
 });

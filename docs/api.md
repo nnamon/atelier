@@ -1,4 +1,4 @@
-# Navuln Atelier — API & Protocol Reference (v0.8.0)
+# Navuln Atelier — API & Protocol Reference (v0.9.0)
 
 This document defines the complete HTTP REST API, Streamable HTTP MCP interface, WebSocket multiplayer protocol, and `window.atelier` sandbox SDK.
 
@@ -12,7 +12,7 @@ This document defines the complete HTTP REST API, Streamable HTTP MCP interface,
 | `ATELIER_MODE=production` | Requires `HttpOnly; SameSite=Lax` owner cookie (`POST /api/auth/login`) **or** `Authorization: Bearer <ATELIER_API_KEY>` | Unauthenticated read-only access for `visibility in ('unlisted', 'public')` only; strips `project`, `threadId`, annotations | Token-gated; tokens rotate on overwrite and when reverting to `private` |
 
 - **CORS & WebSocket Origin:** Restricted to `ATELIER_PUBLIC_URL` (plus `ATELIER_ALLOWED_ORIGINS` and local dev ports in `local` mode). Arbitrary cross-origin browser requests with credentials are rejected (`403`).
-- **Error Envelope:** All `/api` errors return JSON `{ "error": "<human-readable message>", "code": "<MACHINE_CODE>", "details"?: ... }`. Unknown fields in a create, update or patch body are errors, not ignored. `413 TOO_LARGE` means the request is longer than 70 MB, and `507 STORAGE` that the server could not write, for example because its disk is full. With `curl`, use `--fail-with-body` instead of `-f` to see `error`.
+- **Error Envelope:** All `/api` errors return JSON `{ "error": "<human-readable message>", "code": "<MACHINE_CODE>", "details"?: ... }`. Unknown fields in a create, update or patch body are errors, not ignored. `413 TOO_LARGE` means the request is longer than 70 MB (a `413` without JSON comes from a proxy in front of Atelier), and `507 STORAGE` that the server could not write, for example because its disk is full. With `curl`, use `--fail-with-body` instead of `-f` to see `error`.
 - **Lengths:** A comment can have up to 100,000 characters. What only describes the rest is cut off with `…` when it is too long: titles after 200 characters, tags 40, author labels 80, version messages 2,000, statuses 120 and quoted passages 500.
 - **Reference:** `GET /api/docs` returns this document and `GET /api/skill` the agent guide, both matching the running version.
 
@@ -82,13 +82,19 @@ Artifacts in the project refer to a file as `@project/<path>`: as a React/3D imp
 - `POST /api/annotations/:annotationId/resolve` — Body: `{ resolved: boolean, note?, authorType?, authorLabel? }` → `{ annotation }`
 - `DELETE /api/annotations/:annotationId` → `{ ok: true }`
 
+An `anchor` says what a comment is about. Without one, it is about the whole artifact.
+- Some words are enough: `{ "type": "text", "quote": "retries three times" }`. So is a place in the source, `{ "type": "text", "line": 42 }` with `filePath` unless it is the main file, or a slide, `{ "type": "text", "slideIndex": 2 }`, counted from 0. If the words are there more than once, quote more of them or add their `line`.
+- Agents get `400 WRONG_PLACE` with the reason if there is no such place.
+- A comment stays with its words when the text around them changes. For that, `before`, `after` and `near` (0 for the start of the text, 1 for its end) are stored along with them, and of a passage over 500 characters only the beginning, with the number of all its letters and digits as `length`. In answers, `filePath`, `line` and `slideIndex` always say where the words are now, and `quoteNote` tells if they were changed or removed, or if it isn't certain which of several places is meant.
+- `selector`, `tagName` and the positions in percent and pixels come from clicks on a rendered artifact.
+
 ### Feedback Queue & Prompt Generation
 - `GET /api/artifacts/:idOrSlug/feedback/prompt?summary=...` → `{ prompt: string }`
 - `POST /api/artifacts/:idOrSlug/feedback` — Body: `{ summary?, threadId?, includeDiff?, annotationIds? }` → `201 { dispatch, bridge, notifiedWatchers }`. Wakes active `/wait` & `/events` agent watchers, queues feedback for MCP `read_feedback`, and optionally pushes to `ATELIER_T3_DISPATCH_URL`.
 - `GET /api/artifacts/:idOrSlug/feedback` → `{ dispatches: FeedbackDispatch[] }`
 
 ### Event Subscriptions & Agent Watchers
-- `GET /api/artifacts/:idOrSlug/wait?after=<seq>&events=annotation_created,annotation_replied,feedback_dispatched&timeout=300&agent=Agent` — One-shot blocking watcher (zero polling, zero idle tokens). Wakes immediately with `{ timedOut, artifactId, slug, cursor, events, openAnnotations, diff, prompt }` on human comments, replies, or **Send to agent** clicks. `events` are those since `after`: the latest 100, and `earlierEvents` says how many came before them. `diff` is what people changed since the last version of an agent, or `null`. Ignores agent-authored events by default (`includeAgent=1` to include). Surfaces `● Agent listening` live in the UI while connected.
+- `GET /api/artifacts/:idOrSlug/wait?after=<seq>&events=annotation_created,annotation_replied,feedback_dispatched&timeout=300&agent=Agent` — One-shot blocking watcher (zero polling, zero idle tokens). Wakes immediately with `{ timedOut, artifactId, slug, cursor, events, openAnnotations, diff, prompt }` on human comments, replies, or **Send to agent** clicks. `events` are those since `after`: the latest 100, and `earlierEvents` says how many came before them. `diff` is what people changed since the last version of an agent, or `null`. Ignores agent-authored events by default (`includeAgent=1` to include). Surfaces `● Agent listening` live in the UI while connected. `timeout` is in seconds, 300 by default and at most a day. `timedOut: true` says that nothing has happened, because the time is up or the server is restarting. While it waits, a space arrives every 20 seconds, so that proxies and clients don't hang up. If the artifact goes to Trash meanwhile, the answer is `{ error, code: "IN_TRASH" }`.
 - `GET /api/artifacts/:idOrSlug/events?after=<seq>&events=...&agent=Agent` — Standard Server-Sent Events (`text/event-stream`) subscription stream emitting `connected`, `annotation_created`, `annotation_replied`, `annotation_resolved`, `feedback_dispatched`, and `revision_created` with `Last-Event-ID` support and 20s keepalives.
 
 ### Binary Assets & Artifact-Scoped KV
@@ -97,7 +103,7 @@ Artifacts in the project refer to a file as `@project/<path>`: as a React/3D imp
 - `GET /blob/:token/:filename` — Serves an asset or a shared file with `Access-Control-Allow-Origin: *`, `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`. `Range` gets a part of it, so a page can jump in a video or read a large file piece by piece. The address never leads to anything else, so browsers keep what they have. Everything but images, audio, video, fonts and 3D models is a download, SVG included.
 - `GET /api/artifacts/:idOrSlug/kv` → `{ entries: KvEntry[] }`
 - `GET /api/artifacts/:idOrSlug/kv/:key` → `{ key, found, value }`
-- `PUT /api/artifacts/:idOrSlug/kv/:key` — Body: `{ value }` (512 KB max) → `{ entry }`
+- `PUT /api/artifacts/:idOrSlug/kv/:key` — Body: `{ value }` (512 KB max) → `{ entry }`. Pages that are open hear of it at once through `atelier.storage.onChange`.
 - `DELETE /api/artifacts/:idOrSlug/kv/:key` → `{ deleted }`
 
 ### Backups
@@ -131,7 +137,7 @@ Endpoint: `POST /mcp` (Streamable HTTP JSON-RPC 2.0). For stdio-only harnesses, 
 | `restore_revision` | Restore a previous version into a new head revision and sync live editors. |
 | `get_diff` | Compact unified diff (`fromVersion`, `toVersion`, `additions`, `deletions`, `changedFiles`, `unified`), of one file with `filePath`. By default what people changed since the last version of an agent. |
 | `read_feedback` | Open comments and pinned threads, how much people changed since the last version of an agent (`null` if nothing), recent dispatches, and all of it as `formattedMarkdown`. |
-| `create_annotation` | Post an agent comment or question in the Comments panel without editing content. |
+| `create_annotation` | Post an agent comment or question without editing content. With an `anchor` it is about some words, a line or a slide. |
 | `reply_annotation` | Reply inside an existing comment/annotation thread. |
 | `resolve_annotation` | Resolve or reopen a thread with an optional final reply `note`. |
 | `upload_asset` | Attach `.glb`, images, JSON, etc. via `base64` (MIME auto-inferred from extension; `localPath` requires `ATELIER_LOCAL_ASSET_ROOTS`). |
@@ -154,7 +160,7 @@ Every read/write/comment tool call automatically updates live agent presence (`�
   - `awareness_update`: `{ updateBase64 }` (CodeMirror remote cursors & selections via `y-protocols/awareness`; replayed on join)
   - `peer_left`: `{ awarenessClientId }` (cleans up departing collaborator's cursor immediately)
   - `presence_state`: `{ presence: PresenceActor[] }` (`activeLine`, `activeSection`, `activeView`, `status`, `color`)
-  - `artifact_event`: `{ event, artifactId, version?, actorLabel? }`
+  - `artifact_event`: `{ event, artifactId, version?, actorLabel?, key?, from? }`. With `kv_updated`, `key` is the entry, and `from` what the request that changed it had as `from`.
 - **Client → Server:**
   - `yjs_sync_step1`: `{ stateVectorBase64, roomEpoch }`
   - `yjs_update`: `{ updateBase64, roomEpoch, seq? }` (server rejects updates whose `roomEpoch` does not match the active room and sends a fresh `init`)
@@ -203,4 +209,5 @@ await window.atelier.storage.get(key)
 await window.atelier.storage.set(key, value)
 await window.atelier.storage.delete(key)
 await window.atelier.storage.list()
+window.atelier.storage.onChange((key, value) => {}) // somebody else changed or removed it; returns unsubscribe()
 ```

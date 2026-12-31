@@ -45,6 +45,6 @@ export function keyName(e: KeyboardEvent): string {
 }
 
 /** For a toolbar: its buttons work without taking the keyboard from what somebody reads or writes. */
-export function keepKeyboard(e: React.MouseEvent): void {
+export function keepKeyboard(e: React.MouseEvent | MouseEvent): void {
   if (!(e.target as Element).closest("input, textarea")) e.preventDefault();
 }

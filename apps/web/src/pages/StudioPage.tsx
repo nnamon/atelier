@@ -1,5 +1,13 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AnnotationAnchor, AnnotationThread, PresenceActor, VersionDiff } from "@atelier/shared";
+import {
+  locateComments,
+  quoteOf,
+  type AnnotationAnchor,
+  type AnnotationThread,
+  type PresenceActor,
+  type Quote,
+  type VersionDiff,
+} from "@atelier/shared";
 import {
   ArrowLeft,
   BookOpen,
@@ -36,14 +44,16 @@ import { commentDraft, hasDraft, useDraft } from "../lib/drafts.js";
 import { markdownReference, uniqueFilename } from "../lib/fileDrop.js";
 import { errorMessage, MOD } from "../lib/format.js";
 import { keepKeyboard, keyName } from "../lib/keyboard.js";
-import { findTaskMarks, urlResolver } from "../lib/markdown.js";
+import { findTaskMarks } from "../lib/markdown.js";
+import { useUrlResolver } from "../lib/markdownEnhance.js";
 import { goBack, Link, navigate, projectPath, studioPath } from "../lib/nav.js";
 import { setPageCommands, type PaletteCommand } from "../lib/overlays.js";
 import { lazyPart } from "../lib/parts.js";
-import { placeOfStep, useSlide } from "../lib/places.js";
+import { hasSlide, placeOfStep, useSlide } from "../lib/places.js";
 import { usePref } from "../lib/prefs.js";
 import { print } from "../lib/print.js";
 import { useServerData } from "../lib/serverData.js";
+import { onStorageChanged } from "../lib/sharedStorage.js";
 import { useCollabRoom } from "../lib/useCollab.js";
 import { usePageBar } from "../lib/usePageBar.js";
 import { useReadingPlace } from "../lib/useReadingPlace.js";
@@ -87,6 +97,12 @@ function describeTrouble(trouble: CollabTrouble): { label: string; detail: strin
   switch (trouble.kind) {
     case "offline":
       return { label: "Offline", detail: "Can't reach the server. Your edits are kept here and saved once it's back." };
+    case "blocked":
+      return {
+        label: "No live connection",
+        detail:
+          "The server answers, but live editing can't connect. A proxy in front of Atelier has to pass WebSockets on, and ATELIER_PUBLIC_URL has to be the address you opened.",
+      };
     case "signed-out":
       return { label: "Signed out", detail: "You're signed out. Sign in from another tab to save your edits." };
     case "too-large":
@@ -125,12 +141,13 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const load = useMemo(() => artifactLoader(idOrSlug), [idOrSlug]);
   const { data: bundle, error, isUnreachable, reload: refresh } = useServerData(load, [load]);
   const artifact = bundle?.artifact ?? null;
-  const annotations = bundle?.annotations ?? NO_ANNOTATIONS;
   /** How often something stored in the artifact changed since this page opened. */
   const [storedChanges, setStoredChanges] = useState(0);
 
   const [viewMode, setViewMode] = useState<ViewMode>("preview");
   const [markdownEditMode, setMarkdownEditMode] = useState(false);
+  /** Edit was chosen before the live text or the editor arrived. Until they do, what is read stays on screen. */
+  const [isEditPending, setEditPending] = useState(false);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   /** The past version on screen, or null for the live text. */
   const [past, setPast] = useState<{ version: number; files: Record<string, string> } | null>(null);
@@ -147,7 +164,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const [quickPinBody, setQuickPinBody] = useDraft(`pin-text:${idOrSlug}`, "");
   const [quickPinBusy, setQuickPinBusy] = useState(false);
   const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
-  const [focusNonce, setFocusNonce] = useState(0);
+  /** The comment that somebody wants to see. The view that shows it clears this, or it would go there again after each switch. */
+  const [wantedComment, setWantedComment] = useState<string | null>(null);
 
   const [railOpen, setRailOpen] = useState(false);
   // "auto" opens the panel only when there are comments to read; an explicit toggle is remembered.
@@ -162,7 +180,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   const [outlineOpen, setOutlineOpen] = useState(false);
 
   const [followingActorId, setFollowingActorId] = useState<string | null>(null);
-  const [jumpToLine, setJumpToLine] = useState<{ line: number; nonce: number } | null>(null);
+  /** The line to go to, until a view did. In the code, `words` are selected. */
+  const [jumpTo, setJumpTo] = useState<{ line: number; words?: Quote } | null>(null);
+  const onJumped = useCallback(() => setJumpTo(null), []);
   const [showPointers, setShowPointers] = useState(true);
   const [presenceOpen, setPresenceOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
@@ -184,16 +204,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     (next: ViewMode | ((prev: ViewMode) => ViewMode)) => {
       carryOver();
       setDiffRange(null);
+      setEditPending(false);
       setViewMode(next);
     },
     [carryOver]
   );
-
-  const toggleMarkdownEditMode = useCallback(() => {
-    carryOver();
-    setDiffRange(null);
-    setMarkdownEditMode((prev) => !prev);
-  }, [carryOver]);
 
   const showChanges = (from: number, to: number) => {
     carryOver();
@@ -215,10 +230,12 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     setCustomDiff(null);
     setDiffError(null);
     setMarkdownEditMode(false);
+    setEditPending(false);
     setAnnotateMode(false);
     setActiveAnnotationId(null);
+    setWantedComment(null);
     setFollowingActorId(null);
-    setJumpToLine(null);
+    setJumpTo(null);
     setPresenceOpen(false);
     setShareOpen(false);
     setTrashed(false);
@@ -232,11 +249,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   useLayoutEffect(() => {
     if (!artifact || openedFor.current === artifact.id) return;
     openedFor.current = artifact.id;
-    const linked = threadId && annotations.some((a) => a.id === threadId) ? threadId : null;
+    const linked = annotations.find(({ id }) => id === threadId);
     if (linked) {
-      setActiveAnnotationId(linked);
+      setActiveAnnotationId(linked.id);
       // After a reload somebody may be reading elsewhere by now.
-      if (placeOfStep(artifact.id) === undefined) setFocusNonce((n) => n + 1);
+      if (placeOfStep(artifact.id) === undefined && !hasSlide(idOrSlug)) showComment(linked);
     }
     const hasComments = annotations.some((a) => a.status === "open") || hasDraft(commentDraft(artifact.id));
     setInspectorTab("comments");
@@ -307,13 +324,42 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   const collab = useCollabRoom({
     artifactId: artifact && !trashed ? artifact.id : null,
-    onArtifactEvent: (event) => {
+    onArtifactEvent: (event, details) => {
       if (event === "trashed") setTrashed(true);
-      else if (event === "kv_updated") setStoredChanges((n) => n + 1);
-      else void refresh();
+      else if (event === "kv_updated") {
+        setStoredChanges((n) => n + 1);
+        onStorageChanged(artifact!.id, details?.key, details?.from);
+      } else void refresh();
     },
-    onConnected: () => void refresh(),
+    onCatchUp: () => {
+      void refresh();
+      onStorageChanged(artifact!.id);
+    },
   });
+  const { isSynced } = collab;
+
+  const switchEditMode = useCallback(
+    (isEditing: boolean) => {
+      carryOver();
+      setDiffRange(null);
+      setEditPending(false);
+      setMarkdownEditMode(isEditing);
+    },
+    [carryOver]
+  );
+  const toggleMarkdownEditMode = useCallback(() => {
+    if (markdownEditMode || (isSynced && ObsidianMarkdownEditor.isLoaded())) switchEditMode(!markdownEditMode);
+    else setEditPending(!isEditPending);
+  }, [markdownEditMode, isSynced, isEditPending, switchEditMode]);
+
+  useEffect(() => {
+    if (!isEditPending || !isSynced) return;
+    let isWanted = true;
+    const open = () => isWanted && switchEditMode(true);
+    // If the editor can't be loaded, showing it says so.
+    void ObsidianMarkdownEditor.load().then(open, open);
+    return () => void (isWanted = false);
+  }, [isEditPending, isSynced, switchEditMode]);
   const files = useMemo(
     () => past?.files ?? collab.files ?? bundle?.artifact.files ?? {},
     [past, collab.files, bundle]
@@ -332,7 +378,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     collab.sendPresence({
       activeView: viewMode === "preview" ? "canvas" : viewMode === "split" ? "split" : "code",
       activeFile: activeFile || undefined,
-      slideIndex: artifact?.kind === "deck" ? slideIndex : undefined,
+      slideIndex: artifact?.kind === "deck" ? (slideIndex ?? 0) : undefined,
     });
   }, [viewMode, activeFile, slideIndex, artifact?.kind, collab.sendPresence]);
 
@@ -364,10 +410,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       setSlideIndex(followedActor.slideIndex);
     }
     if (followedActor.activeLine !== undefined) {
-      setJumpToLine((prev) => ({
-        line: followedActor.activeLine!,
-        nonce: (prev?.nonce ?? 0) + 1,
-      }));
+      setJumpTo({ line: followedActor.activeLine });
     }
     if (followedActor.activeView === "code") {
       setViewMode("source");
@@ -438,14 +481,25 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         switchViewMode((m) => (m === "source" ? "preview" : "source"));
       } else if (keyName(e) === "e" && isMarkdown && !isHistorical) {
         switchViewMode("preview");
-        setMarkdownEditMode((v) => !v);
+        toggleMarkdownEditMode();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleSaveCheckpoint, isMarkdown, isHistorical, switchViewMode, showArtifact, toggleRail]);
+  }, [handleSaveCheckpoint, isMarkdown, isHistorical, switchViewMode, showArtifact, toggleRail, toggleMarkdownEditMode]);
 
   const filePaths = useMemo(() => Object.keys(files).sort(), [files]);
+
+  const threads = bundle?.annotations ?? NO_ANNOTATIONS;
+  /** On a deck, comments follow their words to another slide. */
+  const annotations = useMemo(
+    () => (isMarkdownDeck ? locateComments(threads, { kind: "deck", entryFile: artifact.entryFile, files }, "all") : threads),
+    [threads, isMarkdownDeck, artifact?.entryFile, files]
+  );
+
+  const authorsKey = collab.presence.map(({ actorType, label, color }) => `${actorType} ${label} ${color}`).join("\n");
+  /** Everybody who is here, for the colours of their comments. What they do doesn't matter, and that changes all the time. */
+  const authors = useMemo(() => collab.presence, [authorsKey]);
 
   // Single canonical 1-based pin numbering shared between canvas markers and Comments panel
   const pinNumbers = useMemo(() => {
@@ -456,9 +510,55 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     }
     return map;
   }, [annotations]);
+  /** Those on the main file, which is the one that a document shows. */
+  const documentAnnotations = useMemo(
+    () => annotations.filter(({ anchor }) => !anchor.filePath || anchor.filePath === artifact?.entryFile),
+    [annotations, artifact?.entryFile]
+  );
 
   const isDirty = !isHistorical && collab.hasUnsaved;
   const currentEntryContent = (artifact && files[artifact.entryFile]) ?? "";
+
+  /** Opens the code at what a comment is about. */
+  const showInCode = (anchor: AnnotationAnchor) => {
+    const { filePath = "", line } = anchor;
+    if (files[filePath] === undefined) return toast(`There is no file “${filePath}” anymore`);
+    carryOver();
+    setSelectedFile(filePath);
+    setJumpTo(line ? { line, words: quoteOf(anchor) } : null);
+    if (showStage) switchViewMode(canSplit ? "split" : "source");
+  };
+  const onShown = (isThere: boolean) => {
+    const anchor = annotations.find(({ id }) => id === wantedComment)?.anchor;
+    setWantedComment(null);
+    if (isThere || !anchor) return;
+    // Agents can comment on code, which may not be seen anywhere. People point at something on the page.
+    if (anchor.line && !anchor.selector && !isMarkdown && !isMarkdownDeck) showInCode(anchor);
+    else toast(`What this comment is about isn't ${isWebPage ? "on the page right now" : "there anymore"}`);
+  };
+  /** Goes to what a comment is about. */
+  const showComment = (thread: AnnotationThread) => {
+    const { type, filePath } = thread.anchor;
+    setActiveAnnotationId(thread.id);
+    if (!artifact || type === "general") return;
+    const { kind, entryFile } = artifact;
+    const isText = isMarkdown || isMarkdownDeck;
+    if (isText && filePath && filePath !== entryFile) return showInCode(thread.anchor);
+    if (viewMode === "source" && !diffRange) {
+      // Somebody who reads the source wants to see it there.
+      const [{ anchor }] = locateComments([thread], { kind, entryFile, files }, "all") as [AnnotationThread];
+      if (anchor.line) return showInCode({ filePath: entryFile, ...anchor });
+      if (isText && anchor.quote) return toast("What this comment is about isn't there anymore");
+    }
+    setWantedComment(thread.id);
+    showArtifact();
+  };
+  /** Somebody chose a comment next to what it is about, which should still be on screen with the panel open. */
+  const openComment = (id: string) => {
+    setActiveAnnotationId(id);
+    setWantedComment(id);
+    openPanel("comments");
+  };
 
   const handlePickAnchor = useCallback(
     (anchor: AnnotationAnchor) => {
@@ -494,16 +594,6 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       setQuickPinBusy(false);
     }
   }, [artifact?.id, pendingAnchor, quickPinBody, quickPinBusy, collab.localActorLabel, refresh]);
-
-  const handleFocusAnnotation = (ann: AnnotationThread) => {
-    setActiveAnnotationId(ann.id);
-    setFocusNonce((n) => n + 1);
-    showArtifact();
-    if (ann.anchor.slideIndex !== undefined) {
-      setSlideIndex(ann.anchor.slideIndex);
-    }
-    sandboxRef.current?.highlightAnchor(ann.anchor);
-  };
 
   const handleCapturePng = async () => {
     if (!artifact) return;
@@ -553,10 +643,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     if (await act(() => api.updateArtifact(artifact.id, { title }), "Could not rename")) await refresh();
   };
 
-  const resolveUrl = useMemo(
-    () => (artifact ? urlResolver(past ? { ...artifact, files: past.files } : artifact) : undefined),
-    [past, artifact?.files, artifact?.assets, artifact?.projectFiles]
-  );
+  const resolveUrl = useUrlResolver(artifact && past ? { ...artifact, files: past.files } : artifact);
 
   const insertFiles = useCallback(
     async (files: LocalFile[]): Promise<string> => {
@@ -790,8 +877,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         pendingAnchor={pendingAnchor}
         onClearPendingAnchor={() => setPendingAnchor(null)}
         activeAnnotationId={activeAnnotationId}
-        onFocusAnnotation={(ann) => {
-          handleFocusAnnotation(ann);
+        onFocusAnnotation={(thread) => {
+          showComment(thread);
           reveal();
         }}
         onRefresh={refresh}
@@ -833,18 +920,20 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           >
             <ObsidianMarkdownEditor
               ytext={collab.getYText(artifact.entryFile)}
-              readOnlyContent={isHistorical ? currentEntryContent : undefined}
               activeFile={artifact.entryFile}
-              synced={collab.isSynced}
               awareness={collab.awareness}
               theme={theme}
+              resolveUrl={resolveUrl}
               annotateMode={annotateMode}
-              annotations={annotations}
+              annotations={documentAnnotations}
               pinNumbers={pinNumbers}
               activeAnnotationId={activeAnnotationId}
-              focusNonce={focusNonce}
+              wanted={wantedComment}
+              onShown={onShown}
+              presence={authors}
               remotePresence={remotePresence}
-              jumpToLine={jumpToLine}
+              jumpToLine={jumpTo?.line}
+              onJumped={onJumped}
               initialAnchor={reading.anchor}
               onRegisterAnchorCapture={reading.registerCapture}
               onLocationChange={({ line, section }) =>
@@ -857,12 +946,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
               onSaveCheckpoint={handleSaveCheckpoint}
               onInsertFiles={insertFiles}
               onPickAnchor={handlePickAnchor}
-              onSelectAnnotation={(id) => {
-                setActiveAnnotationId(id);
-                setFocusNonce((n) => n + 1);
-                setInspectorTab("comments");
-                setRailOpen(true);
-              }}
+              onSelectAnnotation={openComment}
               onScrollTop={handleReadingScroll}
               floatingHeader={floatingChrome}
             />
@@ -872,26 +956,24 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       return (
         <MarkdownView
           content={currentEntryContent}
+          source={`${artifact.id} ${past?.version}`}
           theme={theme}
           annotateMode={annotateMode}
-          annotations={annotations}
-          presence={collab.presence}
+          annotations={documentAnnotations}
+          presence={authors}
           remotePresence={remotePresence}
           activeFile={artifact.entryFile}
           pinNumbers={pinNumbers}
           activeAnnotationId={activeAnnotationId}
-          focusNonce={focusNonce}
-          jumpToLine={jumpToLine}
+          wanted={wantedComment}
+          onShown={onShown}
+          jumpToLine={jumpTo?.line}
+          onJumped={onJumped}
           initialAnchor={reading.anchor}
           onRegisterAnchorCapture={reading.registerCapture}
           floatingHeader={floatingChrome && viewMode === "preview"}
           onPickAnchor={handlePickAnchor}
-          onSelectAnnotation={(id) => {
-            setActiveAnnotationId(id);
-            setFocusNonce((n) => n + 1);
-            setInspectorTab("comments");
-            setRailOpen(true);
-          }}
+          onSelectAnnotation={openComment}
           onScrollTop={handleReadingScroll}
           resolveUrl={resolveUrl}
           onToggleTask={isHistorical ? undefined : toggleTask}
@@ -914,18 +996,17 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           markdown={currentEntryContent}
           theme={theme}
           annotateMode={annotateMode}
-          annotations={annotations}
+          annotations={documentAnnotations}
           pinNumbers={pinNumbers}
           activeAnnotationId={activeAnnotationId}
+          wanted={wantedComment}
+          onShown={onShown}
+          presence={authors}
           slideIndex={slideIndex}
           onSlideChange={setSlideIndex}
           resolveUrl={resolveUrl}
           onPickAnchor={handlePickAnchor}
-          onSelectAnnotation={(id) => {
-            setActiveAnnotationId(id);
-            setInspectorTab("comments");
-            setRailOpen(true);
-          }}
+          onSelectAnnotation={openComment}
         />
       );
     }
@@ -949,12 +1030,11 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           annotations={annotations}
           pinNumbers={pinNumbers}
           activeAnnotationId={activeAnnotationId}
+          wanted={wantedComment}
+          onShown={onShown}
+          presence={authors}
           onPickAnchor={handlePickAnchor}
-          onSelectAnnotation={(id) => {
-            setActiveAnnotationId(id);
-            setInspectorTab("comments");
-            setRailOpen(true);
-          }}
+          onSelectAnnotation={openComment}
         />
       );
     }
@@ -972,13 +1052,12 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         annotations={annotations}
         pinNumbers={pinNumbers}
         activeAnnotationId={activeAnnotationId}
+        wanted={wantedComment}
+        onShown={onShown}
+        presence={authors}
         remotePresence={remotePresence}
         onPickAnchor={handlePickAnchor}
-        onSelectAnnotation={(id) => {
-          setActiveAnnotationId(id);
-          setInspectorTab("comments");
-          setRailOpen(true);
-        }}
+        onSelectAnnotation={openComment}
         onPointerMove={(pointerPct) => collab.sendPresence({ pointerPct })}
         onScrollTop={reportScroll}
         onTopEdge={reveal}
@@ -1232,8 +1311,8 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                       : "Edit directly in Obsidian Live Preview (E)"
                   }
                 >
-                  {markdownEditMode ? <BookOpen size={12} /> : <Pencil size={12} />}
-                  {isDesktop && <span>{markdownEditMode ? "Reading" : "Edit"}</span>}
+                  {markdownEditMode ? <BookOpen size={12} /> : <Pencil size={12} className={isEditPending ? "animate-pulse" : ""} />}
+                  {isDesktop && <span>{markdownEditMode ? "Reading" : !isEditPending ? "Edit" : isSynced ? "Loading…" : "Connecting…"}</span>}
                 </button>
               )}
 
@@ -1392,8 +1471,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                   filePaths={filePaths}
                   activeFile={activeFile}
                   theme={theme}
-                  readOnlyContent={isHistorical ? (files[activeFile] ?? "") : undefined}
-                  synced={collab.isSynced}
+                  readOnlyContent={isHistorical || !isSynced ? (files[activeFile] ?? "") : undefined}
                   awareness={collab.awareness}
                   onSelectFile={(path) => {
                     carryOver();
@@ -1411,11 +1489,13 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                       status: `Editing ${activeFile} · L${line}`,
                     })
                   }
-                  jumpToLine={jumpToLine}
+                  jumpTo={jumpTo}
+                  onJumped={onJumped}
                   initialAnchor={isDocumentSource ? reading.anchor : null}
                   onRegisterAnchorCapture={
                     isDocumentSource && viewMode === "source" ? reading.registerCapture : undefined
                   }
+                  isAlone={viewMode === "source"}
                   saving={saving}
                   dirty={isDirty}
                 />
@@ -1736,12 +1816,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                             setFollowingActorId(null);
                           } else {
                             setFollowingActorId(actor.actorId);
-                            if (actor.activeLine) {
-                              setJumpToLine((prev) => ({
-                                line: actor.activeLine!,
-                                nonce: (prev?.nonce ?? 0) + 1,
-                              }));
-                            }
+                            if (actor.activeLine) setJumpTo({ line: actor.activeLine });
                           }
                           setPresenceOpen(false);
                         }}

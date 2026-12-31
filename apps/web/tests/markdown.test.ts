@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { findTaskMarks, slugifyHeading, splitFrontmatter, renderUnsanitizedMarkdown, splitMarkdownSlides, urlResolver } from "../src/lib/markdown.js";
+import katex from "katex";
+import {
+  findTaskMarks,
+  namesIn,
+  provideKatex,
+  renderUnsanitizedMarkdown,
+  slugifyHeading,
+  splitFrontmatter,
+  urlResolver,
+} from "../src/lib/markdown.js";
 
 describe("splitFrontmatter", () => {
   test("reads scalars, quoted values, and lists", () => {
@@ -14,10 +23,6 @@ describe("splitFrontmatter", () => {
   });
 });
 
-test("deck frontmatter does not become a slide", () => {
-  expect(splitMarkdownSlides("---\ntitle: X\n---\n# One\n\n---\n\n# Two")).toEqual(["# One", "# Two"]);
-});
-
 test("heading slugs match GitHub", () => {
   expect(slugifyHeading("What's new in v0.1.0?")).toBe("whats-new-in-v010");
   expect(slugifyHeading("A & B")).toBe("a--b");
@@ -30,12 +35,13 @@ test("findTaskMarks finds every task marker and skips fenced code", () => {
 });
 
 test("urlResolver finds the other files, assets and shared files, and nothing else", () => {
-  const resolve = urlResolver({
+  const names = namesIn({
     files: { "index.md": "# Doc", "img/logo.svg": "<svg/>", "data/table.csv": "a,ü" },
     entryFile: "index.md",
     assets: [{ filename: "my chart.png", url: "/blob/1" }],
     projectFiles: [{ path: "img/a.png", url: "/blob/2" }],
   });
+  const resolve = urlResolver(names);
   expect(resolve("my%20chart.png")).toBe("/blob/1");
   expect(resolve("./assets/my chart.png")).toBe("/blob/1");
   expect(resolve("img/my chart.png")).toBe("/blob/1");
@@ -101,4 +107,105 @@ test("every rendered block carries the source line it starts on", () => {
   for (const line of [5, 7, 14, 15, 16, 19, 24, 26, 27, 35, 37, 39, 41]) expect([line, found.get(line)]).toEqual([line, line]);
   expect(html).toContain('<pre data-line="29">');
   expect(html).toContain('data-tone="tip" data-line="21"');
+});
+
+test("knows the line of every block, whatever is before it and however often it is rendered", () => {
+  // A block says which line it is on: `L4` stands on line 4.
+  const texts = {
+    "a paragraph in an item": "- L1 a\n  b\n  c:\n  - L4 nested\n  - L5 nested\n\nL7",
+    "loose items": "- L1 a\n  b:\n\n  - L4 nested\n\n  - L6 nested\n\nL8",
+    "several levels": "1. L1 a\n   b\n   1. L3 c\n      d\n      - L5 e\n   2. L6 f\n2. L7 g\n\nL9",
+    "definitions of links": "L1\n\n[x]: http://a.test\n[y]: http://a.test\n\nL6 [x]",
+    "blank lines at the start": "\n\nL3\n\nL5",
+    "properties and a blank line": "---\na: b\n---\n\nL5\n\nL7",
+    footnotes: "L1[^a]\n\n[^a]: Note\n    more\n\nL6",
+    formulas: "L1\n\n$$\nx\ny\n$$\n\n- $$x\n  y$$\n- L10\n\n\\[\nz\n\\]\n\nL16",
+    comments: "L1\n\n<!-- a\nb\n-->\n\nL7",
+    "Windows line ends": "L1\r\n\r\n- L3\r\n- L4\r\n\r\nL6",
+    "the same words again": "same\n\nsame\n\n- same\n- same\n\nL8",
+    "blank lines with spaces": "- L1\n   \n  L3\n  \n- L5\n\nL7",
+    "code twice": "```\na\n```\n\n```\na\n```\n\nL9",
+    "items without text": "-\n- L2\n\nL4",
+  };
+  for (const times of [1, 2, 3]) {
+    for (const [name, text] of Object.entries(texts)) {
+      const blocks = [...renderUnsanitizedMarkdown(text).matchAll(/data-line="(\d+)"[^>]*>(?:\s|<(?![^>]*data-line)[^>]+>)*L(\d+)/g)];
+      expect([times, name, blocks.length > 0, blocks.filter(([, line, is]) => line !== is).map(([, line, is]) => `L${is} says ${line}`)]).toEqual([
+        times, name, true, [],
+      ]);
+    }
+  }
+});
+
+test("counts the lines of a slide from the start of its file", () => {
+  const html = renderUnsanitizedMarkdown("# L12\n\n- L14\n- L15\n", { firstLine: 12 });
+  expect([...html.matchAll(/data-line="(\d+)"[^>]*>(?:\s|<[^>]+>)*L(\d+)/g)].map(([, line, is]) => [line, is])).toEqual([["12", "12"], ["14", "14"], ["15", "15"]]);
+});
+
+test("shows formulas in the notations of TeX, and leaves escaped brackets alone", () => {
+  const formulas = (text: string) => (renderUnsanitizedMarkdown(text).match(/data-math-pending|class="katex"/g) ?? []).length;
+  for (const text of [
+    "Let \\(x\\) be", "\\(O(n)\\)", "$x^2$", "\\[\n\\frac{a}{b}\n\\]", "Text:\n\\[ a = b \\].", "- \\[ a = b \\]", "> \\[\n> a = b\n> \\]", "$$\na\n$$",
+  ]) {
+    expect([text, formulas(text)]).toEqual([text, 1]);
+  }
+  for (const text of [
+    "f\\(value\\)", "\\[1\\]", "\\[1, 2\\]", "\\[See the notes\\]", "a \\[ b = c \\] d", "`\\(x\\)`", "```\n\\[\nx\n\\]\n```", "$5 to $10", "\\\\(x\\\\)", "\\[ a\n\nb \\]",
+  ]) {
+    expect([text, formulas(text)]).toEqual([text, 0]);
+  }
+  expect(renderUnsanitizedMarkdown("\\[1\\] A source")).toContain("[1] A source");
+});
+
+/** What is rendered, with each formula as `«x»`, or as `«D x»` when it stands alone. */
+function withFormulas(text: string): string {
+  const renderToString = (tex: string, options?: { displayMode?: boolean }) => `«${options?.displayMode ? "D " : ""}${tex}»`;
+  provideKatex({ ...katex, renderToString });
+  const html = renderUnsanitizedMarkdown(text);
+  provideKatex(katex);
+  return html;
+}
+
+test("shows formulas in GitHub's notations too", () => {
+  expect(withFormulas("So $`\\sqrt{x}`$ is")).toContain("So «\\sqrt{x}» is");
+  expect(withFormulas("```math\na\\\\\nb\n```")).toContain('<p data-line="1"><span class="md-math">«D a\\\\\nb»</span></p>');
+  expect(withFormulas("- item\n\n  ```math\n  x\n  ```")).toContain('<p data-line="3"><span class="md-math">«D x»</span></p>');
+  // Code is no part of a formula.
+  for (const text of ["$A=`x`;$B", "`ps` $$ and `kill` $$"]) expect(withFormulas(text)).not.toContain("«");
+});
+
+test("looks for no formulas in addresses, descriptions and tags", () => {
+  const cases: Array<[source: string, rendered: string]> = [
+    ["[x](/users?$filter=a&$top=5)", 'href="/users?$filter=a&amp;$top=5"'],
+    ["https://x.y/?$filter=a&$top=5 or $x$", 'href="https://x.y/?$filter=a&amp;$top=5"'],
+    ["https://x.y/?$filter=a&$top=5 or $x$", "</a> or «x»"],
+    ["[x](https://x.y \"a $b$\") $c$", 'title="a $b$"'],
+    ["![An area $x^2$](a.png)", 'alt="An area $x^2$"'],
+    ["![An area $$x^2$$](a.png)", 'alt="An area $$x^2$$"'],
+    ['<a href="/?q=$a$b">$c$</a>', '<a href="/?q=$a$b">«c»</a>'],
+    ["[$x$](https://x.y)", ">«x»</a>"],
+    ["$E[X](t)$", "«E[X](t)»"],
+    ["$a<b$ and $c>d$", "«a<b» and «c>d»"],
+    ["$\\href{https://x.y}{z}$", "«\\href{https://x.y}{z}»"],
+    ["[0,1](see $x$)", "[0,1](see «x»)"],
+  ];
+  for (const [source, rendered] of cases) expect([source, withFormulas(source)]).toEqual([source, expect.stringContaining(rendered)]);
+});
+
+test("a heading with a formula keeps its address when another formula is added above", () => {
+  const heading = "## Energy $E=mc^2$";
+  for (const text of [heading, `$a$\n\n${heading}`]) expect(renderUnsanitizedMarkdown(text)).toContain('data-slug="energy-emc2"');
+  expect(renderUnsanitizedMarkdown("[[other#Energy $E=mc^2$]]")).toContain('href="/a/other#energy-emc2"');
+});
+
+test("two dollars that belong to no formula spoil only their own paragraph", () => {
+  const html = withFormulas("US$$ 5\n\n$$x$$\n\ntext\n\n$$\ny\n$$").replace(/<\/?(?:span|p)[^>]*>/g, "");
+  expect(html).toBe("US$$ 5\n«D x»\ntext\n«D y»\n");
+});
+
+test("a text can name what stands in for its code and formulas", () => {
+  const text = "@@MATH_0@@ @@SHIELD_0@@ $x$ `@@MATH_1@@`\n\n```\n@@SHIELD_1@@ @@MATH_2@@\n```";
+  const html = withFormulas(text);
+  expect(html).toContain("@@MATH_0@@ @@SHIELD_0@@ «x» <code>@@MATH_1@@</code>");
+  expect(html).toContain("@@SHIELD_1@@ @@MATH_2@@\n</code>");
 });

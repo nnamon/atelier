@@ -1,9 +1,10 @@
 import React, { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Download, Grid2x2, Minus, Plus, RotateCcw } from "lucide-react";
-import type { AnnotationAnchor, AnnotationThread } from "@atelier/shared";
-import { sanitizeSvg } from "../lib/markdown.js";
-import { drawnMermaid, renderMermaid } from "../lib/markdownEnhance.js";
+import type { AnnotationAnchor, AnnotationThread, PresenceActor } from "@atelier/shared";
 import { colorForAuthor, shortActorLabel } from "../lib/actor.js";
+import { labelAt, labelIn } from "../lib/articleText.js";
+import { sanitizeSvg } from "../lib/markdown.js";
+import { drawnMermaid, redrawMermaid, renderMermaid } from "../lib/markdownEnhance.js";
 
 export interface DiagramHandle {
   capturePng(): Promise<string>;
@@ -18,6 +19,11 @@ interface DiagramViewProps {
   annotations: AnnotationThread[];
   pinNumbers?: Map<string, number>;
   activeAnnotationId?: string | null;
+  /** The comment that somebody wants to see, until `onShown` tells whether there is a place for it. */
+  wanted?: string | null;
+  onShown?: (isThere: boolean) => void;
+  /** Everybody who is here, for the colours of their comments. */
+  presence?: PresenceActor[];
   onPickAnchor?: (anchor: AnnotationAnchor) => void;
   onSelectAnnotation?: (id: string) => void;
   /** Receives one picture of the diagram for its library card. Leave out when the library has a current one. */
@@ -27,6 +33,26 @@ interface DiagramViewProps {
 const PICTURE_W = 960;
 const PICTURE_H = 600;
 const PICTURE_MARGIN = 36;
+
+/** A comment on a diagram: where it is on the sheet, in percent. */
+interface Pin {
+  thread: AnnotationThread;
+  left: number;
+  top: number;
+  /** Next to the words that it is about, and not on them. */
+  isBeside: boolean;
+}
+
+function pinOn(sheet: HTMLElement, thread: AnnotationThread): Pin | undefined {
+  const { quote, xPct, yPct } = thread.anchor;
+  const label = quote && labelIn(sheet, quote);
+  if (label) {
+    const [words, box] = [label.getBoundingClientRect(), sheet.getBoundingClientRect()];
+    const [left, top] = [(words.right - box.left) / box.width, (words.top - box.top) / box.height];
+    return { thread, left: 100 * left, top: 100 * top, isBeside: true };
+  }
+  return xPct === undefined || yPct === undefined ? undefined : { thread, left: xPct, top: yPct, isBeside: false };
+}
 
 export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
   (
@@ -39,6 +65,9 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
       annotations,
       pinNumbers,
       activeAnnotationId,
+      wanted,
+      onShown,
+      presence,
       onPickAnchor,
       onSelectAnnotation,
       onPicture,
@@ -110,13 +139,16 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
       return () => observer.disconnect();
     }, [svgMarkup, kind]);
 
+    const requested = useRef<string | null>(null);
     useEffect(() => {
       if (kind === "svg") return setError(null);
 
       let cancelled = false;
-      renderMermaid(content, theme)
+      const isChange = requested.current !== null && requested.current !== content;
+      requested.current = content;
+      (isChange ? redrawMermaid(content, theme, () => !cancelled) : renderMermaid(content, theme))
         .then((svg) => {
-          if (cancelled) return;
+          if (cancelled || svg === null) return;
           setLastDrawn(svg);
           setError(null);
         })
@@ -211,20 +243,37 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
       const rect = svgWrapRef.current.getBoundingClientRect();
       const xPct = Math.round(((e.clientX - rect.left) / Math.max(1, rect.width)) * 1000) / 10;
       const yPct = Math.round(((e.clientY - rect.top) / Math.max(1, rect.height)) * 1000) / 10;
-      const target = e.target as HTMLElement;
-      const label = (target.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 100);
+      const target = e.target as Element;
       onPickAnchor({
         type: "point",
-        selector: target.id ? `#${target.id}` : target.tagName.toLowerCase(),
-        quote: label || undefined,
+        // Those of a Mermaid diagram are made up anew each time it is drawn.
+        selector: kind === "svg" && target.id ? `#${target.id}` : undefined,
+        quote: labelAt(target, svgWrapRef.current),
         xPct: Math.min(98, Math.max(2, xPct)),
         yPct: Math.min(98, Math.max(2, yPct)),
       });
     };
 
-    const openPins = annotations.filter(
-      (a) => a.status === "open" && a.anchor.xPct !== undefined && a.anchor.yPct !== undefined
-    );
+    const [pins, setPins] = useState<Pin[]>([]);
+    useLayoutEffect(() => {
+      const sheet = svgWrapRef.current;
+      const open = annotations.filter(({ status }) => status === "open");
+      setPins(sheet && svgMarkup ? open.flatMap((it) => pinOn(sheet, it) ?? []) : []);
+    }, [annotations, svgMarkup, size]);
+
+    // Somebody wants to see what a comment is about.
+    useEffect(() => {
+      const thread = annotations.find(({ id }) => id === wanted);
+      if (!thread || !svgMarkup || !size) return;
+      const pin = pinOn(svgWrapRef.current!, thread);
+      onShown?.(pin !== undefined || thread.anchor.quote === undefined);
+      if (!pin) return;
+      const [sheet, stage] = [svgWrapRef.current!.getBoundingClientRect(), stageRef.current!.getBoundingClientRect()];
+      const right = sheet.left + (sheet.width * pin.left) / 100 - stage.left - stage.width / 2;
+      const down = sheet.top + (sheet.height * pin.top) / 100 - stage.top - stage.height / 2;
+      const isInView = Math.abs(right) < stage.width / 2 - 40 && Math.abs(down) < stage.height / 2 - 40;
+      if (!isInView) setView((v) => ({ ...v, x: v.x - right, y: v.y - down }));
+    }, [wanted, annotations, svgMarkup, size]);
 
     const checkerboardStyle: React.CSSProperties | undefined = checkerboard
       ? {
@@ -267,12 +316,18 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
           annotateMode ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"
         }`}
       >
-        {error ? (
-          <div className="p-6 max-w-lg mono text-xs text-[var(--danger)] border border-[var(--border)] bg-[var(--bg-subtle)]">
+        {error && (
+          <div
+            className={`p-4 max-w-lg max-h-[60%] overflow-auto mono text-xs text-[var(--danger)] border border-[var(--border)] bg-[var(--bg-subtle)] ${
+              svgMarkup ? "absolute z-10 left-4 bottom-20" : ""
+            }`}
+          >
             <div className="font-semibold mb-1">Diagram syntax error</div>
-            <pre className="whitespace-pre-wrap">{error}</pre>
+            <pre className="whitespace-pre-wrap m-0">{error}</pre>
+            {svgMarkup && <div className="mt-2 text-[var(--fg-muted)]">The diagram is the last one that worked.</div>}
           </div>
-        ) : (
+        )}
+        {(!error || svgMarkup) && (
           /* Pins live inside the same transformed wrapper so zoom & pan never drift */
           <div
             ref={svgWrapRef}
@@ -291,33 +346,31 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
               className="[&_svg]:!w-full [&_svg]:!h-full [&_svg]:!max-w-none [&_svg]:block"
               dangerouslySetInnerHTML={{ __html: svgMarkup }}
             />
-            {openPins.map((pin, idx) => {
-              const color = colorForAuthor(pin.authorLabel, pin.authorType);
-              const active = pin.id === activeAnnotationId;
-              return (
-                <button
-                  key={pin.id}
-                  type="button"
-                  data-atelier-hud="1"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelectAnnotation?.(pin.id);
-                  }}
-                  title={`${pin.authorLabel}: ${pin.body}`}
-                  style={{
-                    left: `${pin.anchor.xPct}%`,
-                    top: `${pin.anchor.yPct}%`,
-                    ["--pin-color" as string]: color,
-                  }}
-                  className={`group absolute -translate-x-1/2 -translate-y-1/2 obs-spatial-pin ${
-                    active ? "is-active" : ""
-                  }`}
-                >
-                  <span className="obs-spatial-pin-dot">{pinNumbers?.get(pin.id) ?? idx + 1}</span>
-                  <span className="obs-spatial-pin-who">{shortActorLabel(pin.authorLabel)}</span>
-                </button>
-              );
-            })}
+            {pins.map(({ thread: { id, authorLabel, authorType, body }, left, top, isBeside }) => (
+              <button
+                key={id}
+                type="button"
+                data-atelier-hud="1"
+                data-ann-id={id}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectAnnotation?.(id);
+                }}
+                title={`${authorLabel}: ${body}`}
+                style={{
+                  left: `${left}%`,
+                  top: `${top}%`,
+                  // As large as ever when somebody zooms in to see what is there.
+                  scale: `${1 / zoom}`,
+                  translate: isBeside ? `calc(-50% + ${11 / zoom}px) calc(-50% - ${7 / zoom}px)` : "-50% -50%",
+                  ["--pin-color" as string]: colorForAuthor(authorLabel, authorType, presence),
+                }}
+                className={`absolute obs-spatial-pin ${id === activeAnnotationId ? "is-active" : ""}`}
+              >
+                <span className="obs-spatial-pin-dot">{pinNumbers?.get(id) ?? "·"}</span>
+                <span className="obs-spatial-pin-who">{shortActorLabel(authorLabel)}</span>
+              </button>
+            ))}
           </div>
         )}
 

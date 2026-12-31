@@ -93,10 +93,13 @@ html, body, #root {
 .sp-btn-ghost:hover:not(:disabled) {
   background: var(--bg-subtle);
 }
-.sp-btn-ghost[data-active="true"] {
+.sp-btn-ghost[data-active="true"], .sp-btn-ghost[data-active="true"]:hover:not(:disabled) {
   background: var(--accent);
   color: var(--accent-fg);
   border-color: var(--accent);
+}
+.sp-btn-ghost[data-active="true"]:hover:not(:disabled) {
+  opacity: 0.86;
 }
 
 .sp-btn-danger {
@@ -271,26 +274,10 @@ html, body {
 @media (max-width: 600px) {
   .swiss-prose {
     padding: 18px 16px 96px;
-    font-size: 15.5px;
   }
   .swiss-prose.swiss-prose-floating {
     padding-top: 54px;
   }
-}
-.swiss-prose .md-ann-block {
-  background: color-mix(in srgb, var(--pin-color, #2563eb) 9%, transparent);
-  border-left: 2px solid var(--pin-color, #2563eb);
-  padding-left: 10px;
-  border-radius: 2px;
-}
-.swiss-prose .md-ann-block.is-active {
-  background: color-mix(in srgb, var(--pin-color, #2563eb) 18%, transparent);
-}
-.swiss-prose .md-presence-block {
-  border-left: 2px solid var(--actor-color, #16a34a);
-  background: color-mix(in srgb, var(--actor-color, #16a34a) 6%, transparent);
-  padding-left: 10px;
-  border-radius: 2px;
 }
 .swiss-prose h1 {
   font-size: 30px;
@@ -334,6 +321,9 @@ html, body {
   text-decoration: none;
   opacity: 0;
 }
+.swiss-prose.is-slide .md-anchor {
+  display: none;
+}
 .swiss-prose .md-anchor::before {
   content: "#";
 }
@@ -366,12 +356,12 @@ html, body {
 }
 .swiss-prose li:has(> .md-task, > p:first-child > .md-task) {
   list-style: none;
-  margin-left: -22px;
 }
+/* With the space after it as wide as the indent of the list, so that all lines of a task start at the same place. */
 .swiss-prose .md-task {
   width: 14px;
   height: 14px;
-  margin: 0 5px 0 0;
+  margin: 0 3.5px 0 -22px;
   vertical-align: -2px;
   accent-color: var(--fg);
 }
@@ -669,7 +659,51 @@ html[data-theme="dark"] {
   border-left-color: var(--fg) !important;
 }
 
-/* Obsidian-Style Live Preview Markdown (Swiss Pure) */
+.cm-editor .cm-panels {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+}
+.cm-editor .cm-panels-bottom {
+  border-top: 1px solid var(--border);
+}
+.cm-editor .cm-searchMatch {
+  background: #ffd54a66;
+}
+.cm-editor .cm-searchMatch-selected {
+  background: #ff9100b3;
+}
+.sp-search, .sp-search-replace {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.sp-search {
+  padding: 7px 10px;
+}
+.sp-search .sp-input {
+  width: 200px;
+  padding: 5px 8px;
+}
+.sp-search .sp-btn[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.sp-search[data-readonly] .sp-search-replace {
+  display: none;
+}
+.sp-search > :last-child {
+  margin-left: auto;
+}
+.sp-search-count {
+  min-width: 74px;
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Obsidian-Style Live Preview Markdown (Swiss Pure). Same font and margins as .swiss-prose, so lines wrap at the same words. */
 .obsidian-editor .cm-editor {
   background: var(--bg);
   color: var(--fg);
@@ -680,7 +714,10 @@ html[data-theme="dark"] {
   overflow-anchor: none;
 }
 .obsidian-editor .cm-content {
-  padding: 24px 24px 120px;
+  padding: 24px 28px 120px;
+}
+.obsidian-editor .cm-lineWrapping {
+  white-space: pre-wrap;
 }
 .obsidian-editor.obsidian-floating .cm-content {
   padding-top: 56px;
@@ -699,9 +736,8 @@ html[data-theme="dark"] {
   letter-spacing: -0.03em;
   line-height: 1.22;
   padding-top: 8px !important;
-  padding-bottom: 10px !important;
-  margin-bottom: 8px;
-  border-bottom: 1px solid var(--border);
+  padding-bottom: 19px !important;
+  background: linear-gradient(var(--border), var(--border)) 0 calc(100% - 8px) / 100% 1px no-repeat;
 }
 .obsidian-editor .obs-h2 {
   font-size: 22px;
@@ -722,13 +758,17 @@ html[data-theme="dark"] {
   font-weight: 650;
   padding-top: 10px !important;
 }
+.obsidian-editor .obs-h5 {
+  font-size: 14px;
+  color: var(--fg-muted);
+}
 .obsidian-editor .obs-syntax {
   color: var(--fg-muted);
   font-family: var(--font-mono);
   font-weight: 400;
 }
 .obsidian-editor .obs-bold {
-  font-weight: 680;
+  font-weight: bolder;
 }
 .obsidian-editor .obs-italic {
   font-style: italic;
@@ -741,7 +781,7 @@ html[data-theme="dark"] {
   font-family: var(--font-mono);
   font-size: 0.87em;
   background: var(--bg-subtle);
-  padding: 1px 4px;
+  padding: 1px 5px;
   border-radius: 2px;
 }
 .obsidian-editor .obs-link {
@@ -751,25 +791,78 @@ html[data-theme="dark"] {
 .obsidian-editor .obs-quote {
   border-left: 2px solid var(--fg);
   padding-left: 14px !important;
+  padding-right: 14px !important;
   color: var(--fg-muted);
   background: var(--bg-subtle);
 }
-.obsidian-editor .obs-bullet {
-  color: var(--fg-muted);
-  font-weight: 700;
-  margin-right: 2px;
+.obsidian-editor .obs-quote-inner {
+  padding-left: 30px !important;
+  padding-right: 28px !important;
+  background: linear-gradient(var(--fg), var(--fg)) 14px 0 / 2px 100% no-repeat var(--bg-subtle);
 }
-.obsidian-editor .obs-checkbox {
-  width: 13px;
-  height: 13px;
-  margin: 0 4px 0 0;
+.obsidian-editor .obs-quote[data-tone] {
+  --tone: #2563eb;
+  border-left: 3px solid var(--tone);
+  color: var(--fg);
+  background: color-mix(in srgb, var(--tone) 7%, var(--bg));
+}
+.obsidian-editor .obs-quote[data-tone="tip"] { --tone: var(--live); }
+.obsidian-editor .obs-quote[data-tone="important"] { --tone: #9333ea; }
+.obsidian-editor .obs-quote[data-tone="warning"] { --tone: var(--warn); }
+.obsidian-editor .obs-quote[data-tone="danger"] { --tone: var(--danger); }
+.obsidian-editor .obs-callout-title {
+  font-weight: 650;
+  color: color-mix(in srgb, var(--tone) 78%, var(--fg));
+}
+/* Long items continue under their text, as in the finished document. */
+.obsidian-editor .obs-item {
+  padding-left: calc(var(--depth) * 22px) !important;
+}
+.obsidian-editor .obs-item.obs-quote,
+.obsidian-editor .obs-item.obs-code-line {
+  padding-left: calc(14px + var(--depth) * 22px) !important;
+}
+.obsidian-editor .obs-item-first {
+  text-indent: -22px;
+}
+.obsidian-editor .obs-item-first > * {
+  text-indent: 0;
+}
+.obsidian-editor .obs-mark {
+  display: inline-flex;
+  justify-content: flex-end;
+  box-sizing: border-box;
+  width: 22px;
+  padding-right: 6px;
+  overflow-wrap: normal;
+  word-break: normal;
+  color: var(--fg-muted);
+}
+.obsidian-editor .obs-mark.is-bullet {
+  padding-right: 12px;
+}
+.obsidian-editor .obs-mark.is-task {
+  padding-right: 8px;
   vertical-align: -2px;
-  accent-color: var(--fg);
+}
+.obsidian-editor .obs-footnote {
+  font-size: 0.75em;
+  vertical-align: super;
+  line-height: 0;
+}
+.obsidian-editor .obs-picture {
+  display: inline-block;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 2px;
   cursor: pointer;
 }
-.obsidian-editor .obs-task-done {
-  text-decoration: line-through;
-  color: var(--fg-muted);
+.obsidian-editor .obs-checkbox {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--fg);
+  cursor: pointer;
 }
 .obsidian-editor .obs-hr {
   height: 1px;
@@ -792,12 +885,8 @@ html[data-theme="dark"] {
   color: var(--fg-muted);
   font-size: 12px;
 }
-.obsidian-editor .obs-widget-table-host {
-  display: block;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  margin: 14px 0;
+.obsidian-editor .obs-block {
+  padding: 14px 0;
 }
 .obsidian-editor .obs-widget-table {
   display: block;
@@ -844,6 +933,10 @@ html[data-theme="dark"] {
 .obsidian-editor .obs-widget-table tr:last-child td {
   border-bottom: 0;
 }
+.obsidian-editor .obs-widget-table a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .obsidian-editor .obs-widget-table th:last-child,
 .obsidian-editor .obs-widget-table td:last-child {
   border-right: 0;
@@ -879,7 +972,6 @@ html[data-theme="dark"] {
 }
 .obsidian-editor .obs-widget-math {
   max-width: 100%;
-  margin: 12px 0;
   padding: 10px 14px;
   border-left: 2px solid var(--fg);
   background: var(--bg-subtle);
@@ -892,7 +984,6 @@ html[data-theme="dark"] {
   cursor: pointer;
 }
 .obsidian-editor .obs-widget-mermaid {
-  margin: 14px 0;
   border: 1px solid var(--border);
   background: var(--bg);
 }
@@ -922,14 +1013,6 @@ html[data-theme="dark"] {
   display: flex;
   justify-content: center;
   overflow-x: auto;
-}
-@media (max-width: 520px) {
-  .obsidian-editor.obsidian-floating .cm-content {
-    padding: 48px 16px 88px;
-  }
-  .obsidian-editor:not(.obsidian-floating) .cm-content {
-    padding: 18px 16px 64px;
-  }
 }
 
 /* Google Docs-style Live Multiplayer Carets & Always-Legible Name Flags (y-codemirror.next) */
@@ -968,23 +1051,36 @@ html[data-theme="dark"] {
   user-select: none !important;
 }
 
-/* Non-Blocking Google Docs-style Inline Comment Highlights & Author Pills */
-.obs-ann-mark {
-  background: color-mix(in srgb, var(--pin-color, #2563eb) 14%, transparent);
-  border-bottom: 1.5px solid var(--pin-color, #2563eb);
-  border-radius: 2px;
-  transition: background 120ms ease;
+/* Comments and people in the margin, next to the text they are at */
+.notes {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 0;
+  z-index: 5;
 }
-.obs-ann-mark:hover,
-.obs-ann-mark.is-active {
-  background: color-mix(in srgb, var(--pin-color, #2563eb) 28%, transparent);
+.notes-bar {
+  position: absolute;
+  width: 2px;
+}
+.note {
+  position: absolute;
+  transform: translateY(-50%);
+  white-space: nowrap;
+  user-select: none;
+}
+/* Easier to hit than it looks. */
+button.note::after {
+  content: "";
+  position: absolute;
+  inset: -4px 0 -4px -6px;
 }
 
 .obs-ann-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-left: 8px;
   padding: 1px 6px 1px 2px;
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--pin-color, #2563eb) 45%, var(--border));
@@ -993,15 +1089,20 @@ html[data-theme="dark"] {
   font-family: var(--font-mono);
   font-size: 10px;
   line-height: 1.3;
-  vertical-align: middle;
   cursor: pointer;
-  user-select: none;
-  transition: transform 100ms ease, background 100ms ease;
 }
 .obs-ann-pill:hover,
 .obs-ann-pill.is-active {
   background: color-mix(in srgb, var(--pin-color, #2563eb) 22%, var(--bg));
   border-color: var(--pin-color, #2563eb);
+}
+.obs-ann-pill.is-small {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.obs-ann-pill.is-small.is-active {
+  box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px var(--pin-color, #2563eb);
 }
 .obs-ann-pill-dot {
   display: inline-flex;
@@ -1024,16 +1125,10 @@ html[data-theme="dark"] {
   white-space: nowrap;
 }
 
-/* Remote Collaborator Live Line Indicator ("Where They Are Looking / Editing") */
-.obs-presence-line {
-  border-left: 2px solid var(--actor-color, #16a34a);
-  padding-left: 8px !important;
-}
 .obs-presence-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-left: 8px;
   padding: 1px 6px;
   border-radius: 2px;
   background: var(--actor-color, #16a34a);
@@ -1042,10 +1137,13 @@ html[data-theme="dark"] {
   font-size: 9px;
   font-weight: 600;
   line-height: 1.35;
-  vertical-align: middle;
-  pointer-events: none;
-  user-select: none;
-  opacity: 0.92;
+}
+.obs-presence-pill.is-small {
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border-radius: 50%;
 }
 .obs-presence-dot {
   width: 5px;
@@ -1076,9 +1174,13 @@ html[data-theme="dark"] {
 .obs-spatial-pin.is-active {
   opacity: 1;
   z-index: 20;
+}
+.obs-spatial-pin.is-active {
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--pin-color, #2563eb);
+}
+.obs-spatial-pin:hover {
   padding: 2px 7px 2px 3px;
   gap: 4px;
-  transform: scale(1.06);
 }
 .obs-spatial-pin-dot {
   width: 16px;
@@ -1093,8 +1195,7 @@ html[data-theme="dark"] {
   font-weight: 600;
   white-space: nowrap;
 }
-.obs-spatial-pin:hover .obs-spatial-pin-who,
-.obs-spatial-pin.is-active .obs-spatial-pin-who {
+.obs-spatial-pin:hover .obs-spatial-pin-who {
   display: inline;
 }
 
@@ -1358,7 +1459,7 @@ pre, code, kbd, .mono, .cm-editor {
     --border: #cccccc;
     --border-subtle: #dddddd;
   }
-  [data-noprint], .md-outline, .md-code-bar, .md-anchor, [data-atelier-pin], [data-atelier-hud], .obs-presence-pill {
+  [data-noprint], .md-outline, .md-code-bar, .md-anchor, [data-atelier-pin], [data-atelier-hud] {
     display: none !important;
   }
   /* Still drawn for a dark screen: its lines are too light for paper. */
@@ -1380,13 +1481,6 @@ pre, code, kbd, .mono, .cm-editor {
   .diagram-sheet svg {
     height: auto !important;
     max-height: 94vh;
-  }
-  .md-ann-block, .md-presence-block {
-    background: none !important;
-    box-shadow: none !important;
-    border: 0 !important;
-    padding: 0 !important;
-    margin-left: 0 !important;
   }
   .swiss-prose {
     max-width: none;

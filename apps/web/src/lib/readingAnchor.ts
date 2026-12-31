@@ -24,29 +24,25 @@ const LINE_BLOCKS = "article [data-line]";
 const WORDS_LENGTH = 80;
 export const firstOf = (text: string) => text.slice(0, WORDS_LENGTH).trim();
 
-/** Rendered block that starts at, or most closely before, a source line. */
-export function blockForLine(root: ParentNode, line: number): HTMLElement | null {
-  let best: HTMLElement | null = null;
-  let bestLine = 0;
-  for (const el of root.querySelectorAll<HTMLElement>(LINE_BLOCKS)) {
-    const at = Number(el.dataset.line);
-    // `>=` prefers the innermost block when a list item and its paragraph share a line.
-    if (at <= line && at >= bestLine) {
-      best = el;
-      bestLine = at;
+/** Finds the rendered block that starts at, or most closely before, a source line. */
+export function blockFinder(root: ParentNode): (line: number) => HTMLElement | null {
+  const blocks = [...root.querySelectorAll<HTMLElement>(LINE_BLOCKS)].map((el) => ({ el, at: Number(el.dataset.line) }));
+  return (line) => {
+    let best: (typeof blocks)[number] | undefined;
+    for (const block of blocks) {
+      // `>=` prefers the innermost block when a list item and its paragraph share a line.
+      if (block.at <= line && block.at >= (best?.at ?? 0)) best = block;
     }
-  }
-  return best;
+    return best?.el ?? null;
+  };
 }
 
-/** The first words of a block, without the comment and presence pills other code appends to it. */
+export const blockForLine = (root: ParentNode, line: number) => blockFinder(root)(line);
+
 function firstWords(block: Element): string {
   const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
   let text = "";
-  while (text.length < WORDS_LENGTH && walker.nextNode()) {
-    const { parentElement, nodeValue } = walker.currentNode;
-    if (!parentElement!.closest("[data-atelier-pin], [data-md-presence-pill]")) text += nodeValue;
-  }
+  while (text.length < WORDS_LENGTH && walker.nextNode()) text += walker.currentNode.nodeValue;
   return firstOf(text);
 }
 

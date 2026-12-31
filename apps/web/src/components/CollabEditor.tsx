@@ -1,21 +1,47 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import * as Y from "yjs";
+import type * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
-import { Compartment, EditorState } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
-import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
+import { defaultKeymap, indentWithTab } from "@codemirror/commands";
+import {
+  bracketMatching,
+  defaultHighlightStyle,
+  foldGutter,
+  foldKeymap,
+  HighlightStyle,
+  indentOnInput,
+  indentUnit,
+  syntaxHighlighting,
+} from "@codemirror/language";
+import { highlightSelectionMatches } from "@codemirror/search";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import {
+  crosshairCursor,
+  drawSelection,
+  dropCursor,
+  EditorView,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  highlightSpecialChars,
+  keymap,
+  lineNumbers,
+  rectangularSelection,
+} from "@codemirror/view";
 import { tags } from "@lezer/highlight";
-import { basicSetup } from "codemirror";
 import { javascript } from "@codemirror/lang-javascript";
 import { html } from "@codemirror/lang-html";
 import { css } from "@codemirror/lang-css";
 import { json } from "@codemirror/lang-json";
 import { markdown } from "@codemirror/lang-markdown";
-import { yCollab } from "y-codemirror.next";
+import { quoteFinder, type Quote } from "@atelier/shared";
 import { Plus, Save, Trash2 } from "lucide-react";
+import { bringIntoView, FilePath } from "./ui.js";
+import { catchSearchKey, editorSearch } from "../lib/editorSearch.js";
 import { fileDropExtension, type FileInserter } from "../lib/fileDrop.js";
 import { openEditorAt, type EditorPlace } from "../lib/editorAnchor.js";
 import { MOD } from "../lib/format.js";
+import { liveText } from "../lib/liveText.js";
+import { markdownKeys } from "../lib/markdownKeys.js";
 import { lastPlace, savePlace } from "../lib/places.js";
 import type { ReadingAnchor, ReadingPlace } from "../lib/readingAnchor.js";
 
@@ -24,8 +50,8 @@ interface CollabEditorProps {
   filePaths: string[];
   activeFile: string;
   theme: "light" | "dark";
+  /** Shown instead of the live text, which nobody can change then. */
   readOnlyContent?: string;
-  synced: boolean;
   awareness: Awareness | null;
   onSelectFile: (path: string) => void;
   getYText: (path: string) => Y.Text | null;
@@ -36,9 +62,13 @@ interface CollabEditorProps {
   onInsertFiles?: FileInserter;
   onScrollTop?: (scrollTop: number, maxScrollTop?: number, silent?: boolean) => void;
   onLocationChange?: (loc: { line: number }) => void;
-  jumpToLine?: { line: number; nonce: number } | null;
+  /** The line to go to, or some words to go to and to select, until `onJumped`. */
+  jumpTo?: { line: number; words?: Quote } | null;
+  onJumped?: () => void;
   initialAnchor?: ReadingAnchor | null;
   onRegisterAnchorCapture?: (fn: (() => ReadingPlace | null) | null) => void;
+  /** Nothing else is on screen, so searching the page means searching here. */
+  isAlone?: boolean;
   saving?: boolean;
   dirty?: boolean;
 }
@@ -65,6 +95,32 @@ const swissLightHighlight = HighlightStyle.define([
   { tag: [tags.link, tags.url], color: "#0369A1", textDecoration: "underline" },
 ]);
 
+/** CodeMirror's basic setup without its history, see `liveText`. */
+const SETUP: Extension = [
+  lineNumbers(),
+  highlightActiveLineGutter(),
+  highlightSpecialChars(),
+  foldGutter(),
+  drawSelection(),
+  dropCursor(),
+  EditorState.allowMultipleSelections.of(true),
+  indentOnInput(),
+  syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+  bracketMatching(),
+  closeBrackets(),
+  autocompletion(),
+  rectangularSelection(),
+  crosshairCursor(),
+  highlightActiveLine(),
+  highlightSelectionMatches(),
+  keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...foldKeymap, ...completionKeymap]),
+];
+
+/** What the text itself indents with. */
+const indentOf = (text: string) => /^(\t| {2,8})(?=\S)/m.exec(text)?.[1] ?? "  ";
+
+const isMarkdownFile = (path: string) => /\.(md|markdown)$/i.test(path);
+
 function langExtensionFor(filePath: string) {
   const lower = filePath.toLowerCase();
   if (lower.endsWith(".tsx") || lower.endsWith(".ts")) {
@@ -76,7 +132,7 @@ function langExtensionFor(filePath: string) {
   if (lower.endsWith(".html") || lower.endsWith(".svg")) return html();
   if (lower.endsWith(".css")) return css();
   if (lower.endsWith(".json")) return json();
-  if (lower.endsWith(".md") || lower.endsWith(".markdown")) return markdown();
+  if (isMarkdownFile(filePath)) return markdown();
   return [];
 }
 
@@ -86,7 +142,6 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
   activeFile,
   theme,
   readOnlyContent,
-  synced,
   awareness,
   onSelectFile,
   getYText,
@@ -96,9 +151,11 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
   onInsertFiles,
   onScrollTop,
   onLocationChange,
-  jumpToLine = null,
+  jumpTo = null,
+  onJumped,
   initialAnchor = null,
   onRegisterAnchorCapture,
+  isAlone = false,
   saving = false,
   dirty = false,
 }) => {
@@ -124,7 +181,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
   const [confirmDeleteFile, setConfirmDeleteFile] = useState<string | null>(null);
 
   const isReadOnly = readOnlyContent !== undefined;
-  const ytext = !isReadOnly && synced ? getYText(activeFile) : null;
+  const ytext = isReadOnly ? null : getYText(activeFile);
 
   const themeExt = useMemo(
     () => [
@@ -159,21 +216,23 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
   );
 
   useEffect(() => {
-    // The live text is there once the first sync is done.
     if (!hostRef.current || (!isReadOnly && !ytext)) return;
 
-    const undoManager = ytext && new Y.UndoManager(ytext);
+    const doc = ytext ? ytext.toString() : readOnlyContent!;
     const state = EditorState.create({
-      doc: ytext ? ytext.toString() : readOnlyContent,
+      doc,
       extensions: [
-        basicSetup,
+        editorSearch,
+        keymap.of(isMarkdownFile(activeFile) ? markdownKeys : [indentWithTab]),
+        indentUnit.of(indentOf(doc)),
+        SETUP,
         EditorView.lineWrapping,
         langExtensionFor(activeFile),
         themeComp.current.of(themeExt),
-        ytext && undoManager
+        ytext
           ? [
               fileDropExtension(() => insertFilesRef.current),
-              yCollab(ytext, awareness, { undoManager }),
+              liveText(ytext, awareness),
               EditorView.updateListener.of((update) => {
                 if (update.selectionSet || update.docChanged) {
                   const ln = update.state.doc.lineAt(update.state.selection.main.head).number;
@@ -231,7 +290,6 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
       scroller.removeEventListener("scroll", onScroll);
       view.destroy();
       viewRef.current = null;
-      undoManager?.destroy();
     };
   }, [artifactId, activeFile, ytext, awareness, isReadOnly, readOnlyContent]);
 
@@ -239,6 +297,8 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
   useEffect(() => {
     viewRef.current?.dispatch({ effects: themeComp.current.reconfigure(themeExt) });
   }, [themeExt]);
+
+  useEffect(() => (isAlone ? catchSearchKey(() => viewRef.current) : undefined), [isAlone]);
 
   useEffect(() => {
     if (!onRegisterAnchorCapture) return;
@@ -248,13 +308,12 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
 
   useEffect(() => {
     const view = viewRef.current;
-    if (!view || !jumpToLine) return;
-    const targetLn = Math.min(Math.max(1, jumpToLine.line), view.state.doc.lines);
-    const lineObj = view.state.doc.line(targetLn);
-    view.dispatch({
-      effects: EditorView.scrollIntoView(lineObj.from, { y: "center" }),
-    });
-  }, [jumpToLine]);
+    if (!view || !jumpTo) return;
+    onJumped?.();
+    const words = jumpTo.words && quoteFinder(view.state.doc.toString())(jumpTo.words);
+    if (words) view.dispatch({ selection: { anchor: words.from, head: words.to } });
+    placeRef.current!.goTo(words ? { position: words.from } : jumpTo);
+  }, [jumpTo, artifactId, activeFile, ytext, awareness, isReadOnly, readOnlyContent]);
 
   const submitNewFile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -277,6 +336,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
             return (
               <div
                 key={fp}
+                ref={active ? bringIntoView : undefined}
                 className={`flex items-center border-r border-[var(--border)] shrink-0 ${
                   active ? "bg-[var(--bg)] text-[var(--fg)]" : "text-[var(--fg-muted)]"
                 }`}
@@ -287,9 +347,10 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
                     setConfirmDeleteFile(null);
                     onSelectFile(fp);
                   }}
+                  title={fp}
                   className="px-3 h-full mono text-[11px] font-medium cursor-pointer whitespace-nowrap"
                 >
-                  {fp}
+                  <FilePath path={fp} />
                 </button>
                 {!isReadOnly && filePaths.length > 1 && active && (
                   confirming ? (
@@ -308,7 +369,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
                       type="button"
                       onClick={() => setConfirmDeleteFile(fp)}
                       title={`Delete ${fp}`}
-                      className="pr-2 text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
+                      className="h-full pr-2 text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
                     >
                       <Trash2 size={11} />
                     </button>
@@ -363,13 +424,7 @@ export const CollabEditor: React.FC<CollabEditorProps> = ({
         )}
       </div>
 
-      {!isReadOnly && !synced ? (
-        <div className="flex-1 flex items-center justify-center mono text-xs text-[var(--fg-muted)]">
-          Syncing live session…
-        </div>
-      ) : (
-        <div ref={hostRef} className="flex-1 overflow-hidden" />
-      )}
+      <div ref={hostRef} className="flex-1 overflow-hidden" />
     </div>
   );
 };

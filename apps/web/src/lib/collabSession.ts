@@ -22,6 +22,8 @@ type ArtifactEvent = Extract<ServerWsMessage, { type: "artifact_event" }>;
 /** What stands between the text typed here and a saved version. */
 export type CollabTrouble =
   | { kind: "offline" | "signed-out" | "too-large" }
+  /** The server answers requests, but no WebSocket gets through to it. */
+  | { kind: "blocked" }
   /** The server has the text but cannot store it. */
   | { kind: "not-saved"; reason: string };
 
@@ -58,9 +60,9 @@ export interface CollabSessionOptions {
   presence: LocalPresence;
   openSocket: () => WebSocket;
   onState: (state: CollabState) => void;
-  onArtifactEvent: (event: ArtifactEvent["event"]) => void;
-  /** Connected. After a break, anything about the artifact may have changed. */
-  onConnected: () => void;
+  onArtifactEvent: (event: ArtifactEvent["event"], details?: Pick<ArtifactEvent, "key" | "from">) => void;
+  /** Anything about the artifact may have changed: there was a break, or there is no live connection to hear of it. */
+  onCatchUp: () => void;
   /** Asks the server with an ordinary request whether this artifact can be opened now. */
   probe: () => Promise<"ready" | "unreachable" | "signed-out" | "trashed">;
 }
@@ -144,6 +146,9 @@ export class CollabSession {
   private hasUnsent = false;
   private isOffline = false;
   private obstacle: "signed-out" | null = null;
+  /** The server had just answered a request when the last attempt to connect failed. */
+  private isBlocked = false;
+  private hasAnswered = false;
 
   private presence: PresenceActor[] = [];
   private localPresence: LocalPresence;
@@ -267,6 +272,8 @@ export class CollabSession {
 
   private readonly onDown = (): void => {
     this.isReady = false;
+    this.isBlocked = this.hasAnswered;
+    this.hasAnswered = false;
     this.offlineTimer ??= setTimeout(() => {
       this.isOffline = true;
       this.publish();
@@ -278,9 +285,11 @@ export class CollabSession {
     const answer = await this.options.probe();
     if (this.isClosed) return false;
     this.obstacle = answer === "signed-out" ? answer : null;
+    this.hasAnswered = answer === "ready";
     this.publish();
     if (answer === "trashed") this.options.onArtifactEvent("trashed");
-    return answer === "ready";
+    if (this.hasAnswered && this.isBlocked) this.options.onCatchUp();
+    return this.hasAnswered;
   };
 
   private readonly receive = (message: ServerWsMessage): void => {
@@ -316,7 +325,7 @@ export class CollabSession {
         this.presence = message.presence;
         break;
       case "artifact_event":
-        this.options.onArtifactEvent(message.event);
+        this.options.onArtifactEvent(message.event, message);
         break;
     }
     if (this.ackedSeq < this.sentSeq) this.expectAck();
@@ -353,6 +362,7 @@ export class CollabSession {
 
     this.isReady = true;
     this.obstacle = null;
+    this.isBlocked = this.hasAnswered = false;
     this.isOffline = false;
     clearTimeout(this.offlineTimer);
     this.offlineTimer = undefined;
@@ -369,7 +379,7 @@ export class CollabSession {
     if (this.savedSeq < this.changeSeq || hasMoreThan(this.doc, this.serverVector)) this.sendEverything();
     this.sendPresence();
     this.sendAwareness();
-    this.options.onConnected();
+    this.options.onCatchUp();
   }
 
   // -------------------- Sending and saving --------------------
@@ -431,7 +441,8 @@ export class CollabSession {
 
   /** At once if possible: a tab can be gone the next moment, without a chance to do anything. */
   private stashSoon(): void {
-    const wait = this.stashedAt + STASH_EVERY_MS - Date.now();
+    // Never longer, even if the clock was set back.
+    const wait = Math.min(STASH_EVERY_MS, this.stashedAt + STASH_EVERY_MS - Date.now());
     if (wait <= 0) this.stash();
     else this.stashTimer ??= setTimeout(() => this.stash(), wait);
   }
@@ -529,7 +540,7 @@ export class CollabSession {
 
   private findTrouble(): CollabTrouble | null {
     if (this.obstacle) return { kind: this.obstacle };
-    if (this.isOffline) return { kind: "offline" };
+    if (this.isOffline) return { kind: this.isBlocked ? "blocked" : "offline" };
     if (this.isTooLarge) return { kind: "too-large" };
     return this.saveError ? { kind: "not-saved", reason: this.saveError } : null;
   }

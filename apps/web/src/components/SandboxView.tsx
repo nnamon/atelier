@@ -18,15 +18,15 @@ import { colorForAuthor, shortActorLabel } from "../lib/actor.js";
 import { MOD } from "../lib/format.js";
 import { stage, takeKeyboard } from "../lib/keyboard.js";
 import { addJump, entryKey, navigate, useLocation } from "../lib/nav.js";
-import { changePageStorage, loadPageStorage } from "../lib/pageStorage.js";
+import { answerVisitorKv, changePageStorage, loadPageStorage } from "../lib/pageStorage.js";
 import { lastPlace, openingPlace, placeOfStep, savePlace } from "../lib/places.js";
 import { usePagePrinter } from "../lib/print.js";
 import { pause, whenSeen } from "../lib/serverData.js";
+import { sharedStorage } from "../lib/sharedStorage.js";
 import { toast, Unreachable } from "./ui.js";
 
 export interface SandboxHandle {
   capturePng(): Promise<string>;
-  highlightAnchor(anchor: AnnotationAnchor | null): void;
 }
 
 interface SandboxViewProps {
@@ -46,6 +46,11 @@ interface SandboxViewProps {
   annotations?: AnnotationThread[];
   pinNumbers?: Map<string, number>;
   activeAnnotationId?: string | null;
+  /** The comment that somebody wants to see, until `onShown` tells whether what it is about is on the page. */
+  wanted?: string | null;
+  onShown?: (isThere: boolean) => void;
+  /** Everybody who is here, for the colours of their comments. */
+  presence?: PresenceActor[];
   remotePresence?: PresenceActor[];
   onPickAnchor?: (anchor: AnnotationAnchor) => void;
   onSelectAnnotation?: (id: string) => void;
@@ -67,6 +72,8 @@ interface OpenPage {
   source: SandboxPage;
   frame: HTMLIFrameElement | null;
   openedAt: number;
+  /** Whether it can be asked something. */
+  isReady: boolean;
   hasLeft: boolean;
   /** How often in a row it left right after it was opened. */
   hurriedLeaves: number;
@@ -77,6 +84,7 @@ interface OpenPage {
   picturesLeft: number;
 }
 
+const NOBODY: PresenceActor[] = [];
 /** A new version that takes longer than this to look right is shown as it is. */
 const MAX_SETTLE_MS = 4_000;
 const FIRST_RETRY_MS = 1_000;
@@ -116,36 +124,17 @@ async function answerKv(
   artifactId: string,
   publicSlug: string | undefined
 ): Promise<unknown> {
-  if (publicSlug === undefined) {
-    if (op === "list") return Object.fromEntries((await api.listKv(artifactId)).entries.map((e) => [e.key, e.value]));
-    if (op === "get") {
-      const { found, value: stored } = await api.getKv(artifactId, key);
-      return found ? stored : undefined;
-    }
-    if (op === "set") await api.setKv(artifactId, key, value);
-    else await api.deleteKv(artifactId, key);
-    return true;
-  }
-
-  const prefix = `atelier_pub_kv_${publicSlug}_`;
-  if (op === "list") {
-    const keys = Object.keys(localStorage).filter((k) => k.startsWith(prefix));
-    return Object.fromEntries(keys.map((k) => [k.slice(prefix.length), JSON.parse(localStorage.getItem(k) ?? "null")]));
-  }
-  if (op === "get") return JSON.parse(localStorage.getItem(prefix + key) ?? "null") ?? undefined;
-  if (op === "delete") {
-    localStorage.removeItem(prefix + key);
-    return true;
-  }
-  const text = JSON.stringify(value);
-  if (text.length > 64 * 1024) throw new Error("Public KV entry > 64KB");
-  localStorage.setItem(prefix + key, text);
+  if (publicSlug !== undefined) return answerVisitorKv(op, artifactId, publicSlug, key, value);
+  const storage = sharedStorage(artifactId);
+  if (op === "list") return storage.list();
+  if (op === "get") return storage.get(key);
+  await storage.set(key, op === "set" ? value : undefined);
   return true;
 }
 
 export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((props, ref) => {
   const { artifactId, publicSlug, version, theme, isHidden = false, annotateMode = false, showPointers = true } = props;
-  const { annotations = [], pinNumbers, activeAnnotationId, remotePresence = [], onPickAnchor, topInsetPx } = props;
+  const { annotations = [], pinNumbers, activeAnnotationId, wanted, presence = NOBODY, onPickAnchor, topInsetPx } = props;
   const latest = useRef(props);
   latest.current = props;
   const { step } = useLocation();
@@ -188,6 +177,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
       source,
       frame: null,
       openedAt: Date.now(),
+      isReady: false,
       hasLeft: false,
       hurriedLeaves: 0,
       place,
@@ -276,11 +266,8 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
     () =>
       annotations
         .filter(
-          ({ status, anchor }) =>
-            status === "open" &&
-            (anchor.selector !== undefined ||
-              (anchor.xPct !== undefined && anchor.yPct !== undefined) ||
-              (anchor.docX !== undefined && anchor.docY !== undefined))
+          ({ status, anchor: { type, selector, quote, xPct, docX } }) =>
+            status === "open" && type !== "general" && [selector, quote, xPct, docX].some((it) => it !== undefined)
         )
         .map((pin, i) => ({
           id: pin.id,
@@ -288,17 +275,33 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
           authorLabel: pin.authorLabel,
           shortLabel: shortActorLabel(pin.authorLabel),
           body: pin.body,
-          color: colorForAuthor(pin.authorLabel, pin.authorType, remotePresence),
+          color: colorForAuthor(pin.authorLabel, pin.authorType, presence),
           active: pin.id === activeAnnotationId,
           anchor: pin.anchor,
         })),
-    [annotations, pinNumbers, remotePresence, activeAnnotationId]
+    [annotations, pinNumbers, presence, activeAnnotationId]
   );
 
   useEffect(() => postToAll({ type: "set_theme", theme }), [theme]);
   useEffect(() => postToAll({ type: "set_annotate_mode", enabled: annotateMode }), [annotateMode]);
   useEffect(() => postToAll({ type: "sync_pins", pins }), [pins]);
+
   useEffect(() => postToAll({ type: "set_chrome_inset", topPx: topInsetPx }), [topInsetPx]);
+
+  const [wantsChanges, setWantsChanges] = useState(false);
+  useEffect(() => {
+    // Visitors have their storage to themselves.
+    if (!wantsChanges || publicSlug !== undefined) return;
+    return sharedStorage(artifactId).listen((key, value) => postToAll({ type: "kv_changed", key, value }));
+  }, [wantsChanges, artifactId, publicSlug]);
+
+  const [shown] = pages;
+  useEffect(() => {
+    const anchor = annotations.find(({ id }) => id === wanted)?.anchor;
+    if (!anchor || isHidden || !shown?.isReady) return;
+    if (anchor.type === "general") props.onShown?.(true);
+    else post(shown, { type: "show_anchor", anchor });
+  }, [wanted, isHidden, shown, shown?.isReady]);
 
   const lastStep = useRef(step);
   useEffect(() => {
@@ -319,7 +322,6 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
         };
         post(pagesRef.current[0], { type: "capture_request", requestId: "capture" });
       }),
-    highlightAnchor: (anchor) => post(pagesRef.current[0], { type: "highlight_anchor", anchor }),
   }));
   usePagePrinter(isHidden ? null : print);
 
@@ -334,6 +336,8 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
         post(page, { type: "sync_pins", pins });
         if (page.insetPx !== topInsetPx) post(page, { type: "set_chrome_inset", topPx: topInsetPx });
         if (page === pagesRef.current[0]) takeKeyboard(page.frame);
+        page.isReady = true;
+        showPages([...pagesRef.current]);
         return true;
       case "settled": {
         // Somebody may have moved on while it was loading.
@@ -358,6 +362,9 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
           (result) => post(page, { type: "kv_response", requestId: msg.requestId, ok: true, result }),
           (err) => post(page, { type: "kv_response", requestId: msg.requestId, ok: false, error: String(err?.message ?? err) })
         );
+        return true;
+      case "kv_watch":
+        setWantsChanges(true);
         return true;
       case "picture": {
         const { theme, viewportWidth, isDraft, bytes, mimeType } = msg;
@@ -419,7 +426,11 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
       case "pointer_move":
         return props.onPointerMove?.({ x: msg.xPct, y: msg.yPct });
       case "annotate_pick":
+        // Somebody is going to write about it. Without this, Firefox would leave the keyboard with the page.
+        shown?.frame?.blur();
         return onPickAnchor?.(msg.anchor);
+      case "anchor_shown":
+        return props.onShown?.(msg.isThere);
       case "select_annotation":
         return props.onSelectAnnotation?.(msg.annotationId);
       case "capture_response":
@@ -444,14 +455,13 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
 
   // -------------------- On screen --------------------
 
-  const [shown] = pages;
   const problem =
     buildError !== null
       ? { label: "This version can't be shown", text: buildError, dismiss: () => setBuildError(null) }
       : shown && runtimeError?.nonce === shown.nonce
         ? { label: "Runtime error", text: runtimeError.message, dismiss: () => setRuntimeError(null) }
         : null;
-  const pointers = showPointers ? remotePresence.filter((p) => p.pointerPct) : [];
+  const pointers = showPointers ? (props.remotePresence ?? NOBODY).filter((p) => p.pointerPct) : [];
 
   return (
     <div className="relative isolate w-full h-full bg-[var(--bg)] overflow-hidden">

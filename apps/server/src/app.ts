@@ -147,6 +147,7 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
     const type = c.res.headers.get("content-type") ?? "";
     if (!c.res.body || c.res.headers.has("content-encoding") || c.res.headers.has("content-range")) return;
     if (!acceptsGzip(c.req.raw) || !COMPRESSIBLE.test(type)) return;
+    if (c.res.headers.get("cache-control")?.includes("no-transform")) return;
     const body = new Uint8Array(await c.res.arrayBuffer());
     const headers = new Headers(c.res.headers);
     const { status } = c.res;

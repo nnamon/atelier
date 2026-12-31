@@ -1,8 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ArtifactKind, ArtifactSummary } from "@atelier/shared";
+import { slidesOf, type ArtifactKind, type ArtifactSummary } from "@atelier/shared";
 import { Atom, Box, CodeXml, FileText, Presentation, Shapes, Workflow, type LucideIcon } from "lucide-react";
 import { api } from "../../lib/api.js";
-import { splitFrontmatter, splitMarkdownSlides } from "../../lib/markdown.js";
+import { splitFrontmatter } from "../../lib/markdown.js";
 import { useRenderedMarkdown } from "../../lib/markdownEnhance.js";
 
 const KIND_ICON: Record<ArtifactKind, LucideIcon> = {
@@ -73,7 +73,7 @@ const TextThumb: React.FC<{ artifact: ArtifactSummary }> = ({ artifact }) => {
     if (!isNear) return;
     let live = true;
     loadExcerpt(id, latestVersion).then(
-      (text) => live && setMarkdown(kind === "deck" ? splitMarkdownSlides(text)[0]! : splitFrontmatter(text).body),
+      (text) => live && setMarkdown(kind === "deck" ? (slidesOf(text)[0]?.text ?? "") : splitFrontmatter(text).body),
       () => {}
     );
     return () => {
@@ -84,7 +84,7 @@ const TextThumb: React.FC<{ artifact: ArtifactSummary }> = ({ artifact }) => {
   return (
     <div ref={ref} className="absolute inset-0 bg-[var(--bg)] [content-visibility:auto]">
       <div
-        className={`sp-thumb-prose ${kind === "deck" ? "h-[400px] flex flex-col justify-center" : ""}`}
+        className={`sp-thumb-prose ${kind === "deck" ? "h-[400px] flex flex-col justify-center-safe" : ""}`}
         style={{ transform: `scale(${width / 640})` }}
       >
         {markdown && <Prose markdown={markdown} />}

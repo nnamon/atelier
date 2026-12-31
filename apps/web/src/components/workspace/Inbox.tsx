@@ -56,10 +56,10 @@ export const ActivityFeed: React.FC<{ project?: string; limit: number }> = ({ pr
             className="w-1.5 h-1.5 mt-[6px] rounded-full shrink-0"
             style={{ background: colorForAuthor(item.authorLabel, item.authorType) }}
           />
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-1 line-clamp-4">
             <span className="font-semibold">{item.authorLabel}</span>{" "}
             <span className="text-[var(--fg-muted)]">{describe(item)}</span>{" "}
-            <Link to={studioPath(item.artifactSlug)} className="text-inherit font-medium no-underline hover:underline">
+            <Link to={studioPath(item.artifactSlug)} title={item.artifactTitle} className="text-inherit font-medium no-underline hover:underline">
               {item.artifactTitle}
             </Link>
             <span className="text-[var(--fg-muted)]">{item.count > 1 ? ` ${item.count} times` : ""}</span>

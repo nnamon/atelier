@@ -5,7 +5,7 @@ description: Create, edit, version, share, and collaborate on interactive artifa
 
 # Navuln Atelier — Agent Skill
 
-For Navuln Atelier 0.8.0. A server of another version has a guide that fits it: `curl -fsS http://127.0.0.1:4173/api/skill`.
+For Navuln Atelier 0.9.0. A server of another version has a guide that fits it: `curl -fsS http://127.0.0.1:4173/api/skill`.
 
 Navuln Atelier is a self-hosted collaborative artifact studio with built-in revision control, live Yjs CRDT multiplayer editing, universal pinned annotations/threaded comments, binary asset storage (`.glb`, images, JSON), artifact-scoped KV persistence, and safe public `/s/:slug` sharing.
 
@@ -97,15 +97,16 @@ Do **not** ask the user to manually copy/paste comments back to you or poll in a
 
 1. **Arm a zero-token background watcher** right after sharing an artifact for review (using your background shell/command tool, e.g. `WaitMsBeforeAsync: 500` or background bash):
    ```bash
-   curl --fail-with-body -sS "http://127.0.0.1:4173/api/artifacts/<slug>/wait?agent=Agent&timeout=600"
+   curl --fail-with-body -sS --retry 5 --retry-connrefused "http://127.0.0.1:4173/api/artifacts/<slug>/wait?agent=Agent&timeout=1700"
    ```
+   - `timeout` is in seconds, up to a day. Choose the longest that fits the time limit of your background commands, so that you are woken up less often.
    - While this request waits, the Studio UI automatically displays **`● Agent listening`** to the user.
    - By default it wakes immediately on any human **`annotation_created`**, **`annotation_replied`**, or **`feedback_dispatched`** (**Send to agent** click)—and ignores your own agent-authored replies so it never self-triggers.
    - To wait only until the user finishes batching multiple comments and clicks **Send to agent**, pass `&events=feedback_dispatched`.
    - For continuous streaming consumers, subscribe to the Server-Sent Events stream: `GET http://127.0.0.1:4173/api/artifacts/<slug>/events`.
-2. **When the watcher exits with JSON**, it already includes `events`, `openAnnotations`, `diff`, `prompt`, and the next `cursor`. (You can also call **`read_feedback`** `{ idOrSlug }` anytime.)
-3. Apply requested changes via **`patch_artifact`** / **`update_artifact`**.
-4. Reply directly inside each comment thread via **`reply_annotation`** and resolve addressed threads via **`resolve_annotation`** (`{ annotationId, resolved: true, note: "Fixed in v4..." }`).
+2. **When the watcher exits with JSON**, it already includes `events`, `openAnnotations`, `diff`, `prompt`, and the next `cursor`. (You can also call **`read_feedback`** `{ idOrSlug }` anytime.) `"timedOut": true` means that nothing has happened yet: just re-arm. Do the same if it ends without JSON, because then the connection broke.
+3. Apply requested changes via **`patch_artifact`** / **`update_artifact`**. The `filePath`, `line` and `slideIndex` of a comment say where its words are now, also after edits above them. `quoteNote` tells if they were changed or removed.
+4. Reply directly inside each comment thread via **`reply_annotation`** and resolve addressed threads via **`resolve_annotation`** (`{ annotationId, resolved: true, note: "Fixed in v4..." }`). To ask about a passage yourself, use **`create_annotation`** with `anchor: { type: "text", quote: "some of its words" }`.
 5. **Re-arm with `&after=<cursor>`** (passing the `cursor` returned by the previous `/wait` call) if collaboration is ongoing—any comments posted while you were editing are returned immediately so nothing is ever missed!
 
 ### 4. What Pages Can Do
@@ -119,7 +120,7 @@ Do **not** ask the user to manually copy/paste comments back to you or poll in a
 - **Leave no room for the studio's bar.** It is added at the top by itself.
 
 `window.atelier` is there from the start:
-- **State for everyone:** `await window.atelier.storage.get(key)` / `.set(key, val)` / `.delete(key)` / `.list()` is shared by all who open the artifact in the studio. You can fill or read it with `artifact_kv`. Visitors of `/s/` have their own, in their browser. For what only concerns one reader, use `localStorage`.
+- **State for everyone:** `await window.atelier.storage.get(key)` / `.set(key, val)` / `.delete(key)` / `.list()` is shared by all who open the artifact in the studio, and by all their tabs. `.onChange((key, value) => …)` is called when somebody else changes an entry, or you do with `artifact_kv`: show the new value, or two people overwrite each other. Keep things that change separately in entries of their own (`task:7`), not in one large object. Visitors of `/s/` have their own storage, in their browser. For what only concerns one reader, use `localStorage`.
 - **Addresses:** `window.atelier.assets.url("model.glb")` for a file of the artifact and `window.atelier.project.url("images/a.png")` for a shared one, where a library wants an address. They know the files that existed when the page loaded.
 - **Theme:** `window.atelier.theme` (`"light" | "dark"`), and `window.atelier.onThemeChange(cb)`.
 

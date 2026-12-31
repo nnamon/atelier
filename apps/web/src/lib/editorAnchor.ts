@@ -68,13 +68,17 @@ function scrollEditorToAnchor(view: EditorView, anchor: ReadingPlace, margin: nu
     const tr = tableRows(view, block)[row - 1];
     into = tr ? tr.getBoundingClientRect().top - view.documentTop - block.top : 0;
   }
-  view.dispatch({ effects: EditorView.scrollIntoView(block.from, { y: "start", yMargin: margin - into }) });
+  // CodeMirror adds this by itself.
+  const covered = Math.max(0, ...view.state.facet(EditorView.scrollMargins).map((of) => of(view)?.top ?? 0));
+  view.dispatch({ effects: EditorView.scrollIntoView(block.from, { y: "start", yMargin: margin - covered - into }) });
 }
 
 const INPUTS = ["wheel", "touchstart", "pointerdown", "keydown"];
 
 export interface EditorPlace {
   capture(): ReadingPlace;
+  /** Goes to a line, or a position in the text, instead. */
+  goTo(to: { line: number } | { position: number }): void;
   release(): void;
 }
 
@@ -107,6 +111,12 @@ export function openEditorAt(
     capture() {
       const isStill = topAtStart === null || topAtStart === scroller.scrollTop;
       return place && isStill ? place : captureEditorAnchor(view, margin);
+    },
+    goTo(to) {
+      start();
+      const { doc } = view.state;
+      const position = "position" in to ? to.position : doc.line(Math.min(Math.max(1, to.line), doc.lines)).from;
+      view.dispatch({ effects: EditorView.scrollIntoView(position, { y: "center" }) });
     },
     release() {
       cancelAnimationFrame(frame);

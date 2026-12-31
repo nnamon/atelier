@@ -80,6 +80,8 @@ export const isTemporary = (err: unknown): boolean =>
 
 /** A download that stays silent this long is dead, e.g. because the computer slept. */
 const SILENCE_MS = 20_000;
+/** The slowest upload that is still worth waiting for. */
+const SLOWEST_BYTES_PER_MS = 10;
 
 /** Reads an answer to the end. Gives up when nothing more arrives, which browsers can take many minutes to do. */
 async function download(url: string, init: RequestInit): Promise<{ res: Response; text: string }> {
@@ -108,6 +110,13 @@ async function send(url: string, init: RequestInit): Promise<{ res: Response; te
 
 const LOGIN = "/api/auth/login";
 
+/** Atelier says why it refuses something. An error without a reason comes from a server in front of it. */
+function withoutReason(status: number): string {
+  if (status === 413) return "The server in front of Atelier doesn't let files this large through";
+  if ([502, 503, 504].includes(status)) return `The server isn't answering right now (HTTP ${status})`;
+  return `HTTP ${status}`;
+}
+
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   const options: RequestInit = {
     credentials: "include",
@@ -129,7 +138,7 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const error = data?.error;
-    const message = typeof error === "string" ? error : error ? JSON.stringify(error) : `HTTP ${res.status}`;
+    const message = typeof error === "string" ? error : error ? JSON.stringify(error) : withoutReason(res.status);
     const failure = new ApiError(message, res.status, data?.code);
     // The server's own words are for agents.
     if (isSignedOut(failure) && url !== LOGIN) failure.message = "You're signed out. Sign in from another tab, then try again.";
@@ -427,16 +436,20 @@ export const api = {
       `/api/artifacts/${encodeURIComponent(idOrSlug)}/kv/${encodeURIComponent(key)}`
     ),
 
-  setKv: (idOrSlug: string, key: string, value: unknown) =>
-    reqJson<{ entry: KvEntry }>(
-      `/api/artifacts/${encodeURIComponent(idOrSlug)}/kv/${encodeURIComponent(key)}`,
-      { method: "PUT", body: JSON.stringify({ value }) }
-    ),
+  /** `from` comes back with the message that the entry has changed. */
+  setKv: (idOrSlug: string, key: string, value: unknown, from?: string) => {
+    const body = JSON.stringify({ value, from });
+    return reqJson<{ entry: KvEntry }>(`/api/artifacts/${encodeURIComponent(idOrSlug)}/kv/${encodeURIComponent(key)}`, {
+      method: "PUT",
+      body,
+      signal: AbortSignal.timeout(SILENCE_MS + body.length / SLOWEST_BYTES_PER_MS),
+    });
+  },
 
-  deleteKv: (idOrSlug: string, key: string) =>
+  deleteKv: (idOrSlug: string, key: string, from?: string) =>
     reqJson<{ deleted: boolean }>(
-      `/api/artifacts/${encodeURIComponent(idOrSlug)}/kv/${encodeURIComponent(key)}`,
-      { method: "DELETE" }
+      `/api/artifacts/${encodeURIComponent(idOrSlug)}/kv/${encodeURIComponent(key)}${from ? `?from=${from}` : ""}`,
+      { method: "DELETE", signal: AbortSignal.timeout(SILENCE_MS) }
     ),
 
   // Public unauthenticated routes

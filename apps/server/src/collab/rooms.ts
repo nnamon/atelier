@@ -612,6 +612,12 @@ export class CollabHub {
     if (room) this.broadcast(room, { type: "artifact_event", event, artifactId, version, actorLabel });
   }
 
+  /** An entry of `atelier.storage` is new, changed or gone. */
+  broadcastStorage(artifactId: string, key: string, from?: string): void {
+    const room = this.rooms.get(artifactId);
+    if (room) this.broadcast(room, { type: "artifact_event", event: "kv_updated", artifactId, key, from });
+  }
+
   private broadcastPresence(room: ArtifactRoom): void {
     if (room.clients.size === 0) return;
     this.broadcast(room, { type: "presence_state", presence: this.getPresence(room.artifactId) });

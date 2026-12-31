@@ -89,10 +89,10 @@ export const StoredData: React.FC<{ artifactId: string; changes: number }> = ({ 
               <button
                 type="button"
                 onClick={() => void change(() => api.deleteKv(artifactId, entry.key), "Could not delete")}
-                className="text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
+                className="shrink-0 -m-1.5 p-1.5 text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
                 aria-label={`Delete ${entry.key}`}
               >
-                <Trash2 size={11} />
+                <Trash2 size={12} />
               </button>
             </div>
           ))}
