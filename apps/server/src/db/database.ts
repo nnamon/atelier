@@ -211,6 +211,15 @@ function migrateColumns(db: Database): void {
   }
 }
 
+/**
+ * Until the result is called, everything written is added to the log. The backup copies the database file and then the log,
+ * and would have to begin again if the log did.
+ */
+export function keepLog(db: Database): () => void {
+  db.exec("PRAGMA wal_autocheckpoint = 0;");
+  return () => db.exec("PRAGMA wal_autocheckpoint = 1000;");
+}
+
 export function openDatabase(dbPath: string): Database {
   if (dbPath !== ":memory:") {
     mkdirSync(dirname(dbPath), { recursive: true });

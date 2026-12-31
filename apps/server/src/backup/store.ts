@@ -9,6 +9,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -56,6 +57,8 @@ export const KEEP = { hourly: 24, daily: 14, weekly: 8, upgrade: 3 };
 
 const TMP_PREFIX = ".tmp-";
 const TMP_MAX_AGE_MS = 60 * 60_000;
+/** For a copy of the database, if Atelier writes so much meanwhile that it has to be made again. */
+const COPY_TIMEOUT_MS = 60_000;
 const ID_PATTERN = /^\d{8}T\d{9}Z$/;
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -87,6 +90,10 @@ function writeAtomic(folder: string, name: string, bytes: Uint8Array): void {
 }
 
 const sizeOf = (path: string) => statSync(path, { throwIfNoEntry: false })?.size;
+
+const removeDatabase = (path: string) => {
+  for (const suffix of ["", "-wal", "-shm"]) rmSync(path + suffix, { force: true });
+};
 
 /** Null if the file is gone or damaged. */
 function readIntact(path: string, hash: string): Buffer | null {
@@ -123,6 +130,48 @@ export function readSnapshots(dir: string): { snapshots: SnapshotManifest[]; unr
     }
   }
   return { snapshots: snapshots.sort((a, b) => b.id.localeCompare(a.id)), unreadable };
+}
+
+/** Changes when SQLite starts its log over, which it only does once all of it is in the database. */
+function logStart(dbPath: string): string {
+  const head = Buffer.alloc(32);
+  let length = 0;
+  try {
+    const fd = openSync(`${dbPath}-wal`, "r");
+    try {
+      length = readSync(fd, head, 0, head.length, 0);
+    } finally {
+      closeSync(fd);
+    }
+  } catch (err) {
+    if ((err as { code?: string }).code !== "ENOENT") throw err;
+  }
+  if (length === head.length) return head.toString("hex");
+  const { mtimeMs, size } = statSync(dbPath);
+  return `${mtimeMs} ${size}`;
+}
+
+/**
+ * Copies a database that Atelier may be writing to, without opening it. Some folders have no working file locks, such as
+ * those that Docker Desktop shares with a container. There SQLite would take this process for the only user of the
+ * database, and throw away the log that Atelier is still writing to.
+ */
+export function copyDatabase(dbPath: string, copy: string): void {
+  const giveUpAt = Date.now() + COPY_TIMEOUT_MS;
+  for (;;) {
+    removeDatabase(copy);
+    const before = logStart(dbPath);
+    copyFileSync(dbPath, copy);
+    try {
+      copyFileSync(`${dbPath}-wal`, `${copy}-wal`);
+    } catch (err) {
+      if ((err as { code?: string }).code !== "ENOENT") throw err;
+    }
+    // What went from the log into the database meanwhile, and may be copied in part, is then still in the log's copy.
+    if (logStart(dbPath) === before) return;
+    if (Date.now() > giveUpAt) throw new Error("Atelier is writing too much to be copied. Try again later.");
+    Bun.sleepSync(50);
+  }
 }
 
 /** Database contents without the 100-byte header, whose change counters differ between equal copies. */
@@ -169,7 +218,8 @@ function inspectDatabase(path: string): { artifacts: number; blobs: Map<string, 
 function slimDown(copy: string, blobsDir: string): string[] {
   const db = new Database(copy);
   try {
-    db.exec("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;");
+    // Leaving the WAL mode puts the copied log into the copied database.
+    db.exec("PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF;");
     const tables = tablesOf(db);
     if (tables.has("artifact_fts")) db.exec("DROP TABLE artifact_fts");
     for (const table of ["index_queue", "collab_docs", "unused_files"]) {
@@ -217,18 +267,12 @@ export function createSnapshot(
   let texts: string[];
   let info: ReturnType<typeof inspectDatabase>;
   try {
-    const live = new Database(data.dbPath);
-    try {
-      live.exec("PRAGMA busy_timeout = 10000;");
-      live.query("VACUUM INTO ?").run(copy);
-    } finally {
-      live.close();
-    }
+    copyDatabase(data.dbPath, copy);
     texts = slimDown(copy, join(dir, "blobs"));
     info = inspectDatabase(copy);
     raw = readFileSync(copy);
   } finally {
-    rmSync(copy, { force: true });
+    removeDatabase(copy);
   }
 
   const contentHash = contentHashOf(raw);
@@ -331,7 +375,7 @@ export function verifySnapshot(
     writeFileSync(scratch, raw);
     inspectDatabase(scratch);
   } finally {
-    for (const suffix of ["", "-wal", "-shm"]) rmSync(scratch + suffix, { force: true });
+    removeDatabase(scratch);
   }
   for (const name of sharedFiles(manifest)) {
     if (checked.has(name)) continue;

@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAtelierApp } from "../src/app.js";
@@ -92,11 +92,50 @@ describe("starting", () => {
     expect(() => holdDataFolder(dir, 0)).toThrow(`another Atelier is using ${dir}`);
     server.kill("SIGKILL");
     await server.exited;
-    const lock = holdDataFolder(dir);
+    const release = holdDataFolder(dir);
     expect(() => holdDataFolder(dir, 0)).toThrow();
-    lock!.close();
-    holdDataFolder(dir, 0)!.close();
+    release();
+    holdDataFolder(dir, 0)();
   });
+
+  it("does so where file locks don't work, as in folders that Docker Desktop shares", async () => {
+    const dir = folder("lockless");
+    const files = () => readdirSync(dir).filter((name) => /^atelier\.(running|question)$/.test(name));
+    const server = run({ ATELIER_DATA_DIR: dir });
+    await started(server);
+    // With a lock of its own, the second one can't see that the first one has one too.
+    const unlock = () => rmSync(join(dir, "atelier.lock"));
+    unlock();
+    const asked = performance.now();
+    expect(() => holdDataFolder(dir, 0)).toThrow(`another Atelier is using ${dir}`);
+    expect(performance.now() - asked).toBeLessThan(2500);
+    expect(files()).toEqual(["atelier.running"]);
+
+    server.kill("SIGKILL");
+    await server.exited;
+    unlock();
+    holdDataFolder(dir, 0)();
+    expect(files()).toEqual([]);
+
+    const next = run({ ATELIER_DATA_DIR: dir });
+    await started(next);
+    next.kill("SIGTERM");
+    await next.exited;
+    expect(files()).toEqual([]);
+  }, 20_000);
+
+  it("lets only one of two in that start at the same time after a crash", async () => {
+    const dir = folder("both");
+    writeFileSync(join(dir, "atelier.running"), "gone 1");
+    const hold = `
+      import { rmSync } from "node:fs";
+      import { holdDataFolder } from ${JSON.stringify(join(import.meta.dir, "../src/start.ts"))};
+      rmSync(${JSON.stringify(join(dir, "atelier.lock"))}, { force: true });
+      try { holdDataFolder(${JSON.stringify(dir)}, 200); console.log("in"); setTimeout(() => {}, 4000); } catch { console.log("out"); }`;
+    const starts = [0, 1, 2].map(() => Bun.spawn([process.execPath, "-e", hold], { stdout: "pipe" }));
+    const outcomes = await Promise.all(starts.map((start) => new Response(start.stdout).text()));
+    expect(outcomes.map((text) => text.trim()).sort()).toEqual(["in", "out", "out"]);
+  }, 20_000);
 
   it("leaves what it needs to start on a full disk", () => {
     const dir = folder("full");

@@ -6,13 +6,13 @@ import { formatBytes } from "@atelier/shared";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import type { AtelierConfig } from "./config.js";
-import { openDatabase } from "./db/database.js";
+import { keepLog, openDatabase } from "./db/database.js";
 import { storageProblem } from "./db/errors.js";
 import { AtelierRepository } from "./db/repository.js";
 import { CollabHub } from "./collab/rooms.js";
 import { ArtifactEventBus } from "./collab/events.js";
 import { isOriginAllowed } from "./auth/auth.js";
-import { BackupScheduler, backupBeforeUpgrade } from "./backup/scheduler.js";
+import { BackupScheduler } from "./backup/scheduler.js";
 import { createApiRouter } from "./routes/api.js";
 import { apiError, saveError } from "./routes/http.js";
 
@@ -71,7 +71,6 @@ export interface AtelierAppContext {
 }
 
 export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
-  backupBeforeUpgrade(config);
   const db = openDatabase(config.dbPath);
   const repo = new AtelierRepository(db, config.blobsDir, config.maxAssetBytes);
   const collab = new CollabHub(repo);
@@ -86,7 +85,10 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
   };
   collab.onPresenceChange = () => events.pingWorkspace();
 
-  const backups = new BackupScheduler(config, () => collab.flushAll());
+  const backups = new BackupScheduler(config, () => {
+    collab.flushAll();
+    return keepLog(db);
+  });
 
   const cleanUp = () => {
     try {

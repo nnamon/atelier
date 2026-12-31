@@ -20,7 +20,9 @@ import * as Y from "yjs";
 import { ATELIER_VERSION } from "@atelier/shared";
 import { createAtelierApp, type AtelierAppContext } from "../src/app.js";
 import { diskSpace } from "../src/backup/disk.js";
+import { backupBeforeUpgrade } from "../src/backup/scheduler.js";
 import {
+  copyDatabase,
   createSnapshot,
   pruneSnapshots,
   readSnapshots,
@@ -213,6 +215,50 @@ describe("snapshots", () => {
     expect(run.stderr.toString()).toContain("still running");
     expect(titles(ctx)).toEqual(["Live", "Newer"]);
   });
+
+  it("does not open the database that Atelier is using, because file locks don't work everywhere", () => {
+    const { config: made } = setup();
+    const ctx = open(made);
+    make(ctx, "One");
+    ctx.close();
+    const config = stopped(made);
+    const live = new Database(config.dbPath);
+    live.exec("PRAGMA locking_mode = EXCLUSIVE; UPDATE artifacts SET title = 'Two';");
+    snap(config);
+    restoreSnapshot({ ...config, dbPath: join(config.dataDir, "restored.db") }, config.backupDir!, "latest");
+    live.close();
+    expect(new Database(join(config.dataDir, "restored.db")).query("SELECT title FROM artifacts").all()).toEqual([{ title: "Two" }]);
+  });
+
+  it("copies the database as it was at one moment, however much is written meanwhile", async () => {
+    const { config } = setup();
+    mkdirSync(config.dataDir);
+    const { dbPath } = config;
+    const copy = join(config.dataDir, "copy.db");
+    // What one account loses the other one gets, so the sum stays the same.
+    const writer = Bun.spawn(
+      [process.execPath, "-e", `
+        const { Database } = require("bun:sqlite");
+        const db = new Database(${JSON.stringify(dbPath)}, { create: true });
+        db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF; PRAGMA wal_autocheckpoint = 2000; CREATE TABLE accounts (id INTEGER PRIMARY KEY, amount INTEGER, padding TEXT)");
+        db.transaction(() => { for (let id = 0; id < 3000; id++) db.query("INSERT INTO accounts VALUES (?, 100, ?)").run(id, "x".repeat(3000)); })();
+        console.log("ready");
+        const add = db.query("UPDATE accounts SET amount = amount + ?, padding = ? WHERE id = ?");
+        const some = (n) => Math.floor(Math.random() * n);
+        for (;;) db.transaction(() => { for (const amount of [-1, 1]) add.run(amount * 7, "y".repeat(2500 + some(900)), some(3000)); })();`],
+      { stdout: "pipe" }
+    );
+    cleanups.push(() => writer.kill("SIGKILL"));
+    await writer.stdout.getReader().read();
+    for (let i = 0; i < 12; i++) {
+      copyDatabase(dbPath, copy);
+      const db = new Database(copy);
+      expect(db.query("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+      expect(db.query("SELECT COUNT(*) AS n, SUM(amount) AS sum FROM accounts").get()).toEqual({ n: 3000, sum: 300_000 });
+      db.close();
+      await Bun.sleep(20);
+    }
+  }, 30_000);
 
   it("skips a snapshot when nothing changed, except before an upgrade", () => {
     const { config, backups } = setup();
@@ -475,7 +521,7 @@ describe("the server", () => {
     expect((await call(ctx, "POST")).body).toMatchObject({ error: null, snapshots: 1 });
   });
 
-  it("saves the old database before upgrading it, once per version", () => {
+  it("saves the old database before upgrading it, once per version", async () => {
     const { config, backups } = setup();
     mkdirSync(config.dataDir, { recursive: true });
     const old = new Database(config.dbPath, { create: true });
@@ -488,8 +534,10 @@ describe("the server", () => {
     make(seed, "Before upgrade");
     seed.close();
 
-    open(config).close();
-    open(config).close();
+    for (let start = 0; start < 2; start++) {
+      await backupBeforeUpgrade(config);
+      open(config).close();
+    }
     const { snapshots } = readSnapshots(backups);
     expect(snapshots.map((s) => [s.kind, s.version])).toEqual([
       ["upgrade", ATELIER_VERSION],
@@ -497,10 +545,11 @@ describe("the server", () => {
     ]);
   });
 
-  it("still starts when the backup folder is broken", () => {
+  it("still starts when the backup folder is broken", async () => {
     const { config, backups } = setup();
     open({ ...config, backupDir: null }).close();
     rmSync(backups, { recursive: true });
+    await backupBeforeUpgrade(config);
     expect(titles(open(config))).toEqual([]);
   });
 });

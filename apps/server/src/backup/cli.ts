@@ -5,6 +5,7 @@
 import { ATELIER_VERSION } from "@atelier/shared";
 import { loadConfig } from "../config.js";
 import { folderProblem, storageProblem } from "../db/errors.js";
+import { holdDataFolder } from "../start.js";
 import { tmpdir } from "node:os";
 import { diskSpace } from "./disk.js";
 import {
@@ -88,6 +89,7 @@ function main(args: string[]): void {
     if (bad > 0) process.exitCode = 1;
   } else {
     if (!arg) throw new Error(USAGE);
+    holdDataFolder(config.dataDir, 500);
     const { manifest, replacedDir } = restoreSnapshot(config, dir, arg);
     console.log(`Restored ${manifest.id}: ${manifest.artifacts} artifacts, ${manifest.blobs.length} uploads`);
     if (replacedDir) console.log(`The previous database is in ${replacedDir}`);

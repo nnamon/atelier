@@ -169,7 +169,7 @@ docker compose up -d --build
 
 - **Studio:** `http://localhost:4173`
 - **MCP endpoint:** `http://localhost:4173/mcp`
-- **Data:** SQLite (`atelier.db`) and content-addressed blobs live in the `atelier_data` Docker volume.
+- **Data:** SQLite (`atelier.db`) and content-addressed blobs live in the `atelier_data` Docker volume. A folder of your Mac or Windows PC works too, but is much slower, and file locks don't work there: another program that opens `atelier.db` while Atelier runs can lose you changes.
 
 ### Local development (Bun >= 1.2)
 
@@ -265,6 +265,20 @@ docker run -d \
   -v atelier_data:/data \
   navuln/atelier:latest
 ```
+
+### Home network (other computers, phone, tablet)
+
+Atelier only answers on the computer it runs on, because `local` mode has no sign-in: whoever can reach it can read and change everything. To open it to your network, turn the sign-in on in `.env`:
+
+```env
+ATELIER_MODE=production
+ATELIER_BIND_IP=0.0.0.0
+ATELIER_PUBLIC_URL=http://<your-computer>.local:4173
+ATELIER_OWNER_SECRET=<what you sign in with>
+ATELIER_API_KEY=<what agents send as a Bearer token>
+```
+
+Then run `docker compose up -d` and open that address on the other device. Without Docker, set `ATELIER_HOST=0.0.0.0` instead of `ATELIER_BIND_IP`. Plain `http` is not encrypted, so do this only in a network you trust.
 
 ### Production VPS
 

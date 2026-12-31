@@ -23,12 +23,13 @@ function command(config: AtelierConfig, kind: SnapshotKind) {
   };
 }
 
-/** Saves the database as the previous version left it. Must run before migrations touch it. */
-export function backupBeforeUpgrade(config: AtelierConfig): void {
+/** Saves the database as the previous version left it. Must run before the app opens it, which changes its tables. */
+export async function backupBeforeUpgrade(config: AtelierConfig): Promise<void> {
   if (!config.backupDir || !existsSync(config.dbPath)) return;
   try {
-    const run = Bun.spawnSync({ ...command(config, "upgrade"), timeout: UPGRADE_TIMEOUT_MS });
-    if (!run.success) throw new Error(run.stderr.toString().trim() || "timed out");
+    const child = Bun.spawn({ ...command(config, "upgrade"), timeout: UPGRADE_TIMEOUT_MS });
+    const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    if (code !== 0) throw new Error(stderr.trim() || "timed out");
   } catch (err) {
     // A broken backup folder must not keep Atelier from starting; the app shows the failure.
     console.error("[atelier] backup before upgrade failed:", err instanceof Error ? err.message : err);
@@ -42,11 +43,12 @@ export class BackupScheduler {
   private summary: RunSummary | null = null;
   private lastSuccessAt: string | null = null;
   private lastError: string | null = null;
+  private isStopped = false;
 
   constructor(
     private readonly config: AtelierConfig,
-    /** Writes unsaved live edits to the database first. */
-    private readonly beforeRun: () => void
+    /** Gets the database ready to be copied, with what is typed but not saved yet. The result is called afterwards. */
+    private readonly prepare: () => () => void
   ) {}
 
   start(): void {
@@ -56,7 +58,9 @@ export class BackupScheduler {
     void this.run("scheduled");
   }
 
+  /** After this the database may be closed. */
   stop(): void {
+    this.isStopped = true;
     if (this.timer) clearInterval(this.timer);
     this.child?.kill();
   }
@@ -68,8 +72,9 @@ export class BackupScheduler {
   }
 
   private async execute(kind: SnapshotKind): Promise<void> {
+    let finish: (() => void) | null = null;
     try {
-      this.beforeRun();
+      finish = this.prepare();
       const child = Bun.spawn({ ...command(this.config, kind), timeout: RUN_TIMEOUT_MS });
       this.child = child;
       const [code, stdout, stderr] = await Promise.all([
@@ -86,6 +91,7 @@ export class BackupScheduler {
       console.error("[atelier] backup failed:", this.lastError);
     } finally {
       this.child = null;
+      if (!this.isStopped) finish?.();
     }
   }
 

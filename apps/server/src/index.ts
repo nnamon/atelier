@@ -3,6 +3,7 @@ import type { ServerWebSocket } from "bun";
 import { ATELIER_VERSION, MAX_WS_MESSAGE_LENGTH, type WorkspaceWsMessage } from "@atelier/shared";
 import { loadConfig, type AtelierConfig } from "./config.js";
 import { createAtelierApp } from "./app.js";
+import { backupBeforeUpgrade } from "./backup/scheduler.js";
 import { holdDataFolder, startProblem } from "./start.js";
 import { isOriginAllowed, isRawRequestAuthenticated } from "./auth/auth.js";
 import type { WsClient } from "./collab/rooms.js";
@@ -31,7 +32,8 @@ function step<T>(run: () => T, settings: AtelierConfig | null = config): T {
 }
 
 const config: AtelierConfig = step(() => loadConfig(), null);
-const lock = step(() => holdDataFolder(config.dataDir));
+step(() => holdDataFolder(config.dataDir));
+await backupBeforeUpgrade(config);
 const ctx = step(() => createAtelierApp(config));
 
 const server = step(() =>
@@ -132,7 +134,6 @@ console.log(
 const shutdown = () => {
   server.stop();
   ctx.close();
-  lock?.close();
   process.exit(0);
 };
 process.on("SIGINT", shutdown);
