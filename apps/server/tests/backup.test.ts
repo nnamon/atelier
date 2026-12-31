@@ -470,6 +470,31 @@ describe("retention", () => {
     ]);
   });
 
+  it("keeps the last 5 made by hand, also when the next one comes within the hour", () => {
+    const { config, backups } = setup();
+    const ctx = open(config);
+    make(ctx, "One");
+    const take = (kind: SnapshotManifest["kind"], minute: number) => {
+      const now = new Date(Date.UTC(2026, 5, 1, 10, minute));
+      const made = createSnapshot(config, backups, { kind, version: ATELIER_VERSION, now });
+      pruneSnapshots(backups);
+      return made?.id;
+    };
+    take("scheduled", 0);
+    // It equals the hourly one, which will not be kept.
+    const byHand = take("manual", 1)!;
+    expect(take("manual", 2)).toBeUndefined();
+    make(ctx, "Two");
+    const hourly = take("scheduled", 3)!;
+    const kept = () => readSnapshots(backups).snapshots.map((s) => s.id);
+    expect(kept()).toEqual([hourly, byHand]);
+    const more = [4, 5, 6, 7, 8].map((minute) => {
+      make(ctx, `Another ${minute}`);
+      return take("manual", minute)!;
+    });
+    expect(kept()).toEqual(more.reverse());
+  });
+
   it("deletes uploads only once no kept snapshot needs them", () => {
     const { config, backups } = setup();
     const ctx = open(config);
@@ -509,6 +534,19 @@ describe("the server", () => {
     const after = stopped(config);
     restoreSnapshot(after, backups, "latest");
     expect(Object.values(open(after).repo.getArtifact(a.id)!.files)[0]).toBe("live # Notes");
+  });
+
+  it("makes another one when asked while one is running, which may have missed the latest changes", async () => {
+    const { config, backups } = setup();
+    const ctx = open(config);
+    make(ctx, "One");
+    const running = ctx.backups.run("scheduled");
+    make(ctx, "Two");
+    const asked = [call(ctx, "POST"), call(ctx, "POST")];
+    await running;
+    expect(ctx.backups.status()).toMatchObject({ running: true });
+    expect((await Promise.all(asked)).map((r) => r.body.error)).toEqual([null, null]);
+    expect(readSnapshots(backups).snapshots[0]).toMatchObject({ kind: "manual", artifacts: 2 });
   });
 
   it("reports a failure and recovers", async () => {

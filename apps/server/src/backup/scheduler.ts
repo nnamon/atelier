@@ -38,6 +38,7 @@ export async function backupBeforeUpgrade(config: AtelierConfig): Promise<void> 
 
 export class BackupScheduler {
   private running: Promise<void> | null = null;
+  private next: Promise<void> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private child: ReturnType<typeof Bun.spawn> | null = null;
   private summary: RunSummary | null = null;
@@ -65,10 +66,16 @@ export class BackupScheduler {
     this.child?.kill();
   }
 
-  /** Joins a run already in progress. Failures are kept for `status`, never thrown. */
+  /** Failures are kept for `status`, never thrown. */
   run(kind: SnapshotKind): Promise<void> {
-    this.running ??= this.execute(kind).finally(() => (this.running = null));
-    return this.running;
+    if (!this.running) return (this.running = this.execute(kind).finally(() => (this.running = null)));
+    if (kind === "scheduled") return this.running;
+    // The one in progress may have missed the latest changes.
+    this.next ??= this.running.then(() => {
+      this.next = null;
+      return this.run(kind);
+    });
+    return this.next;
   }
 
   private async execute(kind: SnapshotKind): Promise<void> {
@@ -100,7 +107,7 @@ export class BackupScheduler {
     if (!dir) return { enabled: false };
     return {
       enabled: true,
-      running: this.running !== null,
+      running: (this.running ?? this.next) !== null,
       // Includes runs that found nothing new: they prove the newest snapshot is current.
       lastBackupAt: this.lastSuccessAt,
       error: this.lastError,

@@ -311,7 +311,7 @@ ATELIER_BACKUP_PATH=./backups docker compose -f docker-compose.yml -f docker-com
 ```
 
 - Snapshots run hourly when data has changed (`ATELIER_BACKUP_INTERVAL_MINUTES`), before schema upgrades, and on demand from the sidebar. Texts and uploads are stored once for all of them, so each takes little room.
-- Retention keeps 24 hourly, 14 daily, 8 weekly, and the last 3 pre-upgrade snapshots. Each snapshot is verified after creation (unencrypted).
+- Retention keeps 24 hourly, 14 daily and 8 weekly snapshots, the last 5 made by hand, and the last 3 from before an upgrade. Each snapshot is verified after creation (unencrypted).
 - Restore with `scripts/restore.sh` (Docker) or `bun run backup list` / `bun run backup restore <id>` (non-Docker), using the version of Atelier that made the snapshot or a newer one. What was there before is kept under `replaced-<timestamp>/`.
 - For off-machine copies (iCloud Drive, Dropbox, rsync), back up to a normal local folder and sync from the host rather than mounting a cloud folder into Docker.
 

@@ -53,7 +53,7 @@ export interface DataPaths {
   blobsDir: string;
 }
 
-export const KEEP = { hourly: 24, daily: 14, weekly: 8, upgrade: 3 };
+export const KEEP = { hourly: 24, daily: 14, weekly: 8, upgrade: 3, manual: 5 };
 
 const TMP_PREFIX = ".tmp-";
 const TMP_MAX_AGE_MS = 60 * 60_000;
@@ -277,11 +277,10 @@ export function createSnapshot(
 
   const contentHash = contentHashOf(raw);
   const { snapshots } = readSnapshots(dir);
-  // An upgrade always gets its own snapshot: those are kept longer than the hourly one it may equal.
+  // Those made by hand or before an upgrade are kept longer than the hourly one that they may equal.
   const latest = snapshots[0];
-  if (opts.kind !== "upgrade" && latest?.contentHash === contentHash && existsSync(dbFile(dir, latest))) {
-    return null;
-  }
+  const isEnough = opts.kind === "scheduled" || (opts.kind === "manual" && latest?.kind === "manual");
+  if (isEnough && latest?.contentHash === contentHash && existsSync(dbFile(dir, latest))) return null;
 
   const blobs: SnapshotManifest["blobs"] = [];
   const missing: string[] = [];
@@ -392,7 +391,7 @@ const DAY_MS = 86_400_000;
 /** Weeks run Monday to Sunday, UTC; the epoch was a Thursday. */
 const weekOf = (iso: string) => String(Math.floor((Date.parse(iso) / DAY_MS + 3) / 7));
 
-/** The newest snapshot of each of the last N hours, days and weeks that have one, plus recent upgrades. */
+/** The newest snapshot of each of the last N hours, days and weeks that have one, plus the last upgrades and manual ones. */
 export function snapshotsToKeep(snapshots: SnapshotManifest[]): Set<string> {
   const newestFirst = [...snapshots].sort((a, b) => b.id.localeCompare(a.id));
   const keep = new Set<string>();
@@ -409,7 +408,9 @@ export function snapshotsToKeep(snapshots: SnapshotManifest[]): Set<string> {
   keepNewestPer((s) => s.createdAt.slice(0, 13), KEEP.hourly);
   keepNewestPer((s) => s.createdAt.slice(0, 10), KEEP.daily);
   keepNewestPer((s) => weekOf(s.createdAt), KEEP.weekly);
-  for (const s of newestFirst.filter((x) => x.kind === "upgrade").slice(0, KEEP.upgrade)) keep.add(s.id);
+  for (const kind of ["upgrade", "manual"] as const) {
+    for (const s of newestFirst.filter((x) => x.kind === kind).slice(0, KEEP[kind])) keep.add(s.id);
+  }
   return keep;
 }
 
