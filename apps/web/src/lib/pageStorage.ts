@@ -71,11 +71,12 @@ async function write(): Promise<void> {
 }
 window.addEventListener("pagehide", () => void write());
 
-async function readLocal(id: string): Promise<Items | null> {
+/** All that is kept for a page, or one entry of it. Null where there is no database. */
+async function readLocal(id: string, key?: string): Promise<Items | null> {
   let keys: IDBRequest<IDBValidKey[]>;
   let values: IDBRequest<string[]>;
   const isRead = await transact("readonly", (store) => {
-    const range = IDBKeyRange.bound([id], [id, []]);
+    const range = key === undefined ? IDBKeyRange.bound([id], [id, []]) : IDBKeyRange.only([id, key]);
     keys = store.getAllKeys(range);
     values = store.getAll(range);
   });
@@ -117,4 +118,56 @@ export function changePageStorage(id: string, area: Area, changes: Array<[key: s
   }
   const text = JSON.stringify([...items]);
   remember("sessionStorage", sessionKey(id), text.length <= MAX_SESSION_CHARS ? text : null);
+}
+
+/** As much as the server takes. */
+const MAX_KV_BYTES = 512 * 1024;
+/** Where the browser stores nothing, what visitors' pages keep lasts until the tab closes. */
+const unstored = new Map<string, Items>();
+const movedKv = new Map<string, Promise<void>>();
+
+/** Up to version 0.8 it was in the studio's `localStorage`. */
+async function moveKv(id: string, publicSlug: string): Promise<void> {
+  try {
+    const prefix = `atelier_pub_kv_${publicSlug}_`;
+    const old = Object.keys(localStorage).filter((name) => name.startsWith(prefix));
+    if (old.length === 0) return;
+    const isMoved = await transact("readwrite", (store) => {
+      for (const name of old) store.put(localStorage.getItem(name), [id, name.slice(prefix.length)]);
+    });
+    if (isMoved) for (const name of old) localStorage.removeItem(name);
+  } catch {
+    // It is blocked, so there is nothing to move.
+  }
+}
+
+/** `atelier.storage` on a shared page: every visitor has their own, in their browser. */
+export async function answerVisitorKv(
+  op: "get" | "set" | "delete" | "list",
+  artifactId: string,
+  publicSlug: string,
+  key: string,
+  value: unknown
+): Promise<unknown> {
+  const id = `kv:${artifactId}`;
+  if (!movedKv.has(id)) movedKv.set(id, moveKv(id, publicSlug));
+  await movedKv.get(id);
+
+  if (op === "get" || op === "list") {
+    const items = (await readLocal(id, op === "get" ? key : undefined)) ?? unstored.get(id) ?? new Map<string, string>();
+    if (op === "list") return Object.fromEntries([...items].map(([name, text]) => [name, JSON.parse(text)]));
+    const text = items.get(key);
+    return text === undefined ? undefined : JSON.parse(text);
+  }
+
+  const text = op === "set" ? JSON.stringify(value) : null;
+  if (text !== null && new Blob([text]).size > MAX_KV_BYTES) throw new Error("KV value exceeds 512KB limit");
+  const isStored = await transact("readwrite", (store) => (text === null ? store.delete([id, key]) : store.put(text, [id, key])));
+  if (isStored) return true;
+  if (opened) throw new Error("This browser has no room to store that");
+  const items = unstored.get(id) ?? new Map<string, string>();
+  unstored.set(id, items);
+  if (text === null) items.delete(key);
+  else items.set(key, text);
+  return true;
 }

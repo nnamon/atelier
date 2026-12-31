@@ -18,10 +18,11 @@ import { colorForAuthor, shortActorLabel } from "../lib/actor.js";
 import { MOD } from "../lib/format.js";
 import { stage, takeKeyboard } from "../lib/keyboard.js";
 import { addJump, entryKey, navigate, useLocation } from "../lib/nav.js";
-import { changePageStorage, loadPageStorage } from "../lib/pageStorage.js";
+import { answerVisitorKv, changePageStorage, loadPageStorage } from "../lib/pageStorage.js";
 import { lastPlace, openingPlace, placeOfStep, savePlace } from "../lib/places.js";
 import { usePagePrinter } from "../lib/print.js";
 import { pause, whenSeen } from "../lib/serverData.js";
+import { sharedStorage } from "../lib/sharedStorage.js";
 import { toast, Unreachable } from "./ui.js";
 
 export interface SandboxHandle {
@@ -123,30 +124,11 @@ async function answerKv(
   artifactId: string,
   publicSlug: string | undefined
 ): Promise<unknown> {
-  if (publicSlug === undefined) {
-    if (op === "list") return Object.fromEntries((await api.listKv(artifactId)).entries.map((e) => [e.key, e.value]));
-    if (op === "get") {
-      const { found, value: stored } = await api.getKv(artifactId, key);
-      return found ? stored : undefined;
-    }
-    if (op === "set") await api.setKv(artifactId, key, value);
-    else await api.deleteKv(artifactId, key);
-    return true;
-  }
-
-  const prefix = `atelier_pub_kv_${publicSlug}_`;
-  if (op === "list") {
-    const keys = Object.keys(localStorage).filter((k) => k.startsWith(prefix));
-    return Object.fromEntries(keys.map((k) => [k.slice(prefix.length), JSON.parse(localStorage.getItem(k) ?? "null")]));
-  }
-  if (op === "get") return JSON.parse(localStorage.getItem(prefix + key) ?? "null") ?? undefined;
-  if (op === "delete") {
-    localStorage.removeItem(prefix + key);
-    return true;
-  }
-  const text = JSON.stringify(value);
-  if (text.length > 64 * 1024) throw new Error("Public KV entry > 64KB");
-  localStorage.setItem(prefix + key, text);
+  if (publicSlug !== undefined) return answerVisitorKv(op, artifactId, publicSlug, key, value);
+  const storage = sharedStorage(artifactId);
+  if (op === "list") return storage.list();
+  if (op === "get") return storage.get(key);
+  await storage.set(key, op === "set" ? value : undefined);
   return true;
 }
 
@@ -306,6 +288,13 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
 
   useEffect(() => postToAll({ type: "set_chrome_inset", topPx: topInsetPx }), [topInsetPx]);
 
+  const [wantsChanges, setWantsChanges] = useState(false);
+  useEffect(() => {
+    // Visitors have their storage to themselves.
+    if (!wantsChanges || publicSlug !== undefined) return;
+    return sharedStorage(artifactId).listen((key, value) => postToAll({ type: "kv_changed", key, value }));
+  }, [wantsChanges, artifactId, publicSlug]);
+
   const [shown] = pages;
   useEffect(() => {
     const anchor = annotations.find(({ id }) => id === wanted)?.anchor;
@@ -373,6 +362,9 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
           (result) => post(page, { type: "kv_response", requestId: msg.requestId, ok: true, result }),
           (err) => post(page, { type: "kv_response", requestId: msg.requestId, ok: false, error: String(err?.message ?? err) })
         );
+        return true;
+      case "kv_watch":
+        setWantsChanges(true);
         return true;
       case "picture": {
         const { theme, viewportWidth, isDraft, bytes, mimeType } = msg;

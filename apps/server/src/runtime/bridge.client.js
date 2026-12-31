@@ -9,6 +9,8 @@ for (const owner of [Element.prototype, window]) {
 
 const themeListeners = new Set();
 const pendingKv = new Map();
+/** Called with the key and its new value when somebody else changes an entry. */
+const storageListeners = new Set();
 let currentTheme = CFG.theme;
 let reqCounter = 0;
 
@@ -28,6 +30,19 @@ function postToHost(msg) {
 }
 
 function kvRpc(op, key, value) {
+  key = String(key);
+  // An address with one of these would lead elsewhere.
+  if (["", ".", ".."].includes(key)) return Promise.reject(new Error(`atelier.storage can't use "${key}" as a key`));
+  if (op === "set") {
+    // JSON is all that is stored. A proxy or something with functions couldn't even be sent.
+    try {
+      const text = JSON.stringify(value);
+      if (text === undefined) op = "delete";
+      else value = JSON.parse(text);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  }
   if (CFG.standalone) {
     const prefix = "atelier_export_kv_" + CFG.artifact.id + "_";
     try {
@@ -67,7 +82,7 @@ function kvRpc(op, key, value) {
         pendingKv.delete(requestId);
         reject(new Error("Atelier storage timeout"));
       }
-    }, 6000);
+    }, 60_000);
   });
 }
 
@@ -96,7 +111,12 @@ window.atelier = {
     get: (key) => kvRpc("get", key),
     set: (key, value) => kvRpc("set", key, value),
     delete: (key) => kvRpc("delete", key),
-    list: () => kvRpc("list")
+    list: () => kvRpc("list"),
+    onChange(listener) {
+      if (!CFG.standalone && storageListeners.size === 0) postToHost({ type: "kv_watch" });
+      storageListeners.add(listener);
+      return () => storageListeners.delete(listener);
+    }
   }
 };
 
@@ -239,6 +259,12 @@ window.addEventListener("message", (ev) => {
       if (msg.ok) pending.resolve(msg.result);
       else pending.reject(new Error(msg.error || "KV error"));
     }
+    return;
+  }
+
+  if (msg.type === "kv_changed") {
+    // Each on its own, so that an error in one is reported and the others still run.
+    for (const listener of storageListeners) queueMicrotask(() => listener(msg.key, msg.value));
     return;
   }
 

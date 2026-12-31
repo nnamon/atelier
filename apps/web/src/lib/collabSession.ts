@@ -60,7 +60,7 @@ export interface CollabSessionOptions {
   presence: LocalPresence;
   openSocket: () => WebSocket;
   onState: (state: CollabState) => void;
-  onArtifactEvent: (event: ArtifactEvent["event"]) => void;
+  onArtifactEvent: (event: ArtifactEvent["event"], details?: Pick<ArtifactEvent, "key" | "from">) => void;
   /** Anything about the artifact may have changed: there was a break, or there is no live connection to hear of it. */
   onCatchUp: () => void;
   /** Asks the server with an ordinary request whether this artifact can be opened now. */
@@ -325,7 +325,7 @@ export class CollabSession {
         this.presence = message.presence;
         break;
       case "artifact_event":
-        this.options.onArtifactEvent(message.event);
+        this.options.onArtifactEvent(message.event, message);
         break;
     }
     if (this.ackedSeq < this.sentSeq) this.expectAck();

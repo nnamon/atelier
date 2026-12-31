@@ -103,7 +103,7 @@ An `anchor` says what a comment is about. Without one, it is about the whole art
 - `GET /blob/:token/:filename` — Serves an asset or a shared file with `Access-Control-Allow-Origin: *`, `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`. `Range` gets a part of it, so a page can jump in a video or read a large file piece by piece. The address never leads to anything else, so browsers keep what they have. Everything but images, audio, video, fonts and 3D models is a download, SVG included.
 - `GET /api/artifacts/:idOrSlug/kv` → `{ entries: KvEntry[] }`
 - `GET /api/artifacts/:idOrSlug/kv/:key` → `{ key, found, value }`
-- `PUT /api/artifacts/:idOrSlug/kv/:key` — Body: `{ value }` (512 KB max) → `{ entry }`
+- `PUT /api/artifacts/:idOrSlug/kv/:key` — Body: `{ value }` (512 KB max) → `{ entry }`. Pages that are open hear of it at once through `atelier.storage.onChange`.
 - `DELETE /api/artifacts/:idOrSlug/kv/:key` → `{ deleted }`
 
 ### Backups
@@ -160,7 +160,7 @@ Every read/write/comment tool call automatically updates live agent presence (`�
   - `awareness_update`: `{ updateBase64 }` (CodeMirror remote cursors & selections via `y-protocols/awareness`; replayed on join)
   - `peer_left`: `{ awarenessClientId }` (cleans up departing collaborator's cursor immediately)
   - `presence_state`: `{ presence: PresenceActor[] }` (`activeLine`, `activeSection`, `activeView`, `status`, `color`)
-  - `artifact_event`: `{ event, artifactId, version?, actorLabel? }`
+  - `artifact_event`: `{ event, artifactId, version?, actorLabel?, key?, from? }`. With `kv_updated`, `key` is the entry, and `from` what the request that changed it had as `from`.
 - **Client → Server:**
   - `yjs_sync_step1`: `{ stateVectorBase64, roomEpoch }`
   - `yjs_update`: `{ updateBase64, roomEpoch, seq? }` (server rejects updates whose `roomEpoch` does not match the active room and sends a fresh `init`)
@@ -209,4 +209,5 @@ await window.atelier.storage.get(key)
 await window.atelier.storage.set(key, value)
 await window.atelier.storage.delete(key)
 await window.atelier.storage.list()
+window.atelier.storage.onChange((key, value) => {}) // somebody else changed or removed it; returns unsubscribe()
 ```

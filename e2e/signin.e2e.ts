@@ -49,3 +49,11 @@ test("text typed after the sign-in ran out is saved once somebody signs in again
   await expect.poll(() => atelier.textOf(slug), { timeout: 30_000 }).toContain("Typed meanwhile.");
   await expect(page.getByRole("link", { name: "Signed out" })).toHaveCount(0);
 });
+
+test("whoever has the right secret but keeps no cookie is told why nothing happens", async ({ atelier, page }) => {
+  // The server's answer, without its cookie.
+  await page.route("**/api/auth/login", (route) => route.fulfill({ json: { ok: true, authenticated: true } }));
+  await page.goto(atelier.url);
+  await signIn(page);
+  await expect(page.getByRole("alert")).toContainText("your browser refused the cookie");
+});

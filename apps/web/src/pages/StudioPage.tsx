@@ -53,6 +53,7 @@ import { hasSlide, placeOfStep, useSlide } from "../lib/places.js";
 import { usePref } from "../lib/prefs.js";
 import { print } from "../lib/print.js";
 import { useServerData } from "../lib/serverData.js";
+import { onStorageChanged } from "../lib/sharedStorage.js";
 import { useCollabRoom } from "../lib/useCollab.js";
 import { usePageBar } from "../lib/usePageBar.js";
 import { useReadingPlace } from "../lib/useReadingPlace.js";
@@ -323,12 +324,17 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   const collab = useCollabRoom({
     artifactId: artifact && !trashed ? artifact.id : null,
-    onArtifactEvent: (event) => {
+    onArtifactEvent: (event, details) => {
       if (event === "trashed") setTrashed(true);
-      else if (event === "kv_updated") setStoredChanges((n) => n + 1);
-      else void refresh();
+      else if (event === "kv_updated") {
+        setStoredChanges((n) => n + 1);
+        onStorageChanged(artifact!.id, details?.key, details?.from);
+      } else void refresh();
     },
-    onCatchUp: () => void refresh(),
+    onCatchUp: () => {
+      void refresh();
+      onStorageChanged(artifact!.id);
+    },
   });
   const { isSynced } = collab;
 

@@ -7,9 +7,24 @@ interface LoginPageProps {
   onSuccess: () => void;
 }
 
+/** The secret was right, but the browser didn't keep the cookie. */
+function whyNotKept(publicUrl: string): React.ReactNode {
+  if (location.protocol === "http:" && publicUrl.startsWith("https://")) {
+    return (
+      <>
+        That's the right secret, but signing in only works at the encrypted address:{" "}
+        <a href={publicUrl} className="underline">
+          {publicUrl}
+        </a>
+      </>
+    );
+  }
+  return "That's the right secret, but your browser refused the cookie that keeps you signed in. Allow cookies for this site and try again.";
+}
+
 export const LoginPage: React.FC<LoginPageProps> = ({ appVersion, onSuccess }) => {
   const [secret, setSecret] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<React.ReactNode>(null);
   const [busy, setBusy] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
@@ -18,7 +33,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ appVersion, onSuccess }) =
     setError(null);
     try {
       await api.login(secret);
-      onSuccess();
+      const { authenticated, publicUrl } = await api.session();
+      if (authenticated) onSuccess();
+      else setError(whyNotKept(publicUrl));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed");
     } finally {

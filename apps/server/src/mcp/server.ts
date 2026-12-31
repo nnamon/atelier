@@ -967,11 +967,11 @@ export function createAtelierMcpServer(
       }
       if (args.op === "set") {
         const entry = repo.setKv(row.id, args.key, args.value);
-        collab.broadcastEvent(row.id, "kv_updated");
+        collab.broadcastStorage(row.id, args.key);
         return okJson(entry);
       }
       const deleted = repo.deleteKv(row.id, args.key);
-      collab.broadcastEvent(row.id, "kv_updated");
+      if (deleted) collab.broadcastStorage(row.id, args.key);
       return okJson({ deleted });
     }
   );

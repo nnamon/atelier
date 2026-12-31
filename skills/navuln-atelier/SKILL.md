@@ -120,7 +120,7 @@ Do **not** ask the user to manually copy/paste comments back to you or poll in a
 - **Leave no room for the studio's bar.** It is added at the top by itself.
 
 `window.atelier` is there from the start:
-- **State for everyone:** `await window.atelier.storage.get(key)` / `.set(key, val)` / `.delete(key)` / `.list()` is shared by all who open the artifact in the studio. You can fill or read it with `artifact_kv`. Visitors of `/s/` have their own, in their browser. For what only concerns one reader, use `localStorage`.
+- **State for everyone:** `await window.atelier.storage.get(key)` / `.set(key, val)` / `.delete(key)` / `.list()` is shared by all who open the artifact in the studio, and by all their tabs. `.onChange((key, value) => …)` is called when somebody else changes an entry, or you do with `artifact_kv`: show the new value, or two people overwrite each other. Keep things that change separately in entries of their own (`task:7`), not in one large object. Visitors of `/s/` have their own storage, in their browser. For what only concerns one reader, use `localStorage`.
 - **Addresses:** `window.atelier.assets.url("model.glb")` for a file of the artifact and `window.atelier.project.url("images/a.png")` for a shared one, where a library wants an address. They know the files that existed when the page loaded.
 - **Theme:** `window.atelier.theme` (`"light" | "dark"`), and `window.atelier.onThemeChange(cb)`.
 

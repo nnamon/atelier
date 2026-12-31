@@ -283,6 +283,59 @@ test("what a page stores shows up in the panel, and loads nothing else again", a
   expect(requests.filter((path) => !/\/kv(\/count)?$/.test(path))).toEqual([]);
 });
 
+const LIST = `<p></p>
+<script>
+  const items = {};
+  const show = () => (document.querySelector("p").textContent = JSON.stringify(items));
+  const put = (key, value) => (atelier.storage.set(key, value), (items[key] = value), show());
+  atelier.storage.onChange((key, value) => {
+    if (value === undefined) delete items[key];
+    else items[key] = value;
+    show();
+  });
+  atelier.storage.list().then((all) => (Object.assign(items, all), show()));
+</script>
+<button onclick="for (let i = 1; i <= 40; i++) put('count', i)">Count</button>
+<button onclick="put('tea', true)">Tea</button>
+<button onclick="atelier.storage.delete('tea')">No tea</button>`;
+
+test("two people who use a page at once see what the other one changes", async ({ atelier, page, context }) => {
+  const url = `${atelier.url}/a/${await atelier.add("html", LIST)}`;
+  const one = await open(page, url);
+  const two = await open(await context.newPage(), url);
+  await expect(one.locator("p")).toHaveText("{}");
+  await expect(two.locator("p")).toHaveText("{}");
+  await one.getByText("Count").click();
+  await expect(two.locator("p")).toHaveText('{"count":40}');
+  await two.getByText("Tea", { exact: true }).click();
+  await expect(one.locator("p")).toHaveText('{"count":40,"tea":true}');
+  await two.getByText("No tea").click();
+  await expect(one.locator("p")).toHaveText('{"count":40}');
+});
+
+const VISITS = `<p></p>
+<script>
+  (async () => {
+    const { visits = 0 } = await atelier.storage.list();
+    await atelier.storage.set("visits", visits + 1);
+    await atelier.storage.set("large", "x".repeat(300_000));
+    document.querySelector("p").textContent = "Visit " + (await atelier.storage.get("visits"));
+  })();
+</script>`;
+
+test("visitors of a shared page have a storage of their own, also where the browser keeps nothing", async ({ atelier, page, context }) => {
+  const slug = await atelier.add("html", VISITS);
+  await expect((await open(page, `${atelier.url}/s/${slug}`)).locator("p")).toHaveText("Visit 1");
+  await expect((await open(page, `${atelier.url}/s/${slug}`)).locator("p")).toHaveText("Visit 2");
+
+  const blocked = await context.newPage();
+  await blocked.addInitScript(() => {
+    const refuse = { get: () => { throw new DOMException("Access is denied", "SecurityError"); } };
+    for (const name of ["localStorage", "sessionStorage", "indexedDB"]) Object.defineProperty(window, name, refuse);
+  });
+  await expect((await open(blocked, `${atelier.url}/s/${slug}`)).locator("p")).toHaveText("Visit 1");
+});
+
 test("a tab that nobody looks at waits with a new version until somebody does", async ({ atelier, page }) => {
   const slug = await atelier.add("html", "<p>Version one</p>");
   const words = (await open(page, `${atelier.url}/a/${slug}`)).locator("p");

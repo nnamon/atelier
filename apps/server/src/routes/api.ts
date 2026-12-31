@@ -1284,8 +1284,9 @@ export function createApiRouter(
       return apiError(c, 400, "VALIDATION_ERROR", 'Send JSON like { "value": ... }');
     }
     try {
-      const entry = repo.setKv(row.id, c.req.param("key"), body.value);
-      collab.broadcastEvent(row.id, "kv_updated");
+      const key = c.req.param("key");
+      const entry = repo.setKv(row.id, key, body.value);
+      collab.broadcastStorage(row.id, key, typeof body.from === "string" ? body.from.slice(0, 64) : undefined);
       return c.json({ entry });
     } catch (err) {
       return saveError(c, err);
@@ -1295,8 +1296,9 @@ export function createApiRouter(
   authed.delete("/artifacts/:id/kv/:key", (c) => {
     const row = repo.findArtifactRow(c.req.param("id"));
     if (!row) return missingArtifact(c);
-    const deleted = repo.deleteKv(row.id, c.req.param("key"));
-    if (deleted) collab.broadcastEvent(row.id, "kv_updated");
+    const key = c.req.param("key");
+    const deleted = repo.deleteKv(row.id, key);
+    if (deleted) collab.broadcastStorage(row.id, key, c.req.query("from")?.slice(0, 64));
     return c.json({ deleted });
   });
 

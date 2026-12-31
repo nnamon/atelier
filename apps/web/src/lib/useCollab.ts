@@ -46,7 +46,7 @@ export function useCollabRoom(options: UseCollabOptions) {
       presence: presence.current,
       openSocket: () => new WebSocket(socketUrl("artifact", `?artifactId=${encodeURIComponent(artifactId)}`)),
       onState: (next) => setOpened({ artifactId, state: next }),
-      onArtifactEvent: (event) => latest.current.onArtifactEvent(event),
+      onArtifactEvent: (...event) => latest.current.onArtifactEvent(...event),
       onCatchUp: () => latest.current.onCatchUp(),
       probe: () => probe(artifactId),
     });
