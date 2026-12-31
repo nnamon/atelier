@@ -149,9 +149,31 @@ describe("projects", () => {
     expect(usedBy("![](@project/data/a.json.bak)")).toEqual(["data/a.json.bak"]);
     expect(usedBy(`<img src="@project/img/my%20logo.png">`)).toEqual(["img/my logo.png"]);
     expect(usedBy("atelier.project.url('img/my logo.png')")).toEqual(["img/my logo.png"]);
+    expect(usedBy("atelier.project.url('IMG/My Logo.png')")).toEqual(["img/my logo.png"]);
     // It imports another, without saying which kind of file that is.
     expect(usedBy(`import { a } from "@project/lib/util"`)).toEqual(["lib/deep/more.ts", "lib/util.ts"]);
     expect(usedBy(`const text = "data/a.json"; import "./deep/more"`)).toEqual([]);
+  });
+
+  it("finds one whatever way its name is written", () => {
+    const paths = ["Größe & Maß.PNG".normalize("NFD"), "constructor", "lib/Util.ts"];
+    const usedBy = (text: string) => [...referencedProjectPaths({ "index.html": text }, paths, { "lib/Util.ts": "" })];
+    for (const name of ["Größe & Maß.PNG", "größe & maß.png", "Größe &amp; Maß.png", encodeURIComponent("Größe & Maß.png")]) {
+      expect(usedBy(`<img src="@project/${name}">`)).toEqual([paths[0]!]);
+    }
+    expect(usedBy(`<a href="@project/constructor">`)).toEqual(["constructor"]);
+    expect(usedBy(`import "@project/lib/util"`)).toEqual(["lib/Util.ts"]);
+    expect(usedBy(`<img src="@project/toString">`)).toEqual([]);
+  });
+
+  it("serves pages of a project that has a file with a name objects have too", async () => {
+    const ctx = context();
+    ctx.repo.projects.ensure("Odd");
+    for (const path of ["constructor", "a.json"]) ctx.repo.projects.putFile("odd", path, new TextEncoder().encode("[1]"), "You");
+    const page = make(ctx, "Page", { kind: "html", project: "Odd", visibility: "public", content: `<script>fetch("@project/a.json")</script>` });
+    for (const path of [`/api/artifacts/${page.slug}/export/html`, `/api/public/artifacts/${page.slug}/sandbox`]) {
+      expect((await ctx.app.request(path)).status).toBe(200);
+    }
   });
 
   it("does so quickly in projects with a lot of data", () => {

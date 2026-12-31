@@ -4,9 +4,11 @@ import { isDialogOpen } from "../components/ui.js";
 export const stage = { "data-stage": true } as const;
 const STAGE = "[data-stage], .cm-scroller";
 
-/** Gives the keyboard to `el`, unless something here has it already, or it is in another window. */
+/** Gives the keyboard to `el`, unless something here has it already, or the page that this one is embedded in. */
 export function takeKeyboard(el: HTMLElement | null): void {
-  if (document.hasFocus() && document.activeElement === document.body) el?.focus({ preventScroll: true });
+  // Safari can take a moment to see that a page it has just opened is in use.
+  const isInUse = document.hasFocus() || window.parent === window;
+  if (isInUse && document.activeElement === document.body) el?.focus({ preventScroll: true });
 }
 
 function isInScroller(el: Element | null): boolean {

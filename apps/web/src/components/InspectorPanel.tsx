@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
-import type {
-  AnnotationAnchor,
-  AnnotationThread,
-  ArtifactDetail,
-  PresenceActor,
-  VersionDiff,
+import {
+  formatBytes,
+  type AnnotationAnchor,
+  type AnnotationThread,
+  type ArtifactDetail,
+  type PresenceActor,
+  type VersionDiff,
 } from "@atelier/shared";
 import {
   Check,
@@ -23,8 +24,10 @@ import { colorForAuthor } from "../lib/actor.js";
 import { copyText } from "../lib/clipboard.js";
 import { commentDraft, useDraft } from "../lib/drafts.js";
 import { markdownReference } from "../lib/fileDrop.js";
-import { formatBytes, KIND_LABEL, MOD, relativeTime } from "../lib/format.js";
+import { errorMessage, KIND_LABEL, MOD, plural, relativeTime } from "../lib/format.js";
 import { Link, projectPath, studioPath } from "../lib/nav.js";
+import { openOverlay } from "../lib/overlays.js";
+import { droppedFiles, hasFiles, localFiles, uploadAll, type LocalFile } from "../lib/uploads.js";
 import { toast } from "./ui.js";
 import { HistoryList } from "./studio/HistoryList.js";
 import { StoredData } from "./studio/StoredData.js";
@@ -222,20 +225,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     }
   };
 
-  const handleAssetUpload = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+  const handleAssetUpload = async (files: LocalFile[]) => {
+    if (files.length === 0) return;
     setBusy(true);
-    try {
-      for (const file of Array.from(files)) {
-        await api.uploadAsset(artifact.id, file);
-      }
-      flash(`Uploaded ${files.length} asset${files.length > 1 ? "s" : ""}`);
-      onRefresh();
-    } catch (err) {
-      flash(err instanceof Error ? err.message : "Upload failed", "error");
-    } finally {
-      setBusy(false);
-    }
+    const { length } = await uploadAll(files, (file, path) => api.uploadAsset(artifact.id, file, path));
+    setBusy(false);
+    if (length > 0) flash(`Added ${plural(length, "file")}`);
+    onRefresh();
   };
 
   const agentActive = presence.find((p) => p.actorType === "agent");
@@ -622,14 +618,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       {/* TAB 3: BINARY ASSETS */}
       {activeTab === "assets" && (
         <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-3">
-          <label className="border border-dashed border-[var(--border)] hover:border-[var(--fg)] p-4 text-center cursor-pointer flex flex-col items-center gap-1.5">
+          <label
+            onDragOver={(e) => hasFiles(e) && e.preventDefault()}
+            onDrop={(e) => {
+              if (!hasFiles(e)) return;
+              e.preventDefault();
+              void droppedFiles(e.dataTransfer).then(handleAssetUpload);
+            }}
+            className="border border-dashed border-[var(--border)] hover:border-[var(--fg)] p-4 text-center cursor-pointer flex flex-col items-center gap-1.5"
+          >
             <Upload size={16} className="text-[var(--fg-muted)]" />
             <span className="text-[12.5px] font-semibold">Upload files for this artifact</span>
             <input
               type="file"
               multiple
               className="hidden"
-              onChange={(e) => handleAssetUpload(e.target.files)}
+              onClick={(e) => (e.currentTarget.value = "")}
+              onChange={(e) => void handleAssetUpload(localFiles(e.target.files!))}
             />
           </label>
 
@@ -642,7 +647,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               {artifact.assets.map((asset) => (
                 <div key={asset.id} className="p-2.5 flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="mono text-[11px] font-semibold truncate">{asset.filename}</div>
+                    <a
+                      href={asset.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={asset.filename}
+                      className="mono text-[11px] font-semibold block truncate text-inherit no-underline hover:underline"
+                    >
+                      {asset.filename}
+                    </a>
                     <div className="mono text-[11px] text-[var(--fg-muted)]">
                       {formatBytes(asset.byteSize)} · {asset.mimeType}
                     </div>
@@ -664,16 +677,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={async () => {
-                        try {
-                          await api.deleteAsset(asset.id);
-                          onRefresh();
-                        } catch (err) {
-                          flash(err instanceof Error ? err.message : "Delete failed", "error");
-                        }
-                      }}
+                      onClick={() =>
+                        openOverlay({
+                          type: "confirm",
+                          title: "Delete file?",
+                          body: `This artifact will stop finding ${asset.filename}. This can't be undone.`,
+                          confirmLabel: "Delete",
+                          onConfirm: async () => {
+                            try {
+                              await api.deleteAsset(asset.id);
+                            } catch (err) {
+                              flash(errorMessage(err, "Could not delete the file"), "error");
+                            }
+                            onRefresh();
+                          },
+                        })
+                      }
                       className="sp-btn sp-btn-ghost !p-1.5 hover:!text-[var(--danger)]"
-                      title="Delete asset"
+                      title="Delete file"
                     >
                       <Trash2 size={11} />
                     </button>

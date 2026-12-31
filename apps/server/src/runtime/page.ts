@@ -1,5 +1,6 @@
 import { findFile, folderOf, leadsElsewhere } from "@atelier/shared";
-import { inferMimeFromFilename } from "../db/mime.js";
+import { textType } from "../db/mime.js";
+import { withoutReferences } from "../db/search.js";
 import { bundleModules, named, scriptUri, type BundleOptions, type SourceFiles } from "./bundler.js";
 import { dataUri } from "./resources.js";
 
@@ -23,20 +24,13 @@ const IMPORTS_FILE = /(?:\bfrom|\bimport)\s*(?:\(\s*)?["'](?:\.{0,2}\/|@project\
 const isScript = (name: string) => /\.(?:[cm]?[jt]s|[jt]sx)$/i.test(name);
 const isPage = (name: string) => /\.html?$/i.test(name);
 
-const ENTITIES: Record<string, string> = { "&amp;": "&", "&quot;": '"', "&#39;": "'", "&apos;": "'" };
-const decodeEntities = (text: string) => text.replace(/&(?:amp|quot|#39|apos);/g, (entity) => ENTITIES[entity]!);
-
 /** The value of an attribute in a start tag. */
 function attributeOf(tag: string, name: string): string | undefined {
   for (const [, , key, , a, b, c] of tag.matchAll(ATTRIBUTE)) if (key!.toLowerCase() === name) return a ?? b ?? c;
   return undefined;
 }
 
-function typeOf(name: string): string {
-  const type = inferMimeFromFilename(name);
-  if (type === "application/octet-stream") return "text/plain;charset=utf-8";
-  return type.startsWith("text/") ? `${type};charset=utf-8` : type;
-}
+const typeOf = (name: string) => `${textType(name)};charset=utf-8`;
 
 /** Whether an attribute makes the browser load something, rather than wait for a click. */
 function loads(element: string, attribute: string): boolean {
@@ -203,7 +197,7 @@ export class PageFiles {
     let isOwnScript = false;
     const out = source.replace(ATTRIBUTE, (match, space: string, name: string, equals: string, a?: string, b?: string, c?: string) => {
       const attribute = name.toLowerCase();
-      const value = decodeEntities((a ?? b ?? c)!);
+      const value = withoutReferences((a ?? b ?? c)!);
       const replaceBy = (next: string | undefined) =>
         next === undefined || next === value ? match : `${space}${name}${equals}"${next.replace(/"/g, "&quot;")}"`;
       if (attribute === "style") return replaceBy(this.css(value, folder));

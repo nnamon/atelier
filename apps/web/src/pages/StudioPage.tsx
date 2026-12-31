@@ -47,6 +47,7 @@ import { useCollabRoom } from "../lib/useCollab.js";
 import { usePageBar } from "../lib/usePageBar.js";
 import { useReadingPlace } from "../lib/useReadingPlace.js";
 import { useScrollChrome } from "../lib/useScrollChrome.js";
+import { uploadAll, type LocalFile } from "../lib/uploads.js";
 import { useWorkspace } from "../lib/workspace.js";
 import { Centered, Dialog, isDialogOpen, Menu, toast, Unreachable, type MenuItem } from "../components/ui.js";
 import { MoveToProjectDialog } from "../components/workspace/ArtifactItems.js";
@@ -557,22 +558,17 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   );
 
   const insertFiles = useCallback(
-    async (files: File[]): Promise<string> => {
+    async (files: LocalFile[]): Promise<string> => {
       if (!artifact) return "";
       const taken = new Set(artifact.assets.map((a) => a.filename));
-      const refs: string[] = [];
-      for (const file of files) {
-        const name = uniqueFilename(file.name || "image.png", taken);
-        try {
-          const { asset } = await api.uploadAsset(artifact.id, new File([file], name, { type: file.type }));
-          taken.add(asset.filename);
-          refs.push(markdownReference(asset.filename, asset.mimeType));
-        } catch (err) {
-          toast(`${name}: ${errorMessage(err, "upload failed")}`, { error: true });
-        }
-      }
+      const references = await uploadAll(files, async (file, path) => {
+        const name = uniqueFilename(path.replaceAll("/", "_") || "image.png", taken);
+        const { asset } = await api.uploadAsset(artifact.id, file, name);
+        taken.add(asset.filename);
+        return markdownReference(asset.filename, asset.mimeType);
+      });
       await refresh();
-      return refs.join("\n");
+      return references.join("\n");
     },
     [artifact, refresh]
   );

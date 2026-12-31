@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Hono, type Context } from "hono";
+import { cors } from "hono/cors";
 import { z } from "zod";
 import {
   ATELIER_VERSION,
@@ -53,9 +54,10 @@ import { PageFiles } from "../runtime/page.js";
 import { collectResources } from "../runtime/resources.js";
 import type { BackupScheduler } from "../backup/scheduler.js";
 import { dispatchToT3Bridge } from "../t3/dispatch.js";
-import { apiError, saveError, uploadBytes, uploadedFiles, zodError } from "./http.js";
+import { apiError, saveError, zodError } from "./http.js";
 import { artifactReceipt, checkArtifact } from "../runtime/check.js";
-import { decodeText, rawFileResponse } from "./uploads.js";
+import { serveFile, serveText } from "./serve.js";
+import { decodeText, readForm, type UploadedFile } from "./uploads.js";
 import { createProjectRouter } from "./projects.js";
 
 function effectivePublicOrigin(req: Request, config: AtelierConfig): string {
@@ -128,6 +130,7 @@ export function createApiRouter(
       authenticated: isRequestAuthenticated(c, config),
       publicUrl: config.publicUrl,
       t3DispatchConfigured: Boolean(config.t3DispatchUrl),
+      maxFileBytes: config.maxAssetBytes,
       version: ATELIER_VERSION,
     })
   );
@@ -266,53 +269,20 @@ export function createApiRouter(
     }
   });
 
-  // Sandboxed, CORS-safe binary asset route (`/blob/:token/:filename` so Vite `/assets/*` never collides)
+  /**
+   * Uploaded files, for pages in their sandbox and for people without a session. Another file, also under the same name,
+   * gets another token, so browsers can keep what they have.
+   */
+  const exposeHeaders = ["Accept-Ranges", "Content-Range", "ETag"];
+  api.use("/blob/*", cors({ origin: "*", allowHeaders: ["Range"], exposeHeaders, maxAge: 86400 }));
   api.get("/blob/:token/:filename", (c) => {
     const token = c.req.param("token");
-    const filename = c.req.param("filename");
-    const payload = repo.getAssetPayloadByToken(token, filename);
-    if (!payload) {
-      const shared = repo.projects.getFileByToken(token);
-      if (!shared || shared.filename !== filename) return apiError(c, 404, "NOT_FOUND", "Asset not found");
-      const inline = /^(image\/(?!svg)|audio\/|video\/|font\/|model\/)/.test(shared.mimeType);
-      return new Response(new Blob([shared.bytes as BlobPart]), {
-        headers: {
-          "content-type": shared.mimeType,
-          "content-length": String(shared.bytes.byteLength),
-          "access-control-allow-origin": "*",
-          "cross-origin-resource-policy": "cross-origin",
-          "x-content-type-options": "nosniff",
-          "content-security-policy": "default-src 'none'; sandbox",
-          "cache-control": "private, no-store",
-          ...(inline
-            ? {}
-            : { "content-disposition": `attachment; filename="${shared.filename.replace(/[^\w. -]/g, "_")}"` }),
-        },
-      });
-    }
-
-    const isPrivate = payload.visibility === "private";
-    const forceDownload =
-      payload.asset.mime_type === "image/svg+xml" ||
-      payload.asset.mime_type === "text/html" ||
-      payload.asset.mime_type === "application/pdf";
-
-    const headers: Record<string, string> = {
-      "content-type": payload.asset.mime_type,
-      "content-length": String(payload.bytes.byteLength),
-      "access-control-allow-origin": "*",
-      "cross-origin-resource-policy": "cross-origin",
-      "x-content-type-options": "nosniff",
-      "content-security-policy": "default-src 'none'; sandbox",
-      "cache-control": isPrivate
-        ? "private, no-store"
-        : "public, max-age=31536000, immutable",
-    };
-    if (forceDownload) {
-      headers["content-disposition"] = `attachment; filename="${payload.asset.filename}"`;
-    }
-
-    return new Response(new Blob([payload.bytes as BlobPart]), { headers });
+    const asset = repo.findAssetByToken(token);
+    const file = asset ?? repo.projects.findFileByToken(token);
+    if (file?.name !== c.req.param("filename")) return apiError(c, 404, "NOT_FOUND", "File not found");
+    c.header("Cross-Origin-Resource-Policy", "cross-origin");
+    const isShared = asset && asset.visibility !== "private";
+    return serveFile(c, file, `${isShared ? "public" : "private"}, max-age=31536000, immutable`);
   });
 
   // -------------------- Authenticated MCP Endpoint --------------------
@@ -378,11 +348,10 @@ export function createApiRouter(
 
   /** Text parts become source files and binary parts become assets, so a page and its images go up together. */
   const createFromDisk = async (c: Context) => {
-    const form = await c.req.formData();
-    const uploads = uploadedFiles(form);
+    const { fields, files: uploads } = await readForm(c);
     if (uploads.length === 0) return apiError(c, 400, "BAD_REQUEST", "Expected multipart field `file`");
     const files: Record<string, string> = {};
-    const binaries: Array<{ name: string; mimeType?: string; bytes: Uint8Array }> = [];
+    const binaries: UploadedFile[] = [];
     const names = new Set<string>();
     for (const upload of uploads) {
       if (names.has(upload.name)) {
@@ -390,18 +359,12 @@ export function createApiRouter(
         return apiError(c, 400, "BAD_REQUEST", `Two files are named "${upload.name}". ${hint}`);
       }
       names.add(upload.name);
-      const bytes = await uploadBytes(upload);
-      const text = decodeText(bytes);
-      if (text === null) binaries.push({ name: upload.name, mimeType: upload.type || undefined, bytes });
+      const text = decodeText(upload.bytes);
+      if (text === null) binaries.push(upload);
       else files[normalizeFilePath(upload.name)] = text;
     }
-    const fields: Record<string, unknown> = {};
-    form.forEach((value, key) => {
-      if (typeof value === "string" && key !== "file") {
-        fields[key] = key === "tags" ? value.split(",").map((t) => t.trim()).filter(Boolean) : value;
-      }
-    });
-    const parsed = CreateArtifactInputSchema.safeParse({ title: uploads[0]!.name, ...fields, files });
+    const tags = fields.tags?.split(",").map((tag) => tag.trim()).filter(Boolean);
+    const parsed = CreateArtifactInputSchema.safeParse({ title: uploads[0]!.name, ...fields, tags, files });
     if (!parsed.success) return zodError(c, parsed.error);
     const created = repo.createArtifact(parsed.data);
     const failed: Array<{ path: string; error: string }> = [];
@@ -499,11 +462,11 @@ export function createApiRouter(
     const artifact = repo.getArtifact(c.req.param("id"), version.data);
     if (!artifact) return apiError(c, 404, "NOT_FOUND", "Artifact or version not found");
     const files = (version.data === undefined && collab.getLiveFiles(artifact.id)) || artifact.files;
-    const path = c.req.param("path");
-    if (!Object.hasOwn(files, path)) {
-      return apiError(c, 404, "NOT_FOUND", `No file "${path}". Files: ${Object.keys(files).join(", ")}`);
-    }
-    return rawFileResponse(path, "text/plain", files[path]!);
+    const wanted = c.req.param("path").normalize();
+    const path = Object.keys(files).find((name) => name.normalize() === wanted);
+    return path !== undefined
+      ? serveText(path, files[path]!)
+      : apiError(c, 404, "NOT_FOUND", `No file "${wanted}". Files: ${Object.keys(files).join(", ")}`);
   });
 
   /** `curl -T page.html …/files/`: replaces or adds one source file from the raw request body. */
@@ -858,12 +821,12 @@ export function createApiRouter(
     }
   });
 
-  authed.get("/artifacts/:id/export/zip", (c) => {
+  authed.get("/artifacts/:id/export/zip", async (c) => {
     const artifact = repo.getArtifact(c.req.param("id"));
     if (!artifact) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
     const liveFiles = collab.getLiveFiles(artifact.id) ?? artifact.files;
     const assets = repo.getAssetBytesList(artifact.id);
-    const zipBytes = exportArtifactZip(
+    const zipBytes = await exportArtifactZip(
       { ...artifact, files: liveFiles },
       assets,
       [...repo.usedProjectPaths({ ...artifact, files: liveFiles })].flatMap((path) => {
@@ -1264,21 +1227,13 @@ export function createApiRouter(
   // -------------------- Assets --------------------
 
   authed.post("/artifacts/:id/assets", async (c) => {
-    const contentType = c.req.header("content-type") ?? "";
-    const contentLength = Number(c.req.header("content-length") ?? 0);
-    if (contentLength > config.maxAssetBytes * 1.4) {
-      return apiError(c, 413, "TOO_LARGE", "Upload is too large; send fewer files at once");
-    }
-
     try {
-      if (contentType.includes("multipart/form-data")) {
-        const form = await c.req.formData();
-        const uploads = uploadedFiles(form);
-        if (uploads.length === 0) return apiError(c, 400, "BAD_REQUEST", "Expected multipart field `file`");
+      if ((c.req.header("content-type") ?? "").includes("multipart/form-data")) {
+        const { files } = await readForm(c);
+        if (files.length === 0) return apiError(c, 400, "BAD_REQUEST", "Expected multipart field `file`");
         const assets: AssetItem[] = [];
-        for (const file of uploads) {
-          const bytes = await uploadBytes(file);
-          const asset = repo.uploadAsset(c.req.param("id"), file.name || "asset.bin", file.type || undefined, bytes);
+        for (const { name, mimeType, bytes } of files) {
+          const asset = repo.uploadAsset(c.req.param("id"), name || "asset.bin", mimeType, bytes);
           if (!asset) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
           collab.broadcastEvent(asset.artifactId, "asset_updated");
           assets.push(asset);

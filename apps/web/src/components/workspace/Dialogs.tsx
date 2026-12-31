@@ -142,6 +142,7 @@ export const NewArtifactDialog: React.FC<{ project?: string; onClose: () => void
             multiple
             accept={IMPORT_ACCEPT}
             className="hidden"
+            onClick={(e) => (e.currentTarget.value = "")}
             onChange={(e) => void handleImport(e.target.files)}
           />
           <button type="submit" disabled={busy} className="sp-btn sp-btn-solid sp-btn-lg">

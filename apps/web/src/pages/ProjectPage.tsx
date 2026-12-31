@@ -1,17 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type { ProjectFile, ProjectSummary } from "@atelier/shared";
+import { formatBytes, type ProjectFile, type ProjectSummary } from "@atelier/shared";
 import { AtSign, ExternalLink, MoreHorizontal, Trash2, Upload } from "lucide-react";
 import { ArtifactCollection } from "../components/workspace/ArtifactItems.js";
 import { ActivityFeed } from "../components/workspace/Inbox.js";
-import { hasFiles, NewArtifactButton, PageHeader, Shell, type AppChrome } from "../components/workspace/Shell.js";
+import { NewArtifactButton, PageHeader, Shell, type AppChrome } from "../components/workspace/Shell.js";
 import { FilteredArtifacts, Toolbar, useArtifactFilter } from "../components/workspace/Toolbar.js";
 import { Menu, toast } from "../components/ui.js";
 import { api } from "../lib/api.js";
 import { copyText } from "../lib/clipboard.js";
-import { errorMessage, formatBytes, plural, relativeTime } from "../lib/format.js";
+import { errorMessage, plural, relativeTime } from "../lib/format.js";
 import { Link, navigate } from "../lib/nav.js";
 import { openOverlay } from "../lib/overlays.js";
 import { useServerData } from "../lib/serverData.js";
+import { droppedFiles, hasFiles, localFiles, uploadAll, type LocalFile } from "../lib/uploads.js";
 import { useWorkspace } from "../lib/workspace.js";
 
 /** Text that turns into a field on click; saves on blur or Enter, reverts on Escape. */
@@ -76,20 +77,12 @@ const SharedFiles: React.FC<{ project: ProjectSummary; files: ProjectFile[]; onC
   const [over, setOver] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const upload = async (list: FileList | null) => {
-    if (!list?.length) return;
+  const upload = async (list: LocalFile[]) => {
+    if (list.length === 0) return;
     setBusy(true);
-    let done = 0;
-    for (const file of list) {
-      try {
-        await api.uploadProjectFile(project.slug, file);
-        done++;
-      } catch (err) {
-        toast(`${file.name}: ${errorMessage(err, "upload failed")}`, { error: true });
-      }
-    }
+    const { length } = await uploadAll(list, (file, path) => api.uploadProjectFile(project.slug, file, path));
     setBusy(false);
-    if (done > 0) toast(`Added ${plural(done, "file")}`);
+    if (length > 0) toast(`Added ${plural(length, "file")}`);
     onChanged();
   };
 
@@ -112,7 +105,7 @@ const SharedFiles: React.FC<{ project: ProjectSummary; files: ProjectFile[]; onC
         // Claims the drop, so the page doesn't also import it as an artifact.
         e.preventDefault();
         setOver(false);
-        void upload(e.dataTransfer.files);
+        void droppedFiles(e.dataTransfer).then(upload);
       }}
       className={`relative ${over ? "z-50 outline-2 outline-dashed outline-offset-4 outline-[var(--live)] bg-[var(--bg)]" : ""}`}
     >
@@ -127,10 +120,9 @@ const SharedFiles: React.FC<{ project: ProjectSummary; files: ProjectFile[]; onC
           type="file"
           multiple
           className="hidden"
-          onChange={(e) => {
-            void upload(e.target.files);
-            e.target.value = "";
-          }}
+          // Otherwise nothing happens when the same file is chosen again.
+          onClick={(e) => (e.currentTarget.value = "")}
+          onChange={(e) => void upload(localFiles(e.target.files!))}
         />
       </div>
       {files.length === 0 ? (

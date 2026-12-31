@@ -22,7 +22,7 @@ function context(): AtelierAppContext {
 const LOGO = `<svg xmlns="http://www.w3.org/2000/svg"/>`;
 const page = (texts: Record<string, string>, urls: Record<string, string> = {}) => new PageFiles({ texts, urls }, "index.html");
 const embedded = (type: string, text: string) => `data:${type};base64,${Buffer.from(text).toString("base64")}`;
-const SVG = embedded("image/svg+xml", LOGO);
+const SVG = embedded("image/svg+xml;charset=utf-8", LOGO);
 
 describe("what the HTML of a page names", () => {
   const files = page(
@@ -266,7 +266,7 @@ describe("whole artifacts", () => {
     expect(alone).not.toContain("window.fetch = ");
     expect(alone).toContain("const findFile = () => null");
 
-    const data = embedded("application/json", `{"n":1}`);
+    const data = embedded("application/json;charset=utf-8", `{"n":1}`);
     const both = { "index.html": "<html><head><title>P</title></head><body>Hi", "data.json": `{"n":1}` };
     for (const html of [await render(both), await render(both, "export/html")]) {
       expect(html).toContain(`"assets":{"data.json":"${data}"}`);

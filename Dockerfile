@@ -1,5 +1,8 @@
+# The version that the tests run with
+ARG BUN_VERSION=1.5.0
+
 # Stage 1: Build web UI bundle
-FROM oven/bun:1-slim AS builder
+FROM oven/bun:${BUN_VERSION}-slim AS builder
 WORKDIR /app
 
 COPY package.json bun.lock ./
@@ -15,7 +18,7 @@ COPY apps/web apps/web
 RUN bun --filter @atelier/web build
 
 # Stage 2: Minimal non-root runtime image
-FROM oven/bun:1-slim AS runtime
+FROM oven/bun:${BUN_VERSION}-slim AS runtime
 WORKDIR /app
 
 COPY package.json bun.lock ./

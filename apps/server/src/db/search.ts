@@ -53,7 +53,8 @@ function partsOf(html: string): { text: string; scripts: string } {
   return { text: text.join(" "), scripts: scripts.join("\n") };
 }
 
-const withoutReferences = (html: string) =>
+/** With the characters that `&amp;`, `&#39;` and the like stand for. */
+export const withoutReferences = (html: string): string =>
   html
     .replace(/&#(\d{1,7});/g, (_, code: string) => charOf(Number(code)))
     .replace(/&#x([\da-f]{1,6});/gi, (_, code: string) => charOf(parseInt(code, 16)))

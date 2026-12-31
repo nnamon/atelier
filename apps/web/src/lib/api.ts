@@ -1,19 +1,20 @@
-import type {
-  ActivityItem,
-  AnnotationAnchor,
-  AnnotationThread,
-  ArtifactDetail,
-  ArtifactKind,
-  ArtifactSummary,
-  AssetItem,
-  BackupStatus,
-  FeedbackDispatch,
-  InboxThread,
-  KvEntry,
-  ProjectFile,
-  ProjectSummary,
-  VersionDiff,
-  Visibility,
+import {
+  formatBytes,
+  type ActivityItem,
+  type AnnotationAnchor,
+  type AnnotationThread,
+  type ArtifactDetail,
+  type ArtifactKind,
+  type ArtifactSummary,
+  type AssetItem,
+  type BackupStatus,
+  type FeedbackDispatch,
+  type InboxThread,
+  type KvEntry,
+  type ProjectFile,
+  type ProjectSummary,
+  type VersionDiff,
+  type Visibility,
 } from "@atelier/shared";
 
 export interface SessionInfo {
@@ -21,6 +22,8 @@ export interface SessionInfo {
   authenticated: boolean;
   publicUrl: string;
   t3DispatchConfigured: boolean;
+  /** How large an uploaded file can be. */
+  maxFileBytes: number;
   version?: string;
 }
 
@@ -125,9 +128,25 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+let maxFileBytes = Infinity;
+
+function formWith(file: File, name = file.name): FormData {
+  // The server says so as well, but a browser is still sending then and only sees that the connection ends.
+  if (file.size > maxFileBytes) {
+    throw new ApiError(`Too large: ${formatBytes(file.size)}. A file can have up to ${formatBytes(maxFileBytes)}.`, 413);
+  }
+  const form = new FormData();
+  form.append("file", file, name);
+  return form;
+}
+
 export const api = {
   health: () => reqJson<{ ok: boolean }>("/api/health"),
-  session: () => reqJson<SessionInfo>("/api/auth/session"),
+  session: async () => {
+    const session = await reqJson<SessionInfo>("/api/auth/session");
+    ({ maxFileBytes } = session);
+    return session;
+  },
   login: (secret: string) =>
     reqJson<{ ok: boolean; authenticated: boolean }>("/api/auth/login", {
       method: "POST",
@@ -189,15 +208,11 @@ export const api = {
   deleteProject: (slug: string) =>
     reqJson<{ ok: boolean }>(`/api/projects/${encodeURIComponent(slug)}`, { method: "DELETE" }),
 
-  uploadProjectFile: (slug: string, file: File, path?: string) => {
-    const form = new FormData();
-    form.append("file", file);
-    if (path) form.append("path", path);
-    return reqJson<{ file: ProjectFile }>(`/api/projects/${encodeURIComponent(slug)}/files`, {
+  uploadProjectFile: (slug: string, file: File, path?: string) =>
+    reqJson<{ file: ProjectFile }>(`/api/projects/${encodeURIComponent(slug)}/files`, {
       method: "POST",
-      body: form,
-    });
-  },
+      body: formWith(file, path),
+    }),
 
   deleteProjectFile: (slug: string, path: string) =>
     reqJson<{ ok: boolean }>(
@@ -383,14 +398,11 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  uploadAsset: (idOrSlug: string, file: File) => {
-    const form = new FormData();
-    form.append("file", file);
-    return reqJson<{ asset: AssetItem }>(
-      `/api/artifacts/${encodeURIComponent(idOrSlug)}/assets`,
-      { method: "POST", body: form }
-    );
-  },
+  uploadAsset: (idOrSlug: string, file: File, name?: string) =>
+    reqJson<{ asset: AssetItem }>(`/api/artifacts/${encodeURIComponent(idOrSlug)}/assets`, {
+      method: "POST",
+      body: formWith(file, name),
+    }),
 
   deleteAsset: (assetId: string) =>
     reqJson<{ ok: boolean }>(`/api/assets/${encodeURIComponent(assetId)}`, {

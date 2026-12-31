@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
-import type { BackupStatus } from "@atelier/shared";
+import { formatBytes, type BackupStatus } from "@atelier/shared";
 import { api } from "../../lib/api.js";
-import { errorMessage, formatBytes, plural, relativeTime } from "../../lib/format.js";
+import { errorMessage, plural, relativeTime } from "../../lib/format.js";
 import { Dialog, toast } from "../ui.js";
 
 type Enabled = Extract<BackupStatus, { enabled: true }>;

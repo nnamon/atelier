@@ -1,25 +1,4 @@
-import { unzipSync } from "fflate";
-
-/** Whole-folder uploads: `zip -qr - . | curl --data-binary @- -H "content-type: application/zip"`. */
-const MAX_ZIP_ENTRIES = 2000;
-const MAX_ZIP_BYTES = 200 * 1024 * 1024;
-const JUNK = /(^|\/)(__MACOSX\/|\.DS_Store$|Thumbs\.db$|\._)/;
-
-export function readZip(bytes: Uint8Array): Array<{ path: string; bytes: Uint8Array }> {
-  let entries = 0;
-  let total = 0;
-  const files = unzipSync(bytes, {
-    filter(file) {
-      if (file.name.endsWith("/") || JUNK.test(file.name)) return false;
-      entries++;
-      total += file.originalSize;
-      if (entries > MAX_ZIP_ENTRIES) throw new Error(`Zip has more than ${MAX_ZIP_ENTRIES} files`);
-      if (total > MAX_ZIP_BYTES) throw new Error("Zip unpacks to more than 200 MB");
-      return true;
-    },
-  });
-  return Object.entries(files).map(([path, content]) => ({ path, bytes: content }));
-}
+import type { Context } from "hono";
 
 /** Text of a source file, or null when the bytes are binary. */
 export function decodeText(bytes: Uint8Array): string | null {
@@ -31,19 +10,37 @@ export function decodeText(bytes: Uint8Array): string | null {
   }
 }
 
-/**
- * A stored file exactly as saved. Never rendered: these URLs share the studio's origin, so an
- * uploaded page opened from here must not run with the owner's session.
- */
-export function rawFileResponse(path: string, mimeType: string, content: Uint8Array | string): Response {
-  const isText = typeof content === "string";
-  return new Response(isText ? content : new Blob([content as BlobPart]), {
-    headers: {
-      "content-type": isText ? "text/plain; charset=utf-8" : mimeType,
-      "content-disposition": `attachment; filename="${path.split("/").pop()!.replace(/[^\w. -]/g, "_")}"`,
-      "content-security-policy": "default-src 'none'; sandbox",
-      "x-content-type-options": "nosniff",
-      "cache-control": "private, no-store",
-    },
-  });
+export interface UploadedFile {
+  name: string;
+  mimeType?: string;
+  bytes: Uint8Array;
+}
+
+/** `key=value` or `key="value"` in a header. */
+function valueOf(header: string, key: string): string | undefined {
+  const match = header.match(new RegExp(`[;\\s]${key}=(?:"((?:[^"\\\\]|\\\\.)*)"|([^;\\s]+))`, "i"));
+  return match?.[1]?.replace(/\\"/g, '"') ?? match?.[2];
+}
+
+/** The parts of a multipart form. `formData()` won't do: in Bun 1.2 a file that starts with a zero byte, as most videos do, arrives empty. */
+export async function readForm(c: Context): Promise<{ fields: Record<string, string>; files: UploadedFile[] }> {
+  const body = Buffer.from(await c.req.arrayBuffer());
+  const line = `\r\n--${valueOf(c.req.header("content-type") ?? "", "boundary")}`;
+  const fields: Record<string, string> = {};
+  const files: UploadedFile[] = [];
+  // Before the first one there may be no line break.
+  let start = body.indexOf(line.slice(2)) + line.length - 2;
+  for (let end; (end = body.indexOf(line, start)) !== -1; start = end + line.length) {
+    const split = body.indexOf("\r\n\r\n", start);
+    const about = body.toString("utf8", start, split);
+    const bytes = body.subarray(split + 4, end);
+    const disposition = about.match(/^content-disposition:.*$/im)?.[0] ?? "";
+    // What Python sends for a name with accents.
+    const encoded = valueOf(disposition, "filename\\*")?.match(/^utf-8''(.+)$/i)?.[1];
+    const name = encoded ? decodeURIComponent(encoded) : valueOf(disposition, "filename");
+    const field = valueOf(disposition, "name") ?? "";
+    if (name === undefined) fields[field] = bytes.toString("utf8");
+    else if (field === "file" && (name || bytes.byteLength > 0)) files.push({ name, mimeType: about.match(/^content-type:\s*(\S+)/im)?.[1], bytes });
+  }
+  return { fields, files };
 }

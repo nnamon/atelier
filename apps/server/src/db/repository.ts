@@ -36,7 +36,7 @@ import {
   type Visibility,
 } from "@atelier/shared";
 
-import { storeBlob } from "./blobs.js";
+import { checkSize, findBlob, storeBlob, type StoredFile } from "./blobs.js";
 import { CollabDocStore } from "./collabDocs.js";
 import { inferEntry, withContent } from "./entry.js";
 import { ConflictError, OverwriteError, PatchConflictError, VersionConflictError } from "./errors.js";
@@ -159,19 +159,6 @@ interface FeedbackRow {
   created_at: string;
   delivered_at: string | null;
 }
-
-const ALLOWED_ASSET_MIME_PREFIXES = [
-  "image/",
-  "model/",
-  "audio/",
-  "video/",
-  "font/",
-  "text/",
-  "application/json",
-  "application/octet-stream",
-  "application/pdf",
-  "application/wasm",
-];
 
 function uid(prefix: string): string {
   return `${prefix}_${randomBytes(8).toString("hex")}`;
@@ -1316,18 +1303,9 @@ export class AtelierRepository {
     const row = this.findArtifactRow(idOrSlug);
     if (!row) return null;
 
-    if (bytes.byteLength > this.maxAssetBytes) {
-      throw new Error(
-        `Asset exceeds maximum allowed size (${Math.round(this.maxAssetBytes / (1024 * 1024))}MB)`
-      );
-    }
-
+    checkSize(bytes, this.maxAssetBytes);
     const cleanName = normalizeFilePath(filename).replace(/\//g, "_");
     const safeMime = inferMimeFromFilename(cleanName, mimeType);
-    if (!ALLOWED_ASSET_MIME_PREFIXES.some((prefix) => safeMime.startsWith(prefix))) {
-      throw new Error(`Unsupported asset MIME type: "${safeMime}"`);
-    }
-
     const hash = storeBlob(this.blobsDir, bytes);
 
     const existing = this.db
@@ -1400,25 +1378,15 @@ export class AtelierRepository {
     return out;
   }
 
-  getAssetPayloadByToken(
-    accessToken: string,
-    expectedFilename?: string
-  ): { asset: AssetRow; visibility: Visibility; bytes: Uint8Array } | null {
+  findAssetByToken(accessToken: string): (StoredFile & { visibility: Visibility }) | null {
     const row = this.db
       .query<AssetRow & { visibility: Visibility }, [string]>(
         `SELECT a.*, art.visibility FROM assets a JOIN artifacts art ON art.id = a.artifact_id
          WHERE a.access_token = ? AND art.deleted_at IS NULL LIMIT 1`
       )
       .get(accessToken);
-    if (!row) return null;
-    if (expectedFilename && row.filename !== expectedFilename) return null;
-    const blobPath = join(this.blobsDir, row.sha256);
-    if (!existsSync(blobPath)) return null;
-    return {
-      asset: row,
-      visibility: row.visibility,
-      bytes: new Uint8Array(readFileSync(blobPath)),
-    };
+    const stored = row && findBlob(this.blobsDir, row.filename, row.mime_type, row.sha256);
+    return stored && { ...stored, visibility: row.visibility };
   }
 
   deleteAsset(assetId: string): { artifactId: string } | null {

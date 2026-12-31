@@ -1,4 +1,4 @@
-import { findFile, leadsElsewhere, type ArtifactDetail } from "@atelier/shared";
+import { findFile, leadsElsewhere, looseName, type ArtifactDetail } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
 import type { AtelierRepository } from "../db/repository.js";
 import type { SourceFiles } from "./bundler.js";
@@ -56,7 +56,7 @@ async function findWarnings(artifact: ArtifactDetail, files: SourceFiles, config
   const { [artifact.entryFile]: main = "", ...others } = artifact.files;
   const isPage = artifact.kind === "html" || artifact.kind === "svg";
   const names = { ...others, ...files.urls };
-  const shared = new Set(artifact.projectFiles.flatMap((f) => [f.path, f.path.replace(/\.[^./]+$/, "")]));
+  const shared = new Set(artifact.projectFiles.flatMap((f) => [f.path, f.path.replace(/\.[^./]+$/, "")]).map(looseName));
   const missing = new Set<string>();
   const problems = new Set<string>();
   const blocked = new Set<string>();
@@ -118,7 +118,7 @@ async function findWarnings(artifact: ArtifactDetail, files: SourceFiles, config
     }
     for (const name of matches(text, /\bproject\.url\(\s*["']([^"']+)["']\s*\)/g)) {
       const path = name.replace(/^(@project\/|\.?\/)/, "");
-      if (!shared.has(path)) missing.add(`@project/${path}`);
+      if (!shared.has(looseName(path))) missing.add(`@project/${path}`);
     }
   }
 
