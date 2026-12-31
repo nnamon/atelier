@@ -1,6 +1,9 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+
+// The server reads the same file.
+const server = `127.0.0.1:${loadEnv("", "../..", "ATELIER_").ATELIER_PORT || 4173}`;
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -8,11 +11,11 @@ export default defineConfig({
     port: 5173,
     host: true,
     proxy: {
-      "/api": "http://127.0.0.1:4173",
-      "/blob": "http://127.0.0.1:4173",
-      "/mcp": "http://127.0.0.1:4173",
+      "/api": `http://${server}`,
+      "/blob": `http://${server}`,
+      "/mcp": `http://${server}`,
       "/ws": {
-        target: "ws://127.0.0.1:4173",
+        target: `ws://${server}`,
         ws: true,
       },
     },

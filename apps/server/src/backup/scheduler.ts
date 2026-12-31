@@ -1,10 +1,11 @@
 import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import type { BackupStatus } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
 import type { RunSummary } from "./cli.js";
 import type { SnapshotKind } from "./store.js";
 
-const CLI = new URL("./cli.ts", import.meta.url).pathname;
+const CLI = fileURLToPath(new URL("./cli.ts", import.meta.url));
 const RUN_TIMEOUT_MS = 10 * 60_000;
 const UPGRADE_TIMEOUT_MS = 2 * 60_000;
 

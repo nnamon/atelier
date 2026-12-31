@@ -3,11 +3,8 @@
   "version": "0.7.0",
   "type": "module",
   "scripts": {
-    "dev": "bun --watch src/index.ts",
     "build": "tsc --noEmit",
-    "start": "bun run src/index.ts",
-    "typecheck": "tsc --noEmit",
-    "mcp": "bun run src/mcp/stdio.ts"
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@atelier/shared": "workspace:*",

@@ -7,8 +7,8 @@
     "apps/*"
   ],
   "scripts": {
-    "dev": "bun --filter @atelier/server dev & bun --filter @atelier/web dev",
-    "dev:server": "bun --filter @atelier/server dev",
+    "dev": "bun run dev:server & bun run dev:web",
+    "dev:server": "bun --watch apps/server/src/index.ts",
     "dev:web": "bun --filter @atelier/web dev",
     "build": "bun --filter @atelier/shared build && bun --filter @atelier/web build && bun --filter @atelier/server build",
     "start": "bun run apps/server/src/index.ts",

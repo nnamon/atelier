@@ -4,6 +4,7 @@
  */
 import { ATELIER_VERSION } from "@atelier/shared";
 import { loadConfig } from "../config.js";
+import { folderProblem, storageProblem } from "../db/errors.js";
 import { tmpdir } from "node:os";
 import { diskSpace } from "./disk.js";
 import {
@@ -102,6 +103,8 @@ function pickPaths(env: NodeJS.ProcessEnv): Record<string, string | undefined> {
 try {
   main(process.argv.slice(2));
 } catch (err) {
-  console.error(err instanceof Error ? err.message : err);
+  const { path, dest = path } = err as { path?: string; dest?: string };
+  const problem = dest ? folderProblem(err, dest) : storageProblem(err);
+  console.error(problem ?? (err instanceof Error ? err.message : err));
   process.exitCode = 1;
 }
