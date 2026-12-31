@@ -104,29 +104,40 @@ function resolveSource(files: Record<string, string>, candidate: string): string
   return null;
 }
 
-class BundleLruCache {
-  private readonly map = new Map<string, BundleResult>();
-  constructor(private readonly maxEntries = 128) {}
+/** The pages that were built or opened last, as many as fit into a total length of their code. */
+export class BuiltPages {
+  private readonly pages = new Map<string, BundleResult>();
+  private length = 0;
+
+  constructor(private readonly maxLength: number) {}
 
   get(key: string): BundleResult | undefined {
-    const val = this.map.get(key);
-    if (!val) return undefined;
-    this.map.delete(key);
-    this.map.set(key, val);
-    return val;
+    const page = this.pages.get(key);
+    if (page) {
+      // The newest are last.
+      this.pages.delete(key);
+      this.pages.set(key, page);
+    }
+    return page;
   }
 
-  set(key: string, value: BundleResult): void {
-    if (this.map.has(key)) this.map.delete(key);
-    this.map.set(key, value);
-    if (this.map.size > this.maxEntries) {
-      const oldest = this.map.keys().next().value;
-      if (oldest) this.map.delete(oldest);
+  set(key: string, page: BundleResult): void {
+    this.remove(key);
+    this.pages.set(key, page);
+    this.length += page.code.length;
+    for (const oldest of this.pages.keys()) {
+      if (this.length <= this.maxLength) break;
+      this.remove(oldest);
     }
+  }
+
+  private remove(key: string): void {
+    this.length -= this.pages.get(key)?.code.length ?? 0;
+    this.pages.delete(key);
   }
 }
 
-const cache = new BundleLruCache(128);
+const cache = new BuiltPages(64 * 1024 * 1024);
 
 const ENTRY = "__atelier_entry__.tsx";
 
