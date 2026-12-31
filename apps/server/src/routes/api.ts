@@ -85,6 +85,8 @@ const SandboxPostSchema = z.object({
   files: z.record(z.string(), z.string()).optional(),
 });
 
+/** An agent that was away for long gets the latest. What is open is in the same answer anyway. */
+const MAX_WATCH_EVENTS = 100;
 const MAX_PREVIEW_BYTES = 1024 * 1024;
 const MAX_PREVIEW_PX = 1600;
 const PreviewQuerySchema = z.object({
@@ -1021,10 +1023,7 @@ export function createApiRouter(
       title,
       version: artifact?.latestVersion ?? 1,
       studioUrl: `${effectivePublicOrigin(req, config)}/a/${slug}`,
-      summary:
-        matchedEvents.find((e) => e.type === "feedback_dispatched")?.payload?.summary as
-          | string
-          | undefined,
+      summary: matchedEvents.flatMap((e) => (e.type === "feedback_dispatched" && e.payload?.summary) || []).join("\n\n"),
       annotations: openAnnotations,
       edits,
     });
@@ -1033,7 +1032,8 @@ export function createApiRouter(
       artifactId,
       slug,
       cursor: events.getCursor(artifactId),
-      events: matchedEvents,
+      events: matchedEvents.slice(-MAX_WATCH_EVENTS),
+      earlierEvents: Math.max(0, matchedEvents.length - MAX_WATCH_EVENTS) || undefined,
       openAnnotations,
       diff: edits?.diff.files.length
         ? {
@@ -1060,11 +1060,7 @@ export function createApiRouter(
 
     const types = parseEventFilter(c.req.query("events"));
     const includeAgent = c.req.query("includeAgent") === "1" || c.req.query("includeAgent") === "true";
-    const afterParam = c.req.query("after") ?? c.req.header("last-event-id");
-    const afterSeq =
-      afterParam !== undefined && /^\d+$/.test(afterParam)
-        ? Number(afterParam)
-        : events.getCursor(row.id);
+    const position = events.positionOf(row.id, c.req.query("after") ?? c.req.header("last-event-id"));
     const timeoutSec = Math.min(
       600,
       Math.max(1, Number(c.req.query("timeout") ?? 300) || 300)
@@ -1072,12 +1068,13 @@ export function createApiRouter(
     const agentLabel = (c.req.query("agent") ?? "Agent").trim().slice(0, 60) || "Agent";
 
     // Immediate catch-up if matching events occurred since `after`
-    const missed = events.getSince(row.id, afterSeq, types, includeAgent);
+    const news = () => events.getSince(row.id, position, types, includeAgent);
+    const missed = news();
     if (missed.length > 0) {
       return c.json(buildWatchSnapshot(row.id, row.slug, row.title, c.req.raw, missed, false));
     }
 
-    const result = await new Promise<{ events: ArtifactEventRecord[]; timedOut: boolean }>(
+    const timedOut = await new Promise<boolean>(
       (resolve) => {
         let settled = false;
         let timer: ReturnType<typeof setTimeout> | null = null;
@@ -1087,9 +1084,7 @@ export function createApiRouter(
           agentLabel,
           types,
           includeAgent,
-          onEvent: (ev) => {
-            finish([ev], false);
-          },
+          onEvent: () => finish(false),
         });
         const actorId = `watcher:${watcherId}`;
 
@@ -1112,28 +1107,26 @@ export function createApiRouter(
           c.req.raw.signal.removeEventListener("abort", onAbort);
         };
 
-        const finish = (matched: ArtifactEventRecord[], timedOut: boolean) => {
+        const finish = (timedOut: boolean) => {
           if (settled) return;
           settled = true;
           cleanup();
-          resolve({ events: matched, timedOut });
+          resolve(timedOut);
         };
 
-        const onAbort = () => finish([], true);
+        const onAbort = () => finish(true);
         c.req.raw.signal.addEventListener("abort", onAbort, { once: true });
         if (c.req.raw.signal.aborted) {
-          finish([], true);
+          finish(true);
           return;
         }
 
-        timer = setTimeout(() => finish([], true), timeoutSec * 1000);
+        timer = setTimeout(() => finish(true), timeoutSec * 1000);
         if (typeof timer.unref === "function") timer.unref();
       }
     );
 
-    return c.json(
-      buildWatchSnapshot(row.id, row.slug, row.title, c.req.raw, result.events, result.timedOut)
-    );
+    return c.json(buildWatchSnapshot(row.id, row.slug, row.title, c.req.raw, news(), timedOut));
   });
 
   /**
@@ -1147,11 +1140,7 @@ export function createApiRouter(
 
     const types = parseEventFilter(c.req.query("events"));
     const includeAgent = c.req.query("includeAgent") === "1" || c.req.query("includeAgent") === "true";
-    const afterParam = c.req.query("after") ?? c.req.header("last-event-id");
-    const afterSeq =
-      afterParam !== undefined && /^\d+$/.test(afterParam)
-        ? Number(afterParam)
-        : events.getCursor(row.id);
+    const position = events.positionOf(row.id, c.req.query("after") ?? c.req.header("last-event-id"));
     const agentLabel = (c.req.query("agent") ?? "Agent").trim().slice(0, 60) || "Agent";
 
     const encoder = new TextEncoder();
@@ -1220,7 +1209,7 @@ export function createApiRouter(
           })}\n\n`
         );
 
-        const missed = events.getSince(row.id, afterSeq, types, includeAgent);
+        const missed = events.getSince(row.id, position, types, includeAgent);
         for (const ev of missed) {
           push(`id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
         }

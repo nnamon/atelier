@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { unzipSync } from "fflate";
 import { createAtelierApp, type AtelierAppContext } from "../src/app.js";
+import type { ArtifactEventType } from "../src/collab/events.js";
 import { loadConfig } from "../src/config.js";
 import { referencedProjectPaths } from "../src/db/references.js";
 import { readable } from "./helpers.js";
@@ -444,6 +445,38 @@ describe("durability and upgrades", () => {
     const woke = (await api(ctx, "GET", `/api/artifacts/${a.id}/wait?after=${cursor}&timeout=1`)).body;
     expect(woke.timedOut).toBe(false);
     expect(woke.events.map((e: any) => e.payload.body)).toEqual(["missed while agent was busy"]);
+  });
+
+  it("tells a watcher everything it missed, however much that is", async () => {
+    const ctx = context();
+    const a = make(ctx, "Doc");
+    const publish = (type: ArtifactEventType, payload: Record<string, unknown>) =>
+      ctx.events.publish(a.id, { type, authorType: "human", authorLabel: "Ada", payload });
+    const wait = async (after: number, timeout = 1) =>
+      (await api(ctx, "GET", `/api/artifacts/${a.id}/wait?after=${after}&timeout=${timeout}`)).body;
+    const start = ctx.events.getCursor(a.id);
+    for (let n = 1; n <= 130; n++) publish("annotation_created", { n });
+    for (const summary of ["Shorter, please.", "And in Dutch."]) publish("feedback_dispatched", { summary });
+
+    const missed = await wait(start);
+    expect(missed.events).toHaveLength(100);
+    expect([missed.events[0].payload.n, missed.earlierEvents]).toEqual([33, 32]);
+    expect(missed.prompt).toContain("Shorter, please.\n\nAnd in Dutch.");
+    const stream = (await ctx.app.request(`/api/artifacts/${a.id}/events?after=${start}`)).body!.getReader();
+    let text = "";
+    while (!text.includes("And in Dutch.")) text += new TextDecoder().decode((await stream.read()).value);
+    await stream.cancel();
+    expect(text.match(/^event: annotation_created$/gm)).toHaveLength(130);
+
+    // Two at the same moment, and a cursor from another library.
+    for (const cursor of [missed.cursor, 1_000_000]) {
+      const woken = wait(cursor, 5);
+      await Bun.sleep(20);
+      const n = publish("annotation_created", {}).event.seq;
+      publish("annotation_replied", {});
+      const { events, cursor: next } = await woken;
+      expect([events.map((e: any) => e.seq), next]).toEqual([[n, n + 1], n + 1]);
+    }
   });
 
   it("upgrades a v0.0.16 database in place", () => {
