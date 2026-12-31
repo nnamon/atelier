@@ -1,3 +1,4 @@
+import { quoteInContext } from "./comments.js";
 import type { AnnotationThread } from "./schemas.js";
 import { unifiedDiff, type VersionDiff } from "./diff.js";
 import { firstLines } from "./text.js";
@@ -16,6 +17,9 @@ export interface FormatFeedbackOptions {
   /** What people changed since an agent last wrote. */
   edits?: VersionDiff | null;
 }
+
+/** Keeps all lines of a text in the list it belongs to. */
+const indented = (text: string, spaces: number) => text.replace(/\n(?=.)/g, `\n${" ".repeat(spaces)}`);
 
 export function formatFeedbackPrompt(opts: FormatFeedbackOptions): string {
   const lines: string[] = [];
@@ -48,10 +52,13 @@ export function formatFeedbackPrompt(opts: FormatFeedbackOptions): string {
       lines.push(`${idx + 1}. **${a.authorLabel}**${header} (\`${a.id}\`)`);
       if (a.anchor.quote) {
         lines.push(`   > ${a.anchor.quote.replace(/\n/g, " ")}`);
+        const context = quoteInContext(a.anchor);
+        if (context) lines.push(`   (in “${context}”)`);
+        if (a.quoteNote) lines.push(`   (${a.quoteNote})`);
       }
-      lines.push(`   ${a.body}`);
+      lines.push(`   ${indented(a.body, 3)}`);
       for (const reply of a.replies) {
-        lines.push(`   - **${reply.authorLabel}** (${reply.authorType}): ${reply.body}`);
+        lines.push(`   - **${reply.authorLabel}** (${reply.authorType}): ${indented(reply.body, 5)}`);
       }
     });
   }

@@ -7,6 +7,7 @@ import {
   SlugSchema,
   computeTreeDiff,
   formatFeedbackPrompt,
+  locateComments,
   hasSameFiles,
   normalizeFilePath,
   normalizeText,
@@ -1130,6 +1131,11 @@ export class AtelierRepository {
     }));
   }
 
+  /** The comments on an artifact, and where the words they are about are in this text of it. */
+  locateAnnotations(artifact: ArtifactDetail, files = artifact.files, status?: "open" | "resolved"): AnnotationThread[] {
+    return locateComments(this.listAnnotations(artifact.id, status), { ...artifact, files });
+  }
+
   createAnnotation(idOrSlug: string, input: CreateAnnotationInput): AnnotationThread | null {
     const row = this.findArtifactRow(idOrSlug);
     if (!row) return null;
@@ -1219,7 +1225,7 @@ export class AtelierRepository {
     const artifact = this.getArtifact(idOrSlug);
     if (!artifact) return null;
 
-    const allAnnotations = this.listAnnotations(artifact.id, "open");
+    const allAnnotations = this.locateAnnotations(artifact, liveFilesOverride, "open");
     const selected = input.annotationIds?.length
       ? allAnnotations.filter((a) => input.annotationIds!.includes(a.id))
       : allAnnotations;

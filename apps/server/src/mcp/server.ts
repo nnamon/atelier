@@ -17,6 +17,7 @@ import {
   TitleSchema,
   VisibilitySchema,
   WordsSchema,
+  completeAnchor,
   formatFeedbackPrompt,
   normalizeFilePath,
   unifiedDiff,
@@ -745,11 +746,8 @@ export function createAtelierMcpServer(
         activeView: "review",
       });
 
-      const annotations = repo.listAnnotations(
-        artifact.id,
-        args.includeResolved ? undefined : "open"
-      );
       const liveFiles = collab.getLiveFiles(artifact.id) ?? undefined;
+      const annotations = repo.locateAnnotations(artifact, liveFiles, args.includeResolved ? undefined : "open");
       const edits = repo.getDiff(artifact.id, undefined, undefined, liveFiles);
 
       if (args.acknowledgePending) {
@@ -812,13 +810,15 @@ export function createAtelierMcpServer(
       authorLabel: AuthorLabelSchema.default("T3 Agent"),
     },
     async (args) => {
-      const thread = repo.createAnnotation(args.idOrSlug, {
-        authorType: "agent",
-        authorLabel: args.authorLabel,
-        anchor: args.anchor ?? { type: "general" },
-        body: args.body,
+      const artifact = repo.getArtifact(args.idOrSlug);
+      if (!artifact) return missingArtifact(args.idOrSlug);
+      const { anchor, problem } = completeAnchor(args.anchor ?? { type: "general" }, {
+        ...artifact,
+        files: collab.getLiveFiles(artifact.id) ?? artifact.files,
       });
-      if (!thread) return missingArtifact(args.idOrSlug);
+      if (problem) return errText(problem);
+      const { authorLabel, body } = args;
+      const thread = repo.createAnnotation(artifact.id, { authorType: "agent", authorLabel, anchor, body })!;
       collab.touchAgentPresence(thread.artifactId, {
         label: args.authorLabel,
         status: "Left a comment",

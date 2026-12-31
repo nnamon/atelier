@@ -92,6 +92,33 @@ describe("quoteFinder", () => {
     expect(follow(before, "Nothing of it is left.")).toBeNull();
   });
 
+  test("isn't misled by the same word elsewhere when the one that was meant is changed", () => {
+    const text = "The first timeout is short.\n\nThe second |timeout| is longer than the first, and it ends the call.";
+    const now = (change: (text: string) => string) => follow(text, change(text.replaceAll("|", "")));
+    const second = "The first timeout is short.\n\nThe second ";
+    expect(now((it) => it.replace("second timeout", "second limit"))).toEqual({ text: "limit", at: second.length, isSame: false });
+    expect(now((it) => it.replace("second timeout", "second"))).toMatchObject({ text: "", isSame: false });
+    expect(now((it) => it.replace("second timeout is", "second, much longer timeout is"))).toEqual({
+      text: "timeout", at: second.length - 1 + ", much longer ".length, isSame: true,
+    });
+    // It is still the same one if a long text was put in right before it, or if the sentence is somewhere else now.
+    const added = "The second one follows. ".repeat(20);
+    expect(now((it) => it.replace("The second", `${added}The other`))).toMatchObject({ text: "timeout", at: second.length + added.length - 1, isSame: true });
+    const [first, other] = text.replace(/\|/g, "").split("\n\n") as [string, string];
+    expect(now(() => `${other}\n\n${"Something new. ".repeat(20)}\n\n${first}`)).toMatchObject({ text: "timeout", at: 11, isSame: true });
+  });
+
+  test("marks all of a long passage of which a part was changed", () => {
+    const passage = Array.from({ length: 60 }, (_, i) => `sentence number ${i} of it.`).join(" ");
+    const text = `Something stands before it. ${passage} What comes after it has more than a few letters.`;
+    const quote = quoteAt(text, 28, 28 + passage.length);
+    const now = text.replace("number 3 of it", "number three").replace("number 50 of", "number fifty of");
+    const found = findQuote(now, quote)!;
+    expect(found.isSame).toBe(false);
+    expect(now.slice(found.from, found.to)).toStartWith("sentence number 0 of it. sentence number 1");
+    expect(now.slice(found.from, found.to)).toEndWith("sentence number 59 of it");
+  });
+
   test("finds signs without any letters", () => {
     expect(findQuote("a → b → c", { quote: "→", near: 0.7 })).toEqual({ from: 6, to: 7, isSame: true, isClear: false });
     expect(findQuote("a b", { quote: "→" })).toBeNull();

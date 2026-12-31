@@ -219,6 +219,8 @@ export const AnnotationThreadSchema = z.object({
   authorLabel: z.string(),
   status: z.enum(["open", "resolved"]),
   anchor: AnchorSchema,
+  /** What became of the words it is about, if they aren't simply where the anchor says. */
+  quoteNote: z.string().optional(),
   body: z.string(),
   replies: z.array(AnnotationReplySchema),
   createdAt: z.string(),

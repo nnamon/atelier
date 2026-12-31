@@ -25,6 +25,16 @@ export const MAX_QUOTE = 500;
 const CONTEXT = 80;
 /** So many letters in a row are hardly ever the same by chance. */
 const TELLING = 24;
+/** Fewer are enough to recognise words that aren't at their old place anymore. */
+const MOVED = 16;
+/** The words and their surroundings are looked for in parts of this length, each beginning in the middle of the one before. */
+const PART = 12;
+/** So many of the parts together are as many letters as are telling. */
+const MIN_PARTS = 3;
+/** How much may have been added or taken away between two parts that belong together. */
+const SLACK = 120;
+/** So many places of the same part are looked at, to either side of where it was. */
+const MAX_PLACES = 32;
 
 const WORD = /[\p{L}\p{N}]+/gu;
 const LETTER = /[\p{L}\p{N}]/u;
@@ -103,13 +113,13 @@ function* placesOf(row: string, part: string): Generator<number> {
   for (let at = part ? row.indexOf(part) : -1; at >= 0; at = row.indexOf(part, at + 1)) yield at;
 }
 
-/** How much of what stood on both sides of a passage is still there, in steps, because a few letters are the same by chance. */
+/** How many letters on both sides of a passage are still the same. */
 function sameAround(row: string, start: number, end: number, before: string, after: string): number {
   let left = 0;
   while (left < Math.min(before.length, start) && row[start - 1 - left] === before[before.length - 1 - left]) left++;
   let right = 0;
   while (right < Math.min(after.length, row.length - end) && row[end + right] === after[right]) right++;
-  return Math.floor((left + right) / 8);
+  return left + right;
 }
 
 /** Where a long passage ends, of which the quote has only the beginning: before what followed it. */
@@ -128,7 +138,88 @@ function best<T>(all: Iterable<T>, costOf: (it: T) => number): T | undefined {
   return found;
 }
 
-function find(text: string, readings: Letters[], { quote = "", before = "", after, near = 0 }: Quote): FoundQuote | null {
+/** Where the words had been, going by what is left of them and of the text around them. */
+interface Area {
+  letters: Letters;
+  /** How many of the parts are here. */
+  count: number;
+  /** Where the words would begin, as far as most of the parts can tell. */
+  middle: number;
+  /** What is left of the text before the words ends here, and what is left of the text after them begins here. */
+  after?: number;
+  before?: number;
+  /** What is left of the words. */
+  rest?: { start: number; end: number };
+  isClear: boolean;
+}
+
+function findArea(letters: Letters, left: string, words: string, right: string, near: number): Area | undefined {
+  const { row } = letters;
+  const all = left + words + right;
+  const middle = Math.round(near * row.length);
+  /** Where a part is, and where the words would begin then. */
+  const found: Array<{ part: number; at: number; start: number }> = [];
+  for (let part = 0; part + PART <= all.length; part += PART / 2) {
+    const text = all.slice(part, part + PART);
+    const places: number[] = [];
+    for (let at = row.indexOf(text, middle); at >= 0 && places.length < MAX_PLACES; at = row.indexOf(text, at + 1)) places.push(at);
+    const later = places.length;
+    for (let end = middle; end > 0 && places.length < later + MAX_PLACES; end = places.at(-1)!) {
+      const at = row.lastIndexOf(text, end - 1);
+      if (at < 0) break;
+      places.push(at);
+    }
+    for (const at of places) found.push({ part, at, start: at - part + left.length });
+  }
+  found.sort((a, b) => a.start - b.start);
+
+  // The parts that are close to each other, and as many different ones as possible.
+  const counts = new Map<number, number>();
+  let [low, first, last, count, lowestCost] = [0, 0, -1, 0, Infinity];
+  found.forEach(({ part, start }, high) => {
+    counts.set(part, (counts.get(part) ?? 0) + 1);
+    for (; start - found[low]!.start > SLACK; low++) {
+      const { part } = found[low]!;
+      const left = counts.get(part)! - 1;
+      if (left) counts.set(part, left);
+      else counts.delete(part);
+    }
+    const cost = Math.abs(start - middle) / row.length - counts.size;
+    if (cost < lowestCost) [first, last, count, lowestCost] = [low, high, counts.size, cost];
+  });
+  if (count < MIN_PARTS) return;
+
+  const here = found.slice(first, last + 1);
+  const wordsAt = here[here.length >> 1]!.start;
+  const elsewhere = new Map<number, Set<number>>();
+  for (const { part, start } of found) {
+    if (Math.abs(start - wordsAt) <= 2 * SLACK) continue;
+    const block = Math.floor(start / SLACK);
+    elsewhere.set(block, (elsewhere.get(block) ?? new Set()).add(part));
+  }
+
+  const end = left.length + words.length;
+  const closest = (parts: typeof here, distance: (part: number) => number) =>
+    best(parts, ({ part, start }) => distance(part) + Math.abs(start - wordsAt) / (2 * SLACK));
+  const former = closest(here.filter(({ part }) => part + PART <= left.length), (part) => left.length - part);
+  let after = former && former.at + PART;
+  for (let i = former ? former.part + PART : left.length; i < left.length && row[after!] === left[i]; i++) after!++;
+  const next = closest(here.filter(({ part }) => part >= end), (part) => part - end);
+  let before = next?.at;
+  for (let i = next ? next.part - end : 0; i > 0 && row[before! - 1] === right[i - 1]; i--) before!--;
+  const own = here.filter(({ part }) => part >= left.length && part + PART <= end).map(({ at }) => at);
+  return {
+    letters,
+    count,
+    middle: wordsAt,
+    after,
+    before,
+    rest: own.length ? { start: Math.min(...own), end: Math.max(...own) + PART } : undefined,
+    isClear: [...elsewhere.values()].every(({ size }) => size < count),
+  };
+}
+
+function find(text: string, readings: Letters[], { quote = "", before, after, near = 0 }: Quote): FoundQuote | null {
   const away = (from: number) => Math.abs(from / Math.max(1, text.length) - near);
   const wanted = readingsOf(quote).flatMap(({ row }) => row || []);
   if (!wanted.length) {
@@ -138,64 +229,57 @@ function find(text: string, readings: Letters[], { quote = "", before = "", afte
     return from === undefined ? null : { from, to: from + signs.length, isSame: true, isClear: places.length === 1 };
   }
 
-  const left = new Letters(before, true).row;
+  const left = new Letters(before ?? "", true).row;
   const right = new Letters(after ?? "", true).row;
-  for (const words of wanted) {
-    const places = readings.flatMap((letters) =>
+  /** Only the beginning of a long passage, so what stands after it isn't what follows the quote. */
+  const isCut = quote.endsWith("…") && after !== undefined;
+  const places = wanted.map((words) =>
+    readings.flatMap((letters) =>
       [...placesOf(letters.row, words)].map((start) => {
         const end = start + words.length;
-        return { letters, start, end, ...letters.passage(start, end), around: sameAround(letters.row, start, end, left, right) };
+        return { letters, start, end, ...letters.passage(start, end), around: sameAround(letters.row, start, end, left, isCut ? "" : right) };
       })
-    );
-    const place = best(places, ({ from, to, around }) => {
-      const isPartOfWord = LETTER.test(text[from - 1] ?? "") || LETTER.test(text[to] ?? "");
-      return -around + (isPartOfWord ? 0.5 : 0) + away(from) / 4;
-    });
-    if (!place) continue;
-    const { letters, start, end, from, to, around } = place;
-    const isCut = quote.endsWith("…") && after !== undefined;
-    return {
-      from,
-      to: isCut ? letters.passage(start, endOfPassage(letters.row, end, right)).to : to,
-      isSame: true,
-      isClear: !places.some((it) => it.from !== from && it.around >= around),
-    };
-  }
+    )
+  ).find((it) => it.length > 0) ?? [];
+  type Place = (typeof places)[number];
+  const isPartOfWord = ({ from, to }: Place) => LETTER.test(text[from - 1] ?? "") || LETTER.test(text[to] ?? "");
+  const same = (place: Place, isClear: boolean): FoundQuote => ({
+    from: place.from,
+    to: isCut ? place.letters.passage(place.start, endOfPassage(place.letters.row, place.end, right)).to : place.to,
+    isSame: true,
+    isClear,
+  });
 
-  // The words were changed. What stood on both sides of them tells where they had been,
-  const start = left.slice(-TELLING);
-  const end = right.slice(0, TELLING);
-  const { length } = wanted[0]!;
-  if (start && end && start.length + end.length >= TELLING) {
-    for (const letters of readings) {
-      const gaps: Array<{ from: number; to: number; change: number }> = [];
-      for (const at of placesOf(letters.row, start)) {
-        const from = at + start.length;
-        const to = letters.row.indexOf(end, from);
-        if (to >= 0 && to - from <= 240 + 3 * length) gaps.push({ ...letters.passage(from, to), change: Math.abs(to - from - length) });
-      }
-      const gap = best(gaps, (it) => it.change + away(it.from));
-      if (gap) return { from: gap.from, to: gap.to, isSame: false, isClear: gaps.length === 1 };
+  // A few letters around it are the same by chance.
+  const costOf = (it: Place) => (isPartOfWord(it) ? 0.5 : 0) - Math.floor(it.around / 8);
+  const nearest = best(places, (it) => costOf(it) + away(it.from) / 4);
+  const isOnly = !places.some((it) => it.from !== nearest!.from && it.around >= nearest!.around);
+  const known = left.length + (isCut ? 0 : right.length);
+  if (nearest && (nearest.around === known || known < TELLING)) return same(nearest, isOnly);
+
+  const words = wanted[0]!;
+  const area = best(
+    readings.flatMap((letters) => findArea(letters, left, words, isCut ? "" : right, near) ?? []),
+    ({ count }) => -count
+  );
+  /** The words, and as many letters right next to them as are still the same. */
+  const inARow = nearest ? words.length + nearest.around : 0;
+  if (area) {
+    const { letters, count, middle, after, before, rest, isClear } = area;
+    const first = after ?? (before ?? middle) - words.length - SLACK;
+    const last = before ?? (after ?? middle) + words.length + SLACK;
+    const inside = places.filter((it) => it.letters === letters && it.start >= first && it.end <= last);
+    const place = best(inside, (it) => costOf(it) + Math.abs(it.start - middle) / SLACK);
+    if (place) return same(place, isClear);
+    // If nothing is between their neighbours now, or only one of those is still there, the words may be elsewhere.
+    const isReplaced = after !== undefined && before !== undefined && before > after;
+    if (inARow < (isReplaced ? Math.max(TELLING, (count * PART) / 2) : MOVED)) {
+      const start = after ?? rest?.start ?? before ?? middle;
+      const end = Math.max(start, before ?? rest?.end ?? start);
+      return { ...letters.passage(start, isCut ? endOfPassage(letters.row, end, right) : end), isSame: false, isClear };
     }
   }
-  // or a part of them, or what stood on one side.
-  const parts: Array<[part: string, isGone: boolean]> = [
-    [wanted[0]!.slice(0, TELLING), false],
-    [wanted[0]!.slice(-TELLING), false],
-    [start, true],
-    [end, true],
-  ];
-  for (const [part, isGone] of parts) {
-    if (part.length < TELLING) continue;
-    for (const letters of readings) {
-      const passages = [...placesOf(letters.row, part)].map((at) => letters.passage(at, at + part.length));
-      const passage = best(passages, ({ from }) => away(from));
-      if (!passage) continue;
-      const at = part === start ? passage.to : passage.from;
-      return { ...(isGone ? { from: at, to: at } : passage), isSame: false, isClear: passages.length === 1 };
-    }
-  }
-  return null;
+  return nearest && inARow >= MOVED ? same(nearest, isOnly) : null;
 }
 
 /**

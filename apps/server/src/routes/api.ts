@@ -20,6 +20,7 @@ import {
   MAX_FEEDBACK_DIFF_CHARS,
   decodeText,
   firstLines,
+  completeAnchor,
   formatFeedbackPrompt,
   hasSameFiles,
   normalizeFilePath,
@@ -446,7 +447,7 @@ export function createApiRouter(
         files: Object.fromEntries(Object.entries(files).filter(([path]) => !had.has(fileTags[path]!))),
       },
       fileTags,
-      annotations: repo.listAnnotations(artifact.id),
+      annotations: repo.locateAnnotations(artifact, files),
       presence: collab.getPresence(artifact.id),
       watchers: events.getWatchers(artifact.id),
     });
@@ -866,10 +867,11 @@ export function createApiRouter(
   // -------------------- Threaded Annotations & Comments --------------------
 
   authed.get("/artifacts/:id/annotations", (c) => {
-    if (!repo.findArtifactRow(c.req.param("id"))) return missingArtifact(c);
+    const artifact = repo.getArtifact(c.req.param("id"));
+    if (!artifact) return missingArtifact(c);
     const status = c.req.query("status");
     const validStatus = status === "open" || status === "resolved" ? status : undefined;
-    return c.json({ annotations: repo.listAnnotations(c.req.param("id"), validStatus) });
+    return c.json({ annotations: repo.locateAnnotations(artifact, collab.getLiveFiles(artifact.id) ?? undefined, validStatus) });
   });
 
   authed.post("/artifacts/:id/annotations", async (c) => {
@@ -877,8 +879,15 @@ export function createApiRouter(
     const parsed = CreateAnnotationInputSchema.safeParse(raw);
     if (!parsed.success) return zodError(c, parsed.error);
 
-    const thread = repo.createAnnotation(c.req.param("id"), parsed.data);
-    if (!thread) return missingArtifact(c);
+    const artifact = repo.getArtifact(c.req.param("id"));
+    if (!artifact) return missingArtifact(c);
+    const { anchor, problem } = completeAnchor(parsed.data.anchor, {
+      ...artifact,
+      files: collab.getLiveFiles(artifact.id) ?? artifact.files,
+    });
+    // Somebody else may have changed the words while a person wrote about them. An agent can look again.
+    if (problem && parsed.data.authorType === "agent") return apiError(c, 400, "WRONG_PLACE", problem);
+    const thread = repo.createAnnotation(artifact.id, { ...parsed.data, anchor })!;
     collab.broadcastEvent(thread.artifactId, "annotation_updated", undefined, parsed.data.authorLabel);
     const { notifiedWatchers } = events.publish(thread.artifactId, {
       type: "annotation_created",
@@ -948,7 +957,7 @@ export function createApiRouter(
     const artifact = repo.getArtifact(c.req.param("id"));
     if (!artifact) return missingArtifact(c);
     const liveFiles = collab.getLiveFiles(artifact.id) ?? undefined;
-    const annotations = repo.listAnnotations(artifact.id, "open");
+    const annotations = repo.locateAnnotations(artifact, liveFiles, "open");
     const summary = c.req.query("summary") || undefined;
     const prompt = formatFeedbackPrompt({
       artifactId: artifact.id,
@@ -1014,7 +1023,7 @@ export function createApiRouter(
     if (!artifact) return { error: "This artifact was moved to Trash", code: "IN_TRASH" };
     const { slug, title, latestVersion } = artifact;
     const liveFiles = collab.getLiveFiles(artifactId) ?? undefined;
-    const openAnnotations = repo.listAnnotations(artifactId, "open");
+    const openAnnotations = repo.locateAnnotations(artifact, liveFiles, "open");
     const edits = repo.getDiff(artifactId, undefined, undefined, liveFiles);
     const prompt = formatFeedbackPrompt({
       artifactId,
