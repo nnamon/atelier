@@ -240,6 +240,17 @@ const SHORTCUTS: Array<[string, Array<[string, string]>]> = [
     ],
   ],
   [
+    "Writing",
+    [
+      [`${MOD}Z`, "Undo what you changed"],
+      [`${MOD}F`, "Find and replace"],
+      [`${MOD}B`, "Bold"],
+      [`${MOD}I`, "Italic"],
+      ["Tab", "Indent a list item or code (Shift: back)"],
+      ["Esc, Tab", "Leave the text"],
+    ],
+  ],
+  [
     "Slides",
     [
       ["← →", "Previous or next slide"],

@@ -1,4 +1,4 @@
-# Navuln Atelier — API & Protocol Reference (v0.8.0)
+# Navuln Atelier — API & Protocol Reference (v0.9.0)
 
 This document defines the complete HTTP REST API, Streamable HTTP MCP interface, WebSocket multiplayer protocol, and `window.atelier` sandbox SDK.
 

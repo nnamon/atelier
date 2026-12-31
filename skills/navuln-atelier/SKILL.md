@@ -5,7 +5,7 @@ description: Create, edit, version, share, and collaborate on interactive artifa
 
 # Navuln Atelier — Agent Skill
 
-For Navuln Atelier 0.8.0. A server of another version has a guide that fits it: `curl -fsS http://127.0.0.1:4173/api/skill`.
+For Navuln Atelier 0.9.0. A server of another version has a guide that fits it: `curl -fsS http://127.0.0.1:4173/api/skill`.
 
 Navuln Atelier is a self-hosted collaborative artifact studio with built-in revision control, live Yjs CRDT multiplayer editing, universal pinned annotations/threaded comments, binary asset storage (`.glb`, images, JSON), artifact-scoped KV persistence, and safe public `/s/:slug` sharing.
 

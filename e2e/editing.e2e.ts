@@ -53,6 +53,11 @@ test("Tab, bold and italic do what they do in other editors", async ({ atelier, 
   await press("ControlOrMeta+b", "- one\n- two\n\n**word**");
   await press("ControlOrMeta+b", "- one\n- two\n\nword");
   await press("ControlOrMeta+i", "- one\n- two\n\n*word*");
+  // Somebody without a mouse has to get out again. The first Escape ends the selection.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Tab");
+  await expect(page.locator(".cm-content")).not.toBeFocused();
 });
 
 const DRAWN = `# Drawn
