@@ -140,7 +140,7 @@ describe("projects", () => {
 
   it("requires owner auth in production", async () => {
     const ctx = context({ ATELIER_MODE: "production", ATELIER_OWNER_SECRET: "s3cret-owner" });
-    for (const path of ["/api/projects", "/api/inbox", "/api/activity", "/api/stream", "/api/artifacts/x/preview"]) {
+    for (const path of ["/api/projects", "/api/inbox", "/api/activity", "/api/artifacts/x/preview"]) {
       expect((await ctx.app.request(path)).status).toBe(401);
     }
   });
@@ -155,6 +155,66 @@ describe("projects", () => {
     const names = Object.keys(unzipSync(new Uint8Array(await res.arrayBuffer())));
     expect(names).toContain("@project/data/a.json");
     expect(names).not.toContain("@project/unused.json");
+  });
+});
+
+describe("live updates", () => {
+  /** The real server in its own process: WebSockets are handled outside the app that the other tests call. */
+  async function serve(env: Record<string, string> = {}): Promise<string> {
+    const server = Bun.spawn(["bun", "run", join(import.meta.dir, "../src/index.ts")], {
+      env: { ...process.env, ATELIER_MODE: "local", ATELIER_HOST: "127.0.0.1", ATELIER_PORT: "0", ATELIER_DATA_DIR: tempDir(), ...env },
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    cleanups.push(() => server.kill("SIGKILL"));
+    let output = "";
+    for await (const chunk of server.stdout) {
+      output += new TextDecoder().decode(chunk);
+      const address = output.match(/listening on http:\/\/(\S+)/)?.[1];
+      if (address) return address;
+    }
+    throw new Error(`The server did not start: ${output}`);
+  }
+
+  it("tells every open library page that something changed", async () => {
+    const host = await serve();
+    // More pages than the 6 HTTP connections a browser has for all its tabs.
+    const pages = await Promise.all(
+      Array.from({ length: 8 }, async (_, i) => {
+        const socket = new WebSocket(`ws://${host}/ws/workspace/tab-${i}`);
+        const next = () => new Promise((resolve) => (socket.onmessage = (e) => resolve(JSON.parse(String(e.data)))));
+        await new Promise((resolve, reject) => {
+          socket.onopen = resolve;
+          socket.onerror = reject;
+        });
+        cleanups.push(() => socket.close());
+        return { socket, next };
+      })
+    );
+    const changes = pages.map((p) => p.next());
+    const created = await fetch(`http://${host}/api/artifacts`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title: "New", kind: "markdown", content: "# New" }),
+    });
+    expect(created.status).toBe(201);
+    expect(await Promise.all(changes)).toEqual(pages.map(() => ({ type: "changed" })));
+
+    const pong = pages[0]!.next();
+    pages[0]!.socket.send(JSON.stringify({ type: "ping" }));
+    expect(await pong).toEqual({ type: "pong" });
+
+    // Tabs from before v0.4.1 ask for this. An answer other than 200 makes them stop, which frees the connection they held.
+    expect((await fetch(`http://${host}/api/stream`)).status).toBe(404);
+  });
+
+  it("only talks to the owner's own pages", async () => {
+    const host = await serve({ ATELIER_MODE: "production", ATELIER_OWNER_SECRET: "s3cret-owner", ATELIER_API_KEY: "key-1234567890" });
+    const status = async (headers: Record<string, string>) => (await fetch(`http://${host}/ws/workspace`, { headers })).status;
+    expect(await status({})).toBe(401);
+    expect(await status({ authorization: "Bearer key-1234567890", origin: "https://elsewhere.example" })).toBe(403);
+    // Allowed in, and then refused only because this is not a WebSocket request.
+    expect(await status({ authorization: "Bearer key-1234567890" })).toBe(400);
   });
 });
 

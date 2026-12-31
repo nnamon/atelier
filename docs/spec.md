@@ -188,6 +188,7 @@ Exposed on the same server:
 - **Streamable HTTP MCP endpoint:** `POST/GET /mcp` (direct registration in T3 Code via `t3_mcp_server_update`, works locally and remotely on VPS with Bearer auth).
 - **Optional stdio bridge CLI (`atelier-mcp`):** Thin stdio-to-HTTP proxy for local MCP clients that only speak stdio.
 - **Live Sync:** Every mutation broadcasts typed events over WebSocket (`/ws`) so open desktop and mobile tabs hot-update instantaneously while preserving interactive state where possible.
+- **Many open tabs:** The studio never holds an HTTP request open. Over plain HTTP a browser allows 6 connections per site for all its tabs together, so live updates use WebSockets, which have a limit of their own.
 
 **MCP Tool Surface:**
 | Tool | Purpose |

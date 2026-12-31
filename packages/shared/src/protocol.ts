@@ -43,6 +43,9 @@ export type ServerWsMessage =
     }
   | { type: "pong" };
 
+/** Messages on `/ws/workspace`, which tells an open library to refetch. It answers any message with a pong. */
+export type WorkspaceWsMessage = { type: "changed" } | { type: "pong" };
+
 export interface SandboxPinItem {
   id: string;
   number: number;

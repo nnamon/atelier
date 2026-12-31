@@ -8,6 +8,7 @@ import {
 } from "y-protocols/awareness";
 import type { ClientWsMessage, PresenceActor, ServerWsMessage } from "@atelier/shared";
 import { getOrCreateSessionActor } from "./actor.js";
+import { socketUrl } from "./socketUrl.js";
 
 function toBase64(bytes: Uint8Array): string {
   let bin = "";
@@ -196,10 +197,7 @@ export function useCollabRoom(opts: UseCollabOptions) {
         }
       }
 
-      const proto = location.protocol === "https:" ? "wss:" : "ws:";
-      const ws = new WebSocket(
-        `${proto}//${location.host}/ws?artifactId=${encodeURIComponent(opts.artifactId)}`
-      );
+      const ws = new WebSocket(socketUrl("artifact", `?artifactId=${encodeURIComponent(opts.artifactId)}`));
       wsRef.current = ws;
 
       ws.onopen = () => {

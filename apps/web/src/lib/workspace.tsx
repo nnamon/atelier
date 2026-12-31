@@ -5,6 +5,7 @@ import { getOrCreateSessionActor } from "./actor.js";
 import { api, type ActiveArtifacts } from "./api.js";
 import { errorMessage } from "./format.js";
 import { navigate, studioPath } from "./nav.js";
+import { watchWorkspace } from "./watchWorkspace.js";
 
 interface Workspace {
   artifacts: ArtifactSummary[];
@@ -30,7 +31,7 @@ export function useWorkspace(): Workspace {
   return ws;
 }
 
-/** Holds the artifact and project lists for the library, palette, and pickers, kept live over SSE. */
+/** Holds the artifact and project lists for the library, palette, and pickers, kept live over a WebSocket. */
 export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [data, setData] = useState<Pick<Workspace, "artifacts" | "projects" | "active">>({
     artifacts: [],
@@ -58,24 +59,16 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   useEffect(() => {
     void refresh();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const changed = () => {
+    const stop = watchWorkspace(() => {
       clearTimeout(timer);
       timer = setTimeout(() => {
         setRevision((r) => r + 1);
         void refresh();
       }, 250);
-    };
-    const stream = new EventSource("/api/stream", { withCredentials: true });
-    stream.onmessage = changed;
-    // A reconnect may have skipped changes (server restart, laptop sleep), so catch up.
-    let opened = false;
-    stream.onopen = () => {
-      if (opened) changed();
-      opened = true;
-    };
+    });
     return () => {
       clearTimeout(timer);
-      stream.close();
+      stop();
     };
   }, [refresh]);
 
