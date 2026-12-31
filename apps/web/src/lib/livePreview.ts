@@ -26,7 +26,9 @@ type Part = ReturnType<Tree["resolveInner"]>;
 
 // -------------------- What stands in for source text --------------------
 
-/** The bullet, number or checkbox of a list item, in a column of its own. */
+const BULLET = "•";
+
+/** The bullet or number of a list item, in a column of its own. */
 class ItemMark extends WidgetType {
   constructor(private readonly text: string) {
     super();
@@ -36,7 +38,7 @@ class ItemMark extends WidgetType {
   }
   toDOM(): HTMLElement {
     const span = document.createElement("span");
-    span.className = "obs-mark";
+    span.className = this.text === BULLET ? "obs-mark is-bullet" : "obs-mark";
     span.textContent = this.text;
     return span;
   }
@@ -54,7 +56,7 @@ class TaskMark extends WidgetType {
   }
   toDOM(view: EditorView): HTMLElement {
     const span = document.createElement("span");
-    span.className = "obs-mark";
+    span.className = "obs-mark is-task";
     const box = document.createElement("input");
     box.type = "checkbox";
     box.checked = this.isDone;
@@ -147,7 +149,6 @@ class Picture extends WidgetType {
     img.className = "obs-picture";
     img.draggable = false;
     img.alt = this.alt;
-    img.addEventListener("load", () => view.requestMeasure());
     img.addEventListener("mousedown", (e) => editAt(view, img, this.pos, e));
     img.src = this.src;
     return img;
@@ -292,7 +293,7 @@ export function buildPreview(state: EditorState, ranges: ReadonlyArray<{ from: n
       const isNumbered = item.parent?.name === "OrderedList";
       const widget = task
         ? new TaskMark(doc.sliceString(task.from + 1, task.from + 2) !== " ", task.from)
-        : new ItemMark(isNumbered ? doc.sliceString(mark.from, mark.to) : "•");
+        : new ItemMark(isNumbered ? doc.sliceString(mark.from, mark.to) : BULLET);
       replace(start, end + gap, widget);
     };
 
@@ -356,8 +357,8 @@ export function buildPreview(state: EditorState, ranges: ReadonlyArray<{ from: n
       enter(ref) {
         const { name, from, to } = ref;
         if (isTaken(from, to)) return false;
-        const level = HEADING.exec(name)?.[1];
-        if (level) return lines(from, to, { class: `obs-h${Math.min(4, Number(level))}` });
+        const level = Number(HEADING.exec(name)?.[1]);
+        if (level) return lines(from, to, { class: level > 4 ? "obs-h4 obs-h5" : `obs-h${level}` });
 
         switch (name) {
           case "HeaderMark": {

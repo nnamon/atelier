@@ -48,8 +48,15 @@ const watchMouse = ViewPlugin.define((view) => {
   };
 });
 
+/** A picture has its height only once it has loaded, but the editor measures lines only when something in them changes. */
+const watchPictures = ViewPlugin.define(({ contentDOM }) => {
+  const onLoad = ({ target }: Event) => target instanceof HTMLImageElement && target.setAttribute("data-loaded", "");
+  contentDOM.addEventListener("load", onLoad, true);
+  return { destroy: () => contentDOM.removeEventListener("load", onLoad, true) };
+});
+
 export function previewContext(theme: "light" | "dark", resolveUrl?: UrlResolver): Extension {
-  return [themeFacet.of(theme), resolveUrl ? resolveUrlFacet.of(resolveUrl) : [], selectingWithMouse, watchMouse];
+  return [themeFacet.of(theme), resolveUrl ? resolveUrlFacet.of(resolveUrl) : [], selectingWithMouse, watchMouse, watchPictures];
 }
 
 /** Whether somebody is changing this part and needs to see its source: the cursor is at it, or all they selected is in it. */
@@ -222,6 +229,14 @@ export function editAt(view: EditorView, dom: HTMLElement, pos: number, e: Event
   view.focus();
 }
 
+/** Stands in for whole lines. The editor can't see margins, and with them a click further down would land on another line. */
+function blockOf(...content: HTMLElement[]): HTMLElement {
+  const block = document.createElement("div");
+  block.className = "obs-block";
+  block.append(...content);
+  return block;
+}
+
 class TableBlockWidget extends WidgetType {
   constructor(
     private readonly markdown: string,
@@ -239,14 +254,11 @@ class TableBlockWidget extends WidgetType {
     return Math.min(900, Math.max(100, rows * 52 + 48));
   }
   toDOM(view: EditorView) {
-    const wrap = document.createElement("div");
-    wrap.className = "obs-widget-table-host";
-
     const scroller = document.createElement("div");
     scroller.className = "obs-widget-table";
     scroller.title = "Swipe horizontally to scroll · Tap to edit Markdown";
     scroller.innerHTML = renderSafeMarkdown(this.markdown, { resolveUrl: this.resolveUrl });
-    wrap.appendChild(scroller);
+    const block = blockOf(scroller);
 
     let startX = 0;
     let startY = 0;
@@ -279,9 +291,9 @@ class TableBlockWidget extends WidgetType {
         return;
       }
       if (window.getSelection()?.toString().trim()) return;
-      editAt(view, wrap, this.pos, e);
+      editAt(view, block, this.pos, e);
     });
-    return wrap;
+    return block;
   }
   ignoreEvent(event: Event) {
     // Let native browser touch/wheel/pointer gestures scroll the table smoothly without CM6 hijacking
@@ -306,18 +318,19 @@ class MathBlockWidget extends WidgetType {
     return this.expr === other.expr;
   }
   toDOM(view: EditorView) {
-    const wrap = document.createElement("div");
-    wrap.className = "obs-widget-math";
-    wrap.title = "Click to edit math";
+    const formula = document.createElement("div");
+    formula.className = "obs-widget-math";
+    formula.title = "Click to edit math";
     const rendered = katex.renderToString(this.expr, {
       displayMode: true,
       throwOnError: false,
     });
-    wrap.innerHTML = DOMPurify.sanitize(rendered, {
+    formula.innerHTML = DOMPurify.sanitize(rendered, {
       ADD_ATTR: ["aria-hidden", "style"],
     });
-    wrap.addEventListener("mousedown", (e) => editAt(view, wrap, this.pos, e));
-    return wrap;
+    const block = blockOf(formula);
+    formula.addEventListener("mousedown", (e) => editAt(view, block, this.pos, e));
+    return block;
   }
 }
 
@@ -341,12 +354,13 @@ class MermaidBlockWidget extends WidgetType {
     return 240;
   }
   toDOM(view: EditorView) {
-    const wrap = document.createElement("div");
-    wrap.className = "obs-widget-mermaid";
+    const diagram = document.createElement("div");
+    diagram.className = "obs-widget-mermaid";
     if (!view.state.readOnly) {
-      wrap.style.cursor = "pointer";
-      wrap.title = "Click to edit Mermaid source";
+      diagram.style.cursor = "pointer";
+      diagram.title = "Click to edit Mermaid source";
     }
+    const block = blockOf(diagram);
 
     const bar = document.createElement("div");
     bar.className = "obs-widget-bar";
@@ -356,7 +370,7 @@ class MermaidBlockWidget extends WidgetType {
 
     const openForEdit = (e: MouseEvent) => {
       if (!view.state.readOnly) e.stopPropagation();
-      editAt(view, wrap, this.pos, e);
+      editAt(view, block, this.pos, e);
     };
 
     if (!view.state.readOnly) {
@@ -371,11 +385,11 @@ class MermaidBlockWidget extends WidgetType {
     canvas.className = "obs-mermaid-canvas";
     canvas.textContent = "Rendering diagram…";
     canvas.addEventListener("mousedown", openForEdit);
-    wrap.append(bar, canvas);
+    diagram.append(bar, canvas);
 
     canvas.dataset.mermaid = encodeURIComponent(this.code);
     showMermaid(canvas, this.code, this.theme);
-    return wrap;
+    return block;
   }
   ignoreEvent() {
     return false;
