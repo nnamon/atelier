@@ -47,7 +47,7 @@ This document defines the complete HTTP REST API, Streamable HTTP MCP interface,
 - `PUT /api/artifacts/:idOrSlug/share` (or `POST`) — Body: `{ visibility: "private" | "unlisted" | "public", slug?, shareHistory? }` → `{ artifact, shareUrl }`. `shareHistory` (off by default) lets visitors open older versions with `?v=`.
 
 ### Projects & Shared Files
-Projects are addressed by slug or name. A slug never changes when the project is renamed.
+Projects are addressed by slug or name, also in `/p/<slug or name>`. A slug never changes when the project is renamed.
 - `GET /api/projects` → `{ projects }` with artifact, file, and open-comment counts
 - `POST /api/projects` — Body: `{ name, slug?, description? }`
 - `GET /api/projects/:slug` · `PATCH /api/projects/:slug` (`{ name?, description? }`)

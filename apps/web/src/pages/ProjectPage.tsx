@@ -9,7 +9,7 @@ import { Menu, toast } from "../components/ui.js";
 import { api } from "../lib/api.js";
 import { copyText } from "../lib/clipboard.js";
 import { byName, errorMessage, plural, relativeTime } from "../lib/format.js";
-import { Link, navigate } from "../lib/nav.js";
+import { Link, navigate, projectPath } from "../lib/nav.js";
 import { openOverlay } from "../lib/overlays.js";
 import { useServerData } from "../lib/serverData.js";
 import { droppedFiles, hasFiles, localFiles, uploadAll, type LocalFile } from "../lib/uploads.js";
@@ -193,6 +193,10 @@ const SharedFiles: React.FC<{ project: ProjectSummary; files: ProjectFile[]; onC
 export const ProjectPage: React.FC<AppChrome & { slug: string }> = ({ slug, ...chrome }) => {
   const { artifacts, projects, revision, refresh } = useWorkspace();
   const { data, error, reload } = useServerData(() => api.getProject(slug), [slug], revision);
+  // The server also finds a project by its name. The page then goes on at the project's own address.
+  useEffect(() => {
+    if (data && data.project.slug !== slug) navigate(projectPath(data.project.slug), { replace: true });
+  }, [data]);
 
   // Switching projects: the list already knows the basics, so there is no blank frame.
   const project = data?.project.slug === slug ? data.project : projects.find((p) => p.slug === slug);

@@ -140,6 +140,12 @@ export function createAtelierMcpServer(
     handler: (args: z.infer<z.ZodObject<Shape>>) => Promise<ReturnType<typeof okJson> | ReturnType<typeof errText>>
   ) => server.registerTool(name, { description, inputSchema: z.object(shape).strict() }, handler as never);
 
+  const missingArtifact = (idOrSlug: string) =>
+    errText(
+      repo.findArtifactRow(idOrSlug, { trashed: true })
+        ? `"${idOrSlug}" is in Trash. If you didn't delete it, ask before you restore it with \`undelete_artifact\` or make a new one.`
+        : `Artifact not found: ${idOrSlug}`
+    );
   const publish = (
     artifactId: string,
     type: ArtifactEventType,
@@ -237,7 +243,7 @@ export function createAtelierMcpServer(
     async (args) => {
       try {
         const existing = repo.findArtifactRow(args.idOrSlug);
-        if (!existing) return errText(`Artifact not found: ${args.idOrSlug}`);
+        if (!existing) return missingArtifact(args.idOrSlug);
 
         collab.flushHumanCheckpoint(existing.id, "Human edit before agent update");
 
@@ -258,7 +264,7 @@ export function createAtelierMcpServer(
           message: args.message,
           status: args.status,
         });
-        if (!result) return errText(`Artifact not found: ${args.idOrSlug}`);
+        if (!result) return missingArtifact(args.idOrSlug);
 
         const { artifact: updated, createdRevision } = result;
         if (createdRevision) {
@@ -308,7 +314,7 @@ export function createAtelierMcpServer(
     async (args) => {
       try {
         const row = repo.findArtifactRow(args.idOrSlug);
-        if (!row) return errText(`Artifact not found: ${args.idOrSlug}`);
+        if (!row) return missingArtifact(args.idOrSlug);
 
         collab.flushHumanCheckpoint(row.id, "Human edit before agent patch");
         const liveFiles = collab.getLiveFiles(row.id);
@@ -329,7 +335,7 @@ export function createAtelierMcpServer(
           },
           liveContent
         );
-        if (!patched) return errText(`Artifact not found: ${args.idOrSlug}`);
+        if (!patched) return missingArtifact(args.idOrSlug);
 
         collab.syncExternalFilesToRoom(
           patched.artifact.id,
@@ -391,7 +397,7 @@ export function createAtelierMcpServer(
     },
     async (args) => {
       const artifact = repo.getArtifact(args.idOrSlug, args.version);
-      if (!artifact) return errText(`Artifact not found: ${args.idOrSlug}`);
+      if (!artifact) return missingArtifact(args.idOrSlug);
 
       const liveFiles = args.version === undefined ? collab.getLiveFiles(artifact.id) : null;
       const files = liveFiles ?? artifact.files;
@@ -521,7 +527,7 @@ export function createAtelierMcpServer(
     { idOrSlug: z.string().min(1) },
     async (args) => {
       const row = repo.findArtifactRow(args.idOrSlug);
-      if (!row) return errText(`Artifact not found: ${args.idOrSlug}`);
+      if (!row) return missingArtifact(args.idOrSlug);
       collab.flushHumanCheckpoint(row.id, "Human edit before moving to Trash");
       repo.trashArtifact(row.id);
       collab.broadcastEvent(row.id, "trashed");
@@ -554,7 +560,7 @@ export function createAtelierMcpServer(
     },
     async (args) => {
       const row = repo.findArtifactRow(args.idOrSlug);
-      if (!row) return errText(`Artifact not found: ${args.idOrSlug}`);
+      if (!row) return missingArtifact(args.idOrSlug);
       const copy = repo.duplicateArtifact(row.id, {
         title: args.title,
         authorType: "agent",
@@ -659,7 +665,7 @@ export function createAtelierMcpServer(
     },
     async (args) => {
       const row = repo.findArtifactRow(args.idOrSlug);
-      if (!row) return errText(`Artifact not found: ${args.idOrSlug}`);
+      if (!row) return missingArtifact(args.idOrSlug);
       collab.flushHumanCheckpoint(row.id, "Human edit before restore");
       const restored = repo.restoreRevision(row.id, args.version, "agent", args.authorLabel);
       if (!restored) return errText(`Revision v${args.version} not found.`);
@@ -684,7 +690,7 @@ export function createAtelierMcpServer(
     },
     async (args) => {
       const row = repo.findArtifactRow(args.idOrSlug);
-      if (!row) return errText(`Artifact not found: ${args.idOrSlug}`);
+      if (!row) return missingArtifact(args.idOrSlug);
       const liveFiles = args.toVersion === undefined ? collab.getLiveFiles(row.id) ?? undefined : undefined;
       const result = repo.getDiff(row.id, args.fromVersion, args.toVersion, liveFiles);
       if (!result) return errText("Could not compute diff for requested versions.");
@@ -721,7 +727,7 @@ export function createAtelierMcpServer(
     },
     async (args) => {
       const artifact = repo.getArtifact(args.idOrSlug);
-      if (!artifact) return errText(`Artifact not found: ${args.idOrSlug}`);
+      if (!artifact) return missingArtifact(args.idOrSlug);
 
       collab.touchAgentPresence(artifact.id, {
         label: args.authorLabel,
@@ -802,7 +808,7 @@ export function createAtelierMcpServer(
         anchor: args.anchor ?? { type: "general" },
         body: args.body,
       });
-      if (!thread) return errText(`Artifact not found: ${args.idOrSlug}`);
+      if (!thread) return missingArtifact(args.idOrSlug);
       collab.touchAgentPresence(thread.artifactId, {
         label: args.authorLabel,
         status: "Left a comment",
@@ -916,7 +922,7 @@ export function createAtelierMcpServer(
 
         const mime = inferMimeFromFilename(filename, args.mimeType);
         const asset = repo.uploadAsset(args.idOrSlug, filename, mime, bytes);
-        if (!asset) return errText(`Artifact not found: ${args.idOrSlug}`);
+        if (!asset) return missingArtifact(args.idOrSlug);
 
         collab.broadcastEvent(asset.artifactId, "asset_updated");
         return okJson({
@@ -940,7 +946,7 @@ export function createAtelierMcpServer(
     },
     async (args) => {
       const row = repo.findArtifactRow(args.idOrSlug);
-      if (!row) return errText(`Artifact not found: ${args.idOrSlug}`);
+      if (!row) return missingArtifact(args.idOrSlug);
 
       if (args.op === "list") return okJson({ entries: repo.listKv(row.id) });
       if (!args.key) return errText("`key` is required for get/set/delete.");
@@ -975,7 +981,7 @@ export function createAtelierMcpServer(
           slug: args.slug,
           shareHistory: args.shareHistory,
         });
-        if (!updated) return errText(`Artifact not found: ${args.idOrSlug}`);
+        if (!updated) return missingArtifact(args.idOrSlug);
         collab.broadcastEvent(updated.id, "meta_updated");
         events.pingWorkspace();
         return okJson({

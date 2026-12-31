@@ -27,7 +27,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api } from "../lib/api.js";
+import { api, ApiError } from "../lib/api.js";
 import { actorInitials, shortActorLabel } from "../lib/actor.js";
 import { artifactLoader } from "../lib/artifactLoader.js";
 import { copyText } from "../lib/clipboard.js";
@@ -727,15 +727,17 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     return () => setPageCommands(null);
   }, []);
 
-  if (trashed && artifact) {
+  if ((trashed && artifact) || (error instanceof ApiError && error.code === "IN_TRASH")) {
     return (
       <Centered>
-        <div className="text-[15px] font-semibold text-[var(--fg)]">“{artifact.title}” is in Trash</div>
+        <div className="text-[15px] font-semibold text-[var(--fg)]">
+          {artifact ? `“${artifact.title}” is in Trash` : error!.message}
+        </div>
         <div className="flex gap-2">
           <button
             type="button"
             onClick={async () => {
-              if (await act(() => api.untrashArtifact(artifact.id), "Could not restore")) {
+              if (await act(() => api.untrashArtifact(artifact?.id ?? idOrSlug), "Could not restore")) {
                 setTrashed(false);
                 await refresh();
               }

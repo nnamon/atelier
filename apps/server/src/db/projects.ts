@@ -13,6 +13,7 @@ import {
 import { ConflictError } from "./errors.js";
 import { checkSize, findBlob, storeBlob, type StoredFile } from "./blobs.js";
 import { inferMimeFromFilename, textType } from "./mime.js";
+import { slugPart } from "./slugs.js";
 
 interface ProjectRow {
   id: string;
@@ -47,13 +48,8 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-export function slugifyName(name: string): string {
-  const base = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 56)
-    .replace(/-+$/, "");
+function slugifyName(name: string): string {
+  const base = slugPart(name, 56);
   return base.length >= 2 ? base : `project-${randomBytes(3).toString("hex")}`;
 }
 
@@ -166,8 +162,8 @@ export class ProjectStore {
   }
 
   get(slugOrName: string): ProjectSummary | null {
-    const row = this.findRow(slugOrName);
-    return row ? (this.list().find((p) => p.id === row.id) ?? null) : null;
+    const slug = this.resolveSlug(slugOrName);
+    return this.list().find((p) => p.slug === slug) ?? null;
   }
 
   update(slugOrName: string, input: UpdateProjectInput): ProjectSummary | null {

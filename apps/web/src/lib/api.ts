@@ -63,7 +63,8 @@ export interface SandboxPage {
 export class ApiError extends Error {
   constructor(
     message: string,
-    readonly status: number | null
+    readonly status: number | null,
+    readonly code?: string
   ) {
     super(message);
     this.name = "ApiError";
@@ -115,7 +116,7 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   const { res, text } = await (init?.method ? send : download)(url, options).catch(() => {
     throw new ApiError("Can't reach the server", null);
   });
-  let data: { error?: unknown } | undefined;
+  let data: { error?: unknown; code?: string } | undefined;
   try {
     data = JSON.parse(text);
   } catch {
@@ -123,7 +124,8 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const error = data?.error;
-    throw new ApiError(typeof error === "string" ? error : error ? JSON.stringify(error) : `HTTP ${res.status}`, res.status);
+    const message = typeof error === "string" ? error : error ? JSON.stringify(error) : `HTTP ${res.status}`;
+    throw new ApiError(message, res.status, data?.code);
   }
   return data as T;
 }

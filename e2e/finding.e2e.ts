@@ -106,3 +106,22 @@ test("every change in a very long file can be reached", async ({ atelier, page }
   await expect(changes.getByText("2 / 2 changes")).toBeVisible();
   await expect(changes.getByText("Line 44000. Changed.")).toBeInViewport();
 });
+
+test("an address leads to its project or artifact however it is written", async ({ atelier, page }) => {
+  const slug = await atelier.add("markdown", "# Plover", { project: "Sea Birds" });
+  for (const written of ["Sea%20Birds", "sea%20birds", "SEA-BIRDS"]) {
+    await page.goto(`${atelier.url}/p/${written}`);
+    await expect(page).toHaveURL(`${atelier.url}/p/sea-birds`);
+    await expect(page.getByRole("region", { name: "Artifacts" }).getByRole("link", { name: slug })).toBeVisible();
+  }
+  await open(page, `${atelier.url}/a/${slug.toUpperCase()}`);
+});
+
+test("a link to something in the trash offers to take it out", async ({ atelier, page }) => {
+  const slug = await atelier.add("markdown", "# Plover");
+  await atelier.api(`/artifacts/${slug}`, "DELETE");
+  await page.goto(`${atelier.url}/a/${slug}`);
+  await expect(page.getByText("This artifact is in Trash")).toBeVisible();
+  await page.getByRole("button", { name: "Restore" }).click();
+  await expect(page.locator("article")).toContainText("Plover");
+});

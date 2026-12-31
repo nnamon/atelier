@@ -47,6 +47,7 @@ import { undoneBy, type PersonalEdit } from "./overwrites.js";
 import { extractArtifactLinks, referencedProjectPaths } from "./references.js";
 import { excerpt, indexQuery, isShort, searchTerms } from "./search.js";
 import { SearchIndex } from "./searchIndex.js";
+import { slugPart } from "./slugs.js";
 
 export { ConflictError, PatchConflictError, inferMimeFromFilename };
 
@@ -165,11 +166,7 @@ function uid(prefix: string): string {
 }
 
 function slugify(title: string): string {
-  const base = title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 44);
+  const base = slugPart(title, 44);
   const suffix = randomBytes(3).toString("hex");
   return base ? `${base}-${suffix}` : `art-${suffix}`;
 }
@@ -409,20 +406,22 @@ export class AtelierRepository {
       .get(id)!;
   }
 
-  /** Resolves an id, slug, or former slug. Trashed artifacts are treated as gone. */
-  findArtifactRow(idOrSlug: string): ArtifactRow | null {
+  /** Resolves an id, slug, or former slug, whatever its case. Finds either what is in the trash or what isn't. */
+  findArtifactRow(idOrSlug: string, { trashed = false } = {}): ArtifactRow | null {
+    const key = idOrSlug.toLowerCase();
+    const place = trashed ? "IS NOT NULL" : "IS NULL";
     return (
       this.db
         .query<ArtifactRow, [string, string]>(
-          `SELECT * FROM artifacts WHERE (id = ? OR slug = ?) AND deleted_at IS NULL LIMIT 1`
+          `SELECT * FROM artifacts WHERE (id = ? OR slug = ?) AND deleted_at ${place} LIMIT 1`
         )
-        .get(idOrSlug, idOrSlug) ??
+        .get(key, key) ??
       this.db
         .query<ArtifactRow, [string]>(
           `SELECT a.* FROM slug_aliases s JOIN artifacts a ON a.id = s.artifact_id
-           WHERE s.slug = ? AND a.deleted_at IS NULL`
+           WHERE s.slug = ? AND a.deleted_at ${place}`
         )
-        .get(idOrSlug.toLowerCase()) ??
+        .get(key) ??
       null
     );
   }
@@ -436,7 +435,7 @@ export class AtelierRepository {
       .query<ArtifactRow, [string]>(
         `SELECT * FROM artifacts WHERE slug = ? AND deleted_at IS NULL AND visibility != 'private'`
       )
-      .get(slug);
+      .get(slug.toLowerCase());
     if (!row) return null;
     if (version !== undefined && version !== row.latest_version && row.share_history !== 1) return null;
     return this.getArtifact(row.id, version);
@@ -941,10 +940,10 @@ export class AtelierRepository {
   }
 
   untrashArtifact(idOrSlug: string): ArtifactDetail | null {
-    const res = this.db
-      .query(`UPDATE artifacts SET deleted_at = NULL WHERE (id = ? OR slug = ?) AND deleted_at IS NOT NULL`)
-      .run(idOrSlug, idOrSlug);
-    return res.changes > 0 ? this.getArtifact(idOrSlug) : null;
+    const row = this.findArtifactRow(idOrSlug, { trashed: true });
+    if (!row) return null;
+    this.db.query(`UPDATE artifacts SET deleted_at = NULL WHERE id = ?`).run(row.id);
+    return this.getArtifact(row.id);
   }
 
   /** Irreversible. Only artifacts already in Trash can be purged. */
