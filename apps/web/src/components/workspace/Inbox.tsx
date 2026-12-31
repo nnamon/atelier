@@ -3,6 +3,7 @@ import type { ActivityItem, InboxThread } from "@atelier/shared";
 import { Check } from "lucide-react";
 import { colorForAuthor, getOrCreateSessionActor } from "../../lib/actor.js";
 import { api } from "../../lib/api.js";
+import { useDraft } from "../../lib/drafts.js";
 import { errorMessage, relativeTime } from "../../lib/format.js";
 import { Link, studioPath } from "../../lib/nav.js";
 import { useServerData } from "../../lib/serverData.js";
@@ -71,7 +72,7 @@ export const ActivityFeed: React.FC<{ project?: string; limit: number }> = ({ pr
 };
 
 const ThreadCard: React.FC<{ thread: InboxThread; onChanged: () => void }> = ({ thread, onChanged }) => {
-  const [reply, setReply] = useState("");
+  const [reply, setReply] = useDraft(`inbox:${thread.id}`, "");
   const [busy, setBusy] = useState(false);
   const me = getOrCreateSessionActor().label;
   const last = thread.replies[thread.replies.length - 1];

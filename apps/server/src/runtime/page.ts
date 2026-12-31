@@ -1,12 +1,16 @@
 import { findFile, folderOf, leadsElsewhere } from "@atelier/shared";
-import { inferMimeFromFilename } from "../db/mime.js";
+import { textType } from "../db/mime.js";
+import { withoutReferences } from "../db/search.js";
 import { bundleModules, named, scriptUri, type BundleOptions, type SourceFiles } from "./bundler.js";
 import { dataUri } from "./resources.js";
 
 const ATTRIBUTES = String.raw`[^>"']*(?:(?:"[^"]*"|'[^']*')[^>"']*)*`;
-/** A comment, an element whose content isn't HTML (its start tag, name and content), or the start tag of any other. */
+/**
+ * A comment, an element whose content isn't HTML (its start tag, name and content), or the start tag of any other. What
+ * is never closed goes on until the end of the page.
+ */
 const MARKUP = new RegExp(
-  String.raw`<!--[\s\S]*?-->|(<(script|style|textarea|title)\b${ATTRIBUTES}>)([\s\S]*?)(?=</\2\s*>)|<[a-z]${ATTRIBUTES}>`,
+  String.raw`<!--[\s\S]*?(?:-->|$)|(<(script|style|textarea|title)\b${ATTRIBUTES}(?:>|$))([\s\S]*?)(?=</\2\s*>|$)|<[a-z]${ATTRIBUTES}(?:>|$)`,
   "gi"
 );
 const ATTRIBUTE = /(\s)([^\s"'<>/=]+)(\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
@@ -15,13 +19,10 @@ const DYNAMIC_IMPORT = /(\bimport(?:Scripts)?\(\s*["'])([^"'\s]+)(["']\s*\))/g;
 const WORKER = /\bnew\s+Worker\(\s*(?:new\s+URL\(\s*)?["']([^"'\s]+)["']/g;
 const FETCH = /(\bfetch\(\s*["'])([^"'\s]+)(["'])/g;
 /** Whether a module script needs another file, going by what it looks like. */
-const IMPORTS_FILE = /(?:\bfrom|\bimport)\s*\(?\s*["'](?:\.{0,2}\/|@project\/)/;
+const IMPORTS_FILE = /(?:\bfrom|\bimport)\s*(?:\(\s*)?["'](?:\.{0,2}\/|@project\/)/;
 
 const isScript = (name: string) => /\.(?:[cm]?[jt]s|[jt]sx)$/i.test(name);
 const isPage = (name: string) => /\.html?$/i.test(name);
-
-const ENTITIES: Record<string, string> = { "&amp;": "&", "&quot;": '"', "&#39;": "'", "&apos;": "'" };
-const decodeEntities = (text: string) => text.replace(/&(?:amp|quot|#39|apos);/g, (entity) => ENTITIES[entity]!);
 
 /** The value of an attribute in a start tag. */
 function attributeOf(tag: string, name: string): string | undefined {
@@ -29,11 +30,7 @@ function attributeOf(tag: string, name: string): string | undefined {
   return undefined;
 }
 
-function typeOf(name: string): string {
-  const type = inferMimeFromFilename(name);
-  if (type === "application/octet-stream") return "text/plain;charset=utf-8";
-  return type.startsWith("text/") ? `${type};charset=utf-8` : type;
-}
+const typeOf = (name: string) => `${textType(name)};charset=utf-8`;
 
 /** Whether an attribute makes the browser load something, rather than wait for a click. */
 function loads(element: string, attribute: string): boolean {
@@ -140,7 +137,7 @@ export class PageFiles {
         const url = this.required(address, folder);
         return url ? `${start}"${url}"` : match;
       })
-      .replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^"')\s]+))\s*\)/gi, (match, a?: string, b?: string, c?: string) => {
+      .replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^"'()\s]+))\s*\)/gi, (match, a?: string, b?: string, c?: string) => {
         const url = this.required((a ?? b ?? c)!, folder);
         return url ? `url(${url})` : match;
       });
@@ -200,7 +197,7 @@ export class PageFiles {
     let isOwnScript = false;
     const out = source.replace(ATTRIBUTE, (match, space: string, name: string, equals: string, a?: string, b?: string, c?: string) => {
       const attribute = name.toLowerCase();
-      const value = decodeEntities((a ?? b ?? c)!);
+      const value = withoutReferences((a ?? b ?? c)!);
       const replaceBy = (next: string | undefined) =>
         next === undefined || next === value ? match : `${space}${name}${equals}"${next.replace(/"/g, "&quot;")}"`;
       if (attribute === "style") return replaceBy(this.css(value, folder));

@@ -11,8 +11,9 @@ import {
   type UpdateProjectInput,
 } from "@atelier/shared";
 import { ConflictError } from "./errors.js";
-import { storeBlob } from "./blobs.js";
-import { inferMimeFromFilename } from "./mime.js";
+import { checkSize, findBlob, storeBlob, type StoredFile } from "./blobs.js";
+import { inferMimeFromFilename, textType } from "./mime.js";
+import { slugPart } from "./slugs.js";
 
 interface ProjectRow {
   id: string;
@@ -47,13 +48,8 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-export function slugifyName(name: string): string {
-  const base = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 56)
-    .replace(/-+$/, "");
+function slugifyName(name: string): string {
+  const base = slugPart(name, 56);
   return base.length >= 2 ? base : `project-${randomBytes(3).toString("hex")}`;
 }
 
@@ -166,8 +162,8 @@ export class ProjectStore {
   }
 
   get(slugOrName: string): ProjectSummary | null {
-    const row = this.findRow(slugOrName);
-    return row ? (this.list().find((p) => p.id === row.id) ?? null) : null;
+    const slug = this.resolveSlug(slugOrName);
+    return this.list().find((p) => p.slug === slug) ?? null;
   }
 
   update(slugOrName: string, input: UpdateProjectInput): ProjectSummary | null {
@@ -223,29 +219,24 @@ export class ProjectStore {
   putFile(slugOrName: string, path: string, bytes: Uint8Array, authorLabel: string, mimeType?: string): ProjectFile {
     const project = this.findRow(this.resolveSlug(slugOrName) ?? slugOrName);
     if (!project) throw new Error(`Project not found: ${slugOrName}`);
-    if (bytes.byteLength > this.maxFileBytes) {
-      throw new Error(
-        `File exceeds maximum allowed size (${Math.round(this.maxFileBytes / (1024 * 1024))}MB)`
-      );
-    }
+    checkSize(bytes, this.maxFileBytes);
     const cleanPath = normalizeFilePath(path).replace(/^@project\//, "");
     const isText = TEXT_EXTENSIONS.has(extname(cleanPath).toLowerCase());
-    // Browsers report `.ts` as video/mp2t, so known text extensions win over the provided type.
-    const inferred = inferMimeFromFilename(cleanPath, isText ? undefined : mimeType);
-    const mime = isText && inferred === "application/octet-stream" ? "text/plain" : inferred;
+    const mime = isText ? textType(cleanPath) : inferMimeFromFilename(cleanPath, mimeType);
     const sha = storeBlob(this.blobsDir, bytes);
 
     const ts = nowIso();
-    this.db
-      .query(
+    const row = this.db
+      .query<ProjectFileRow, (string | number)[]>(
         `INSERT INTO project_files (id, project_id, path, mime_type, is_text, byte_size, sha256, access_token, author_label, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(project_id, path) DO UPDATE SET
            mime_type = excluded.mime_type, is_text = excluded.is_text, byte_size = excluded.byte_size,
            sha256 = excluded.sha256, access_token = excluded.access_token,
-           author_label = excluded.author_label, updated_at = excluded.updated_at`
+           author_label = excluded.author_label, updated_at = excluded.updated_at
+         RETURNING *`
       )
-      .run(
+      .get(
         `pf_${randomBytes(8).toString("hex")}`,
         project.id,
         cleanPath,
@@ -258,16 +249,26 @@ export class ProjectStore {
         ts
       );
     this.db.query(`UPDATE projects SET updated_at = ? WHERE id = ?`).run(ts, project.id);
-    return this.listFiles(project.slug).find((f) => f.path === cleanPath)!;
+    return this.mapFile(row!);
+  }
+
+  private fileRow(slugOrName: string, path: string): ProjectFileRow | undefined {
+    const clean = path.replace(/^@project\//, "").normalize();
+    return this.fileRows(slugOrName).find((r) => r.path.normalize() === clean);
+  }
+
+  private stored(row: ProjectFileRow | null | undefined): StoredFile | null {
+    return row ? findBlob(this.blobsDir, row.path.split("/").pop()!, row.mime_type, row.sha256) : null;
+  }
+
+  findFile(slugOrName: string, path: string): StoredFile | null {
+    return this.stored(this.fileRow(slugOrName, path));
   }
 
   readFile(slugOrName: string, path: string): { file: ProjectFile; bytes: Uint8Array } | null {
-    const clean = path.replace(/^@project\//, "");
-    const row = this.fileRows(slugOrName).find((r) => r.path === clean);
-    if (!row) return null;
-    const blobPath = join(this.blobsDir, row.sha256);
-    if (!existsSync(blobPath)) return null;
-    return { file: this.mapFile(row), bytes: new Uint8Array(readFileSync(blobPath)) };
+    const row = this.fileRow(slugOrName, path);
+    const stored = this.stored(row);
+    return stored && { file: this.mapFile(row!), bytes: new Uint8Array(readFileSync(stored.location)) };
   }
 
   /** Text contents of every shared source/data file, keyed by path, for the sandbox bundler. */
@@ -282,8 +283,7 @@ export class ProjectStore {
   }
 
   deleteFile(slugOrName: string, path: string): boolean {
-    const clean = path.replace(/^@project\//, "");
-    const row = this.fileRows(slugOrName).find((r) => r.path === clean);
+    const row = this.fileRow(slugOrName, path);
     if (!row) return false;
     this.db.query(`DELETE FROM project_files WHERE id = ?`).run(row.id);
     return true;
@@ -300,17 +300,9 @@ export class ProjectStore {
     }
   }
 
-  getFileByToken(token: string): { mimeType: string; filename: string; bytes: Uint8Array } | null {
-    const row = this.db
-      .query<ProjectFileRow, [string]>(`SELECT * FROM project_files WHERE access_token = ?`)
-      .get(token);
-    if (!row) return null;
-    const blobPath = join(this.blobsDir, row.sha256);
-    if (!existsSync(blobPath)) return null;
-    return {
-      mimeType: row.mime_type,
-      filename: row.path.split("/").pop()!,
-      bytes: new Uint8Array(readFileSync(blobPath)),
-    };
+  findFileByToken(token: string): StoredFile | null {
+    return this.stored(
+      this.db.query<ProjectFileRow, [string]>(`SELECT * FROM project_files WHERE access_token = ?`).get(token)
+    );
   }
 }

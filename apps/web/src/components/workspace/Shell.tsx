@@ -19,6 +19,7 @@ import { stage, takeKeyboard } from "../../lib/keyboard.js";
 import { Link, navigate, projectPath, studioPath, useLocation, type WorkspaceView } from "../../lib/nav.js";
 import { openOverlay } from "../../lib/overlays.js";
 import { holdPlace, openingPlace, savePlace } from "../../lib/places.js";
+import { hasFiles } from "../../lib/uploads.js";
 import { useWorkspace } from "../../lib/workspace.js";
 import { BackupLine } from "./Backups.js";
 import { BrandMark, Dialog, Kbd } from "../ui.js";
@@ -135,9 +136,6 @@ const Sidebar: React.FC<AppChrome> = ({ theme, onToggleTheme, appVersion, onLogo
     </div>
   );
 };
-
-/** Files dragged in from the desktop, as opposed to text or an in-page drag. */
-export const hasFiles = (e: React.DragEvent) => e.dataTransfer.types.includes("Files");
 
 interface ShellProps extends AppChrome {
   /** Imports dropped anywhere land in this project. */

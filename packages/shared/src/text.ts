@@ -15,6 +15,20 @@ export function normalizeText(text: string): string {
   return (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text).replace(/\r\n?/g, "\n");
 }
 
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10_240 ? 1 : 0)} KB`;
+  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1).replace(/\.0$/, "")} MB`;
+  return `${(n / 1024 ** 3).toFixed(1).replace(/\.0$/, "")} GB`;
+}
+
+/** The beginning of a text, up to the end of a line unless that would leave out more than half. */
+export function firstLines(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const end = text.lastIndexOf("\n", maxChars);
+  return text.slice(0, end > maxChars / 2 ? end : maxChars);
+}
+
 /** Replaces `remove` characters at `at` with `insert`. */
 export interface Splice {
   at: number;

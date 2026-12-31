@@ -182,6 +182,10 @@ CREATE TABLE IF NOT EXISTS collab_docs (
 CREATE VIRTUAL TABLE IF NOT EXISTS artifact_fts USING fts5(
   artifact_id UNINDEXED, title, slug, tags, body, tokenize = 'trigram'
 );
+-- What the full-text index is behind with.
+CREATE TABLE IF NOT EXISTS index_queue (
+  artifact_id TEXT PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE
+);
 `;
 
 /** Columns added after v0.0.16. `CREATE TABLE IF NOT EXISTS` never alters existing tables. */

@@ -22,12 +22,15 @@ const config = loadConfig();
 const ctx = createAtelierApp(config);
 
 ctx.backups.start();
+ctx.repo.searchIndex.start();
 
 const server = Bun.serve<WsData>({
   hostname: config.host,
   port: config.port,
   // Bun's default of 10 s would cut off a slow upload or a build. This is the most it allows.
   idleTimeout: 255,
+  // `app.ts` has the limit, and says so.
+  maxRequestBodySize: Number.MAX_SAFE_INTEGER,
   fetch(req, bunServer) {
     const url = new URL(req.url);
     // `/ws` or `/ws/artifact` for one artifact, `/ws/workspace` for the library. Tabs add an id of their own to the path.

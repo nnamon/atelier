@@ -33,7 +33,7 @@ export function collectResources(
   for (const asset of artifact.assets) urls[asset.filename] = address(asset.url);
   for (const file of shared) {
     urls[`@project/${file.path}`] = address(file.url);
-    if (sharedTexts[file.path] !== undefined) texts[`@project/${file.path}`] = sharedTexts[file.path]!;
+    if (Object.hasOwn(sharedTexts, file.path)) texts[`@project/${file.path}`] = sharedTexts[file.path]!;
   }
   if (!opts.inline) return { texts, urls };
 

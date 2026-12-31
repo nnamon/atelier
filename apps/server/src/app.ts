@@ -1,5 +1,8 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+import * as zlib from "node:zlib";
+import { formatBytes } from "@atelier/shared";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import type { AtelierConfig } from "./config.js";
@@ -34,6 +37,7 @@ const MIME_BY_EXT: Record<string, string> = {
   ".wasm": "application/wasm",
 };
 
+const gzip = promisify(zlib.gzip);
 const COMPRESSIBLE = /^(text\/(?!event-stream)|application\/(javascript|json|manifest\+json)|image\/svg)/;
 
 function acceptsGzip(req: Request): boolean {
@@ -98,11 +102,34 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
     c.header("Referrer-Policy", "no-referrer");
   });
 
+  // Bun turns down what is too long by itself, but without a word. A file can come as base64, a third longer than it is.
+  const maxBody = Math.max(config.maxAssetBytes, 50 * 1024 * 1024) * 1.4;
+  app.use("*", async (c, next) => {
+    const tooLong = () => {
+      const limits = `A request can have up to ${formatBytes(maxBody)}, and a file up to ${formatBytes(config.maxAssetBytes)}.`;
+      return apiError(c, 413, "TOO_LARGE", `This is too much at once. ${limits}`);
+    };
+    const { url, method, headers, signal, body } = c.req.raw;
+    const length = c.req.header("content-length");
+    if (Number(length) > maxBody) return tooLong();
+    if (body && length === undefined) {
+      const parts: Uint8Array[] = [];
+      let size = 0;
+      for await (const part of body) {
+        size += part.byteLength;
+        if (size > maxBody) return tooLong();
+        parts.push(part);
+      }
+      c.req.raw = new Request(url, { method, headers, signal, body: Buffer.concat(parts) });
+    }
+    await next();
+  });
+
   // Large documents and diffs compress ~5x, which matters on a phone over a tailnet.
   app.use("/api/*", async (c, next) => {
     await next();
     const type = c.res.headers.get("content-type") ?? "";
-    if (!c.res.body || c.res.headers.has("content-encoding")) return;
+    if (!c.res.body || c.res.headers.has("content-encoding") || c.res.headers.has("content-range")) return;
     if (!acceptsGzip(c.req.raw) || !COMPRESSIBLE.test(type)) return;
     const body = new Uint8Array(await c.res.arrayBuffer());
     const headers = new Headers(c.res.headers);
@@ -112,9 +139,13 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
       headers.set("content-encoding", "gzip");
       headers.append("vary", "Accept-Encoding");
       headers.delete("content-length");
+      // It names the bytes, and these are others.
+      const etag = headers.get("etag");
+      if (etag) headers.set("etag", `W/${etag}`);
     }
     c.res = undefined;
-    c.res = new Response(compress ? Bun.gzipSync(body) : body, { status, headers });
+    // In another thread: a page of many megabytes would hold up everybody else.
+    c.res = new Response(compress ? await gzip(body) : body, { status, headers });
   });
 
   // Strict origin-checked CORS (never reflects arbitrary origins with credentials)
@@ -230,6 +261,7 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
     close() {
       backups.stop();
       collab.dispose();
+      repo.searchIndex.stop();
       db.close();
     },
   };

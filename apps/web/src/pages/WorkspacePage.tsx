@@ -4,7 +4,7 @@ import { Folder, MessageSquare } from "lucide-react";
 import { ArtifactCollection } from "../components/workspace/ArtifactItems.js";
 import { InboxView } from "../components/workspace/Inbox.js";
 import { NewArtifactButton, PageHeader, Shell, type AppChrome } from "../components/workspace/Shell.js";
-import { Toolbar, useArtifactFilter } from "../components/workspace/Toolbar.js";
+import { FilteredArtifacts, LIBRARY, Toolbar, useArtifactFilter } from "../components/workspace/Toolbar.js";
 import { toast, Unreachable } from "../components/ui.js";
 import { api } from "../lib/api.js";
 import { copyText } from "../lib/clipboard.js";
@@ -118,13 +118,15 @@ const HomeView: React.FC<{ theme: "light" | "dark" }> = ({ theme }) => {
   );
 };
 
-const ListView: React.FC<{ title: string; source: ArtifactSummary[]; empty: string; theme: "light" | "dark" }> = ({
-  title,
-  source,
-  empty,
-  theme,
-}) => {
-  const filter = useArtifactFilter(source);
+const ListView: React.FC<{
+  list: string;
+  title: string;
+  source: ArtifactSummary[];
+  starred?: boolean;
+  empty: string;
+  theme: "light" | "dark";
+}> = ({ list, title, source, starred, empty, theme }) => {
+  const filter = useArtifactFilter(source, list, { starred });
   return (
     <>
       <PageHeader title={title}>
@@ -135,11 +137,7 @@ const ListView: React.FC<{ title: string; source: ArtifactSummary[]; empty: stri
       ) : (
         <div className="flex flex-col gap-5">
           <Toolbar filter={filter} placeholder="Search titles and text" />
-          {filter.results.length === 0 ? (
-            <p className="m-0 text-[13.5px] text-[var(--fg-muted)]">Nothing matches.</p>
-          ) : (
-            <ArtifactCollection artifacts={filter.results} layout={filter.layout} theme={theme} />
-          )}
+          <FilteredArtifacts filter={filter} theme={theme} />
         </div>
       )}
     </>
@@ -254,12 +252,21 @@ export const WorkspacePage: React.FC<AppChrome & { view: WorkspaceView }> = ({ v
       ) : !loaded ? null : view === "home" ? (
         <HomeView theme={chrome.theme} />
       ) : view === "all" ? (
-        <ListView key="all" title="All artifacts" source={artifacts} empty="No artifacts yet." theme={chrome.theme} />
+        <ListView
+          key="all"
+          list={LIBRARY}
+          title="All artifacts"
+          source={artifacts}
+          empty="No artifacts yet."
+          theme={chrome.theme}
+        />
       ) : view === "starred" ? (
         <ListView
           key="starred"
+          list="starred"
           title="Starred"
           source={starred}
+          starred
           empty="Star an artifact to keep it here."
           theme={chrome.theme}
         />

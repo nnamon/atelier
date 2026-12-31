@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { unzipSync, strFromU8 } from "fflate";
 import * as Y from "yjs";
-import { ATELIER_VERSION } from "@atelier/shared";
+import { ATELIER_VERSION, unifiedDiff } from "@atelier/shared";
 import { createAtelierApp, type AtelierAppContext } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { bundleReactFiles } from "../src/runtime/bundler.js";
@@ -103,9 +103,9 @@ describe("Navuln Atelier Production Integration Suite", () => {
     expect(diff?.toVersion).toBe(2);
     expect(diff?.diff.additions).toBe(2);
     expect(diff?.diff.deletions).toBe(1);
-    expect(diff?.diff.unified).toContain("+Line B updated by human");
+    expect(unifiedDiff(diff!.diff.files)).toContain("+Line B updated by human");
 
-    // Agent pushing a newer revision (v3) must default-diff v2 -> v3 instead of empty v3 -> v3
+    // Once an agent has written v3, it knows what people changed before.
     ctx.repo.updateArtifact(created.id, {
       content: "# RFC\n\nLine A\nLine B finalized by agent\nLine C\n",
       ifVersion: 2,
@@ -114,15 +114,13 @@ describe("Navuln Atelier Production Integration Suite", () => {
       message: "Agent polish",
       replaceAll: false,
     });
-    const agentDiff = ctx.repo.getDiff(created.id);
-    expect(agentDiff?.fromVersion).toBe(2);
-    expect(agentDiff?.toVersion).toBe(3);
+    expect(ctx.repo.getDiff(created.id)).toMatchObject({ fromVersion: 3, toVersion: 3, diff: { files: [] } });
 
     // Explicit revision-to-revision & initial creation (from=0) diffs work cleanly
     const stepDiff = ctx.repo.getDiff(created.id, 2, 3);
     expect(stepDiff?.fromVersion).toBe(2);
     expect(stepDiff?.toVersion).toBe(3);
-    expect(stepDiff?.diff.unified).toContain("+Line B finalized by agent");
+    expect(unifiedDiff(stepDiff!.diff.files)).toContain("+Line B finalized by agent");
 
     const v1Diff = ctx.repo.getDiff(created.id, 0, 1);
     expect(v1Diff?.fromVersion).toBe(0);

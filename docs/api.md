@@ -1,4 +1,4 @@
-# Navuln Atelier — API & Protocol Reference (v0.6.0)
+# Navuln Atelier — API & Protocol Reference (v0.7.0)
 
 This document defines the complete HTTP REST API, Streamable HTTP MCP interface, WebSocket multiplayer protocol, and `window.atelier` sandbox SDK.
 
@@ -9,10 +9,10 @@ This document defines the complete HTTP REST API, Streamable HTTP MCP interface,
 | Mode | Studio & `/api/*` & `/mcp` & `/ws` | Public `/s/:slug` & `/api/public/*` | Binary Blobs `/blob/:token/:filename` |
 | :--- | :--- | :--- | :--- |
 | `ATELIER_MODE=local` | Open on allowed local origins (no login friction) | Unlisted & public artifacts | Token-gated, `CSP: default-src 'none'; sandbox` |
-| `ATELIER_MODE=production` | Requires `HttpOnly; SameSite=Lax` owner cookie (`POST /api/auth/login`) **or** `Authorization: Bearer <ATELIER_API_KEY>` | Unauthenticated read-only access for `visibility in ('unlisted', 'public')` only; strips `project`, `threadId`, annotations | Token-gated; `Cache-Control: private, no-store` for private artifacts; tokens rotate on overwrite and when reverting to `private` |
+| `ATELIER_MODE=production` | Requires `HttpOnly; SameSite=Lax` owner cookie (`POST /api/auth/login`) **or** `Authorization: Bearer <ATELIER_API_KEY>` | Unauthenticated read-only access for `visibility in ('unlisted', 'public')` only; strips `project`, `threadId`, annotations | Token-gated; tokens rotate on overwrite and when reverting to `private` |
 
 - **CORS & WebSocket Origin:** Restricted to `ATELIER_PUBLIC_URL` (plus `ATELIER_ALLOWED_ORIGINS` and local dev ports in `local` mode). Arbitrary cross-origin browser requests with credentials are rejected (`403`).
-- **Error Envelope:** All `/api` errors return JSON `{ "error": "<human-readable message>", "code": "<MACHINE_CODE>", "details"?: ... }`. Unknown fields in a create, update or patch body are errors, not ignored. `507 STORAGE` means the server could not write, for example because its disk is full.
+- **Error Envelope:** All `/api` errors return JSON `{ "error": "<human-readable message>", "code": "<MACHINE_CODE>", "details"?: ... }`. Unknown fields in a create, update or patch body are errors, not ignored. `413 TOO_LARGE` means the request is longer than 70 MB, and `507 STORAGE` that the server could not write, for example because its disk is full. With `curl`, use `--fail-with-body` instead of `-f` to see `error`.
 - **Reference:** `GET /api/docs` returns this document and `GET /api/skill` the agent guide, both matching the running version.
 
 ---
@@ -21,17 +21,17 @@ This document defines the complete HTTP REST API, Streamable HTTP MCP interface,
 
 ### Health & Session
 - `GET /api/health` → `{ ok, name, mode, version }`
-- `GET /api/auth/session` → `{ mode, authenticated, publicUrl, t3DispatchConfigured }`
+- `GET /api/auth/session` → `{ mode, authenticated, publicUrl, t3DispatchConfigured, maxFileBytes, version }`
 - `POST /api/auth/login` — Body: `{ secret }` (rate-limited: 10 attempts / 5 min) → sets `atelier_session` cookie.
 - `POST /api/auth/logout` → clears session cookie.
 
 ### Artifacts & Revisions (Owner Auth)
-- `GET /api/artifacts` — Query: `limit` (max 1000), `q` (full-text over titles, slugs, tags, and contents), `kind`, `project`, `threadId`, `visibility`, `starred=1`, `trashed=1` → `{ artifacts: ArtifactSummary[], active }`
+- `GET /api/artifacts` — Query: `q`, `kind`, `project`, `threadId`, `visibility`, `starred=1`, `trashed=1`, `limit` → `{ artifacts: ArtifactSummary[], total, active }`. Without `limit` these are all of them, and `total` counts also those that `limit` leaves out. `q` finds words in titles, slugs, tags, and what one can read in the artifact, also what its scripts write. The best matches come first, each with a `snippet`.
 - `POST /api/artifacts` — Body: `CreateArtifactInput` (`title`, `content` for the main file and `files` for the others or all of them, optional `kind`, `entryFile`, `slug`, `project`, `threadId`, `tags`, `visibility`) → `201 { artifact, buildError?, warnings? }` (returns `409 CONFLICT` on duplicate slug). `kind` and `entryFile` go by the file names; `content` alone counts as `html`.
 - `POST /api/artifacts` as `multipart/form-data` — One or more `file` parts plus any of the fields above (`tags` comma-separated). UTF-8 text becomes source files and anything else becomes assets. `title` defaults to the first file name, and `kind` and `entryFile` are inferred. Two files of the same name are refused; `curl` drops folders unless you add `;filename=css/a.css`. Returns a **receipt**: `201 { id, slug, version, filePaths, studioUrl, shareUrl, filesUrl, …, buildError?, warnings?, failed? }`.
 - `GET /api/artifacts/:idOrSlug/files/<path>?v=<version>` — One source file as plain text (live content unless `v` is given).
 - `PUT /api/artifacts/:idOrSlug/files/<path>?message=&authorLabel=&ifVersion=` — Replaces or adds one source file from the raw request body (`curl -T`) → receipt.
-- `GET /api/artifacts/:idOrSlug` — Query: `?v=<version>` → `{ artifact, annotations, diff, kv, presence, watchers }`. Note `artifact.latestVersion` always reports the head version while `artifact.viewingVersion` reports the inspected revision.
+- `GET /api/artifacts/:idOrSlug` — Query: `?v=<version>&have=<tag>,<tag>` → `{ artifact, fileTags, annotations, presence, watchers }`. `fileTags` names the text of each file, and `artifact.files` leaves out those that you list in `have`. Note `artifact.latestVersion` always reports the head version while `artifact.viewingVersion` reports the inspected revision.
 - `PATCH /api/artifacts/:idOrSlug` (or `PUT`) — Partial metadata or file updates (`content`, `files`, `deleteFiles`, `replaceAll`, `title`, `project`, `threadId`, `tags`, `starred`, `message`). → `{ artifact, buildError?, warnings? }`. With `ifVersion`, returns `409` unless that is still the latest version. Without it, an agent's update that would undo what people changed returns `409`, and `error` quotes what would be lost. Flushes live human Yjs edits first and syncs deltas live.
 - `POST /api/artifacts/:idOrSlug/patch` — Targeted search/replace edits `{ filePath?, edits: [{ oldStr, newStr, replaceAll? }], message? }`. → `{ artifact, filePath, buildError?, warnings? }`. Returns `409` with latest file content on conflict.
 - `DELETE /api/artifacts/:idOrSlug` → moves the artifact to Trash, where it is purged after 30 days. `?permanent=1` purges an artifact that is already in Trash.
@@ -43,11 +43,11 @@ This document defines the complete HTTP REST API, Streamable HTTP MCP interface,
 - `GET /api/artifacts/:idOrSlug/excerpt` → `{ content }`, the first 5,000 characters of a text artifact.
 - `POST /api/artifacts/:idOrSlug/checkpoint` — Flushes live human Yjs buffer into an immutable revision (`{ saved, artifact }`).
 - `POST /api/artifacts/:idOrSlug/revisions/:version/restore` → creates a new revision matching `:version` and syncs live editors.
-- `GET /api/artifacts/:idOrSlug/diff` — Query: `?from=<v>&to=<v>` (defaults to latest `agent` revision → latest live state) → `{ fromVersion, toVersion, diff }`.
+- `GET /api/artifacts/:idOrSlug/diff` — Query: `?from=<v>&to=<v>` → `{ fromVersion, toVersion, diff: { additions, deletions, files } }`. By default what people changed since the last version of an agent, and with only `to` what that version changed. A file has `path`, `status`, `additions`, `deletions` and `lines` (`kind`, `text`, `oldLineNumber?`, `newLineNumber?`).
 - `PUT /api/artifacts/:idOrSlug/share` (or `POST`) — Body: `{ visibility: "private" | "unlisted" | "public", slug?, shareHistory? }` → `{ artifact, shareUrl }`. `shareHistory` (off by default) lets visitors open older versions with `?v=`.
 
 ### Projects & Shared Files
-Projects are addressed by slug or name. A slug never changes when the project is renamed.
+Projects are addressed by slug or name, also in `/p/<slug or name>`. A slug never changes when the project is renamed.
 - `GET /api/projects` → `{ projects }` with artifact, file, and open-comment counts
 - `POST /api/projects` — Body: `{ name, slug?, description? }`
 - `GET /api/projects/:slug` · `PATCH /api/projects/:slug` (`{ name?, description? }`)
@@ -55,10 +55,12 @@ Projects are addressed by slug or name. A slug never changes when the project is
 - `POST /api/projects/:slug/files` — `multipart/form-data` (`file`, repeatable; `path?` for a single file, `prefix?` for a folder, `authorLabel?`) or JSON `{ path, content | base64, mimeType? }`. Writing to an existing path replaces it; shared files have no version history.
 - `POST /api/projects/:slug/files?prefix=&authorLabel=` with `Content-Type: application/zip` — Unpacks a zip, keeping its folders (2000 files, 200 MB unpacked).
 - `PUT /api/projects/:slug/files/<path>` — Stores one file from the raw request body.
-- `GET /api/projects/:slug/files/<path>` — Downloads one file.
+- `GET /api/projects/:slug/files/<path>` — Downloads one file, or a part of it (`Range`).
 - `DELETE /api/projects/:slug/files/<path>`
 
 Uploads create the project if it does not exist. If some files are refused, the reply is `400` with `files` (saved) and `failed`.
+
+A file can have up to 50 MB (`ATELIER_MAX_ASSET_BYTES`) and any name without `"`. If no file has exactly the name that an artifact asks for, one that differs only in case or in how its accents are put together will do.
 
 Artifacts in the project refer to a file as `@project/<path>`: as a React/3D import, an HTML `src`/`href`, a Markdown image or link, or through `window.atelier.project.url(path)`.
 
@@ -85,13 +87,13 @@ Artifacts in the project refer to a file as `@project/<path>`: as a React/3D imp
 - `GET /api/artifacts/:idOrSlug/feedback` → `{ dispatches: FeedbackDispatch[] }`
 
 ### Event Subscriptions & Agent Watchers
-- `GET /api/artifacts/:idOrSlug/wait?after=<seq>&events=annotation_created,annotation_replied,feedback_dispatched&timeout=300&agent=Agent` — One-shot blocking watcher (zero polling, zero idle tokens). Wakes immediately with `{ timedOut, artifactId, slug, cursor, events, openAnnotations, diff, prompt }` on human comments, replies, or **Send to agent** clicks. Ignores agent-authored events by default (`includeAgent=1` to include). Surfaces `● Agent listening` live in the UI while connected.
+- `GET /api/artifacts/:idOrSlug/wait?after=<seq>&events=annotation_created,annotation_replied,feedback_dispatched&timeout=300&agent=Agent` — One-shot blocking watcher (zero polling, zero idle tokens). Wakes immediately with `{ timedOut, artifactId, slug, cursor, events, openAnnotations, diff, prompt }` on human comments, replies, or **Send to agent** clicks. `diff` is what people changed since the last version of an agent, or `null`. Ignores agent-authored events by default (`includeAgent=1` to include). Surfaces `● Agent listening` live in the UI while connected.
 - `GET /api/artifacts/:idOrSlug/events?after=<seq>&events=...&agent=Agent` — Standard Server-Sent Events (`text/event-stream`) subscription stream emitting `connected`, `annotation_created`, `annotation_replied`, `annotation_resolved`, `feedback_dispatched`, and `revision_created` with `Last-Event-ID` support and 20s keepalives.
 
 ### Binary Assets & Artifact-Scoped KV
 - `POST /api/artifacts/:idOrSlug/assets` — Accepts `multipart/form-data` (`file`, repeatable) or JSON `{ filename, mimeType?, base64 }` → `201 { asset, assets }`.
 - `DELETE /api/assets/:assetId` → `{ ok: true }`
-- `GET /blob/:token/:filename` — Serves binary asset with `Access-Control-Allow-Origin: *`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` (forces `Content-Disposition: attachment` for SVG/PDF).
+- `GET /blob/:token/:filename` — Serves an asset or a shared file with `Access-Control-Allow-Origin: *`, `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`. `Range` gets a part of it, so a page can jump in a video or read a large file piece by piece. The address never leads to anything else, so browsers keep what they have. Everything but images, audio, video, fonts and 3D models is a download, SVG included.
 - `GET /api/artifacts/:idOrSlug/kv` → `{ entries: KvEntry[] }`
 - `GET /api/artifacts/:idOrSlug/kv/:key` → `{ key, found, value }`
 - `PUT /api/artifacts/:idOrSlug/kv/:key` — Body: `{ value }` (512 KB max) → `{ entry }`
@@ -118,7 +120,7 @@ Endpoint: `POST /mcp` (Streamable HTTP JSON-RPC 2.0). For stdio-only harnesses, 
 | `update_artifact` | Update metadata or files (`content` for the main file, `files` for others). Streams CRDT deltas live without clobbering human cursors, and refuses to undo what people changed unless `ifVersion` shows that you know of it. |
 | `patch_artifact` | Targeted `{ oldStr, newStr, replaceAll? }` edits on `filePath` (defaults to `entryFile`). Returns surrounding conflict snippet if stale. |
 | `get_artifact` | Read metadata, live files (or pinned `version`), revisions, assets, shared project files, backlinks, and URLs. For large files, `outline: true` lists headings and sizes, and `lines: { from, to }` reads one part. |
-| `list_artifacts` | Filter by `project`, `threadId`, `kind`, `limit`, or search contents with `query` (returns a matching snippet). |
+| `list_artifacts` | Filter by `project`, `threadId`, `kind`, `limit`, or search contents with `query` (returns a matching snippet). `total` says if there are more. |
 | `duplicate_artifact` | Copy the latest files and assets into a new private artifact. |
 | `delete_artifact` | Move an artifact to Trash (restorable for 30 days). |
 | `list_projects` | List projects with descriptions and counts. |
@@ -126,8 +128,8 @@ Endpoint: `POST /mcp` (Streamable HTTP JSON-RPC 2.0). For stdio-only harnesses, 
 | `project_files` | `list`, `get`, `put`, or `delete` files shared across a project as `@project/<path>`. |
 | `undelete_artifact` | Take an artifact back out of Trash. |
 | `restore_revision` | Restore a previous version into a new head revision and sync live editors. |
-| `get_diff` | Compact unified diff (`fromVersion`, `toVersion`, `additions`, `deletions`, `changedFiles`, `unified`). Defaults to latest agent revision → latest live state. |
-| `read_feedback` | Compact bundle of open comments/pinned threads, unified human edit diff, recent dispatches, and `formattedMarkdown`. |
+| `get_diff` | Compact unified diff (`fromVersion`, `toVersion`, `additions`, `deletions`, `changedFiles`, `unified`), of one file with `filePath`. By default what people changed since the last version of an agent. |
+| `read_feedback` | Open comments and pinned threads, how much people changed since the last version of an agent (`null` if nothing), recent dispatches, and all of it as `formattedMarkdown`. |
 | `create_annotation` | Post an agent comment or question in the Comments panel without editing content. |
 | `reply_annotation` | Reply inside an existing comment/annotation thread. |
 | `resolve_annotation` | Resolve or reopen a thread with an optional final reply `note`. |

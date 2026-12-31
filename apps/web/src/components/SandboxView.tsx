@@ -19,7 +19,7 @@ import { stage, takeKeyboard } from "../lib/keyboard.js";
 import { addJump, entryKey, navigate, useLocation } from "../lib/nav.js";
 import { changePageStorage, loadPageStorage } from "../lib/pageStorage.js";
 import { lastPlace, openingPlace, placeOfStep, savePlace } from "../lib/places.js";
-import { pause } from "../lib/serverData.js";
+import { pause, whenSeen } from "../lib/serverData.js";
 import { toast, Unreachable } from "./ui.js";
 
 export interface SandboxHandle {
@@ -55,7 +55,6 @@ interface SandboxViewProps {
   topInsetPx: number;
   onInset: (topPx: number) => void;
   onShape: (floatsBar: boolean) => void;
-  onKvMutated?: () => void;
 }
 
 /** A page in a frame of its own. */
@@ -222,6 +221,11 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
     if (isHidden || (loaded.current && loaded.current.shownFiles === shownFiles && loaded.current.version === version)) return;
     let isCurrent = true;
     const load = async () => {
+      if (pagesRef.current.length > 0) {
+        await whenSeen();
+        // Somebody may be typing.
+        if (version === undefined) await pause(320);
+      }
       const { theme, saved } = latest.current;
       const isSaved = saved && shownFiles && hasSameFiles(saved.files, shownFiles);
       let wait = FIRST_RETRY_MS;
@@ -247,11 +251,9 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
         }
       }
     };
-    // Somebody may be typing.
-    const timer = setTimeout(load, pagesRef.current.length > 0 && version === undefined ? 320 : 0);
+    void load();
     return () => {
       isCurrent = false;
-      clearTimeout(timer);
     };
   }, [shownFiles, version, isHidden]);
 
@@ -348,10 +350,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
         return true;
       case "kv_request":
         answerKv(msg, artifactId, publicSlug).then(
-          (result) => {
-            post(page, { type: "kv_response", requestId: msg.requestId, ok: true, result });
-            if (msg.op === "set" || msg.op === "delete") latest.current.onKvMutated?.();
-          },
+          (result) => post(page, { type: "kv_response", requestId: msg.requestId, ok: true, result }),
           (err) => post(page, { type: "kv_response", requestId: msg.requestId, ok: false, error: String(err?.message ?? err) })
         );
         return true;

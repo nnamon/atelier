@@ -90,7 +90,7 @@ window.atelier = {
     files: CFG.projectFiles,
     url(path) {
       const clean = String(path || "").replace(/^(@project\/|\.?\/)/, "");
-      return CFG.projectFiles[clean] || "";
+      return (Object.hasOwn(CFG.projectFiles, clean) ? CFG.projectFiles[clean] : findFile(`@project/${clean}`)?.url) || "";
     }
   },
   storage: {

@@ -299,6 +299,16 @@ afterPage("submit", (e) => {
   else e.preventDefault();
 });
 
+// Where nothing takes a file that is dropped, a browser opens it in place of the whole tab.
+for (const type of ["dragover", "drop"]) {
+  afterPage(type, (e) => {
+    const isField = e.target.closest?.("input, [contenteditable]:not([contenteditable='false'])");
+    if (isField || !e.dataTransfer?.types.includes("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "none";
+  });
+}
+
 // ---------- Keys ----------
 
 let hasOwnKeys = false;

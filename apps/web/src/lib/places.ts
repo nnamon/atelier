@@ -45,18 +45,26 @@ export const lastPlace = <T>(subject: string) => places.get(subject) as T | unde
 export const openingPlace = <T>(subject: string) =>
   placeOfStep<T>(subject) ?? (window.location.hash ? undefined : lastPlace<T>(subject));
 
-/** The slide somebody is on in a deck. */
-export function useSlide(deck: string): [index: number, setIndex: (index: number) => void] {
-  const subject = `slide:${deck}`;
+function useSavePlace<T>(subject: string): (place: T) => void {
   const [, render] = useReducer((n: number) => n + 1, 0);
-  const setIndex = useCallback(
-    (index: number) => {
-      savePlace(subject, index);
+  return useCallback(
+    (place: T) => {
+      savePlace(subject, place);
       render();
     },
     [subject]
   );
-  return [openingPlace<number>(subject) ?? 0, setIndex];
+}
+
+/** The slide somebody is on in a deck. */
+export function useSlide(deck: string): [index: number, setIndex: (index: number) => void] {
+  const subject = `slide:${deck}`;
+  return [openingPlace<number>(subject) ?? 0, useSavePlace(subject)];
+}
+
+/** `useState` for something like a search, which Back and a reload return to. */
+export function useStepState<T>(subject: string, initial: T): [T, (next: T) => void] {
+  return [placeOfStep<T>(subject) ?? initial, useSavePlace(subject)];
 }
 
 /**

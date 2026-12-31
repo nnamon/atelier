@@ -19,19 +19,6 @@ export function saveError(c: Context, err: unknown) {
     : apiError(c, 400, "BAD_REQUEST", describeError(err));
 }
 
-/** The `file` parts of a multipart form. */
-export function uploadedFiles(form: FormData): File[] {
-  return form.getAll("file").filter((f): f is File => f instanceof File);
-}
-
-export async function uploadBytes(file: File): Promise<Uint8Array> {
-  // Some Bun versions (seen in 1.2.15) lose the name and contents of files that start with a zero byte (ICO, MP4, TTF).
-  if (!file.name && file.size === 0) {
-    throw new Error("A file arrived empty and unnamed. Update Bun, or send it as JSON with `base64`.");
-  }
-  return new Uint8Array(await file.arrayBuffer());
-}
-
 export function zodError(c: Context, err: ZodError) {
   const messages = err.issues.map(({ path, message }) => [path.join("."), message].filter(Boolean).join(": "));
   return apiError(c, 400, "VALIDATION_ERROR", messages.slice(0, 5).join("; "), err.flatten());

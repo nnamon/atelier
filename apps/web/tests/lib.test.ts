@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { RevisionSummary } from "@atelier/shared";
 import { markdownReference, uniqueFilename } from "../src/lib/fileDrop.js";
+import { byName } from "../src/lib/format.js";
 import { groupRevisions } from "../src/lib/revisions.js";
 
 test("groupRevisions folds one author's autosaves and splits on author change or a long pause", () => {
@@ -16,6 +17,12 @@ test("groupRevisions folds one author's autosaves and splits on author change or
   ]);
   expect(groups.map((g) => g.map((r) => r.version))).toEqual([[6, 5], [4], [3], [2, 1]]);
   expect(groupRevisions([])).toEqual([]);
+});
+
+test("byName takes numbers for what they are", () => {
+  const files = ["p10.png", "b.png", "p2.png", "Intro.mp3", "ä.png"].map((path) => ({ path }));
+  expect(byName(files, (file) => file.path).map((file) => file.path)).toEqual(["ä.png", "b.png", "Intro.mp3", "p2.png", "p10.png"]);
+  expect(files[0]!.path).toBe("p10.png");
 });
 
 test("uniqueFilename never overwrites an existing asset", () => {

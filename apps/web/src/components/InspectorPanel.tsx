@@ -1,11 +1,11 @@
-import React, { useEffect, useRef, useState } from "react";
-import type {
-  AnnotationAnchor,
-  AnnotationThread,
-  ArtifactDetail,
-  KvEntry,
-  PresenceActor,
-  TreeDiff,
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  formatBytes,
+  type AnnotationAnchor,
+  type AnnotationThread,
+  type ArtifactDetail,
+  type PresenceActor,
+  type VersionDiff,
 } from "@atelier/shared";
 import {
   Check,
@@ -24,10 +24,13 @@ import { colorForAuthor } from "../lib/actor.js";
 import { copyText } from "../lib/clipboard.js";
 import { commentDraft, useDraft } from "../lib/drafts.js";
 import { markdownReference } from "../lib/fileDrop.js";
-import { formatBytes, KIND_LABEL, MOD, relativeTime } from "../lib/format.js";
+import { byName, errorMessage, KIND_LABEL, MOD, plural, relativeTime } from "../lib/format.js";
 import { Link, projectPath, studioPath } from "../lib/nav.js";
+import { openOverlay } from "../lib/overlays.js";
+import { droppedFiles, hasFiles, localFiles, uploadAll, type LocalFile } from "../lib/uploads.js";
 import { toast } from "./ui.js";
 import { HistoryList } from "./studio/HistoryList.js";
+import { StoredData } from "./studio/StoredData.js";
 
 export type InspectorTab = "comments" | "history" | "assets" | "kv" | "export";
 
@@ -35,8 +38,8 @@ interface InspectorPanelProps {
   artifact: ArtifactDetail;
   annotations: AnnotationThread[];
   pinNumbers: Map<string, number>;
-  diff: { fromVersion: number; toVersion: number; diff: TreeDiff } | null;
-  kv: KvEntry[];
+  diff: VersionDiff | null;
+  storedChanges: number;
   presence: PresenceActor[];
   localActorLabel?: string;
   activeTab: InspectorTab;
@@ -63,7 +66,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   annotations,
   pinNumbers,
   diff,
-  kv,
+  storedChanges,
   presence,
   localActorLabel = "You",
   activeTab,
@@ -91,9 +94,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [dispatchSummary, setDispatchSummary] = useDraft(`note:${artifact.id}`, "");
   const [busy, setBusy] = useState(false);
-
-  const [kvKey, setKvKey] = useState("");
-  const [kvVal, setKvVal] = useState("");
 
   const annotationsRef = useRef(annotations);
   annotationsRef.current = annotations;
@@ -225,39 +225,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     }
   };
 
-  const handleAssetUpload = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+  const assets = useMemo(() => byName(artifact.assets, (asset) => asset.filename), [artifact.assets]);
+  const sharedFiles = useMemo(() => byName(artifact.projectFiles, (file) => file.path), [artifact.projectFiles]);
+  const handleAssetUpload = async (files: LocalFile[]) => {
+    if (files.length === 0) return;
     setBusy(true);
-    try {
-      for (const file of Array.from(files)) {
-        await api.uploadAsset(artifact.id, file);
-      }
-      flash(`Uploaded ${files.length} asset${files.length > 1 ? "s" : ""}`);
-      onRefresh();
-    } catch (err) {
-      flash(err instanceof Error ? err.message : "Upload failed", "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleAddKv = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!kvKey.trim()) return;
-    let parsed: unknown = kvVal;
-    try {
-      parsed = JSON.parse(kvVal);
-    } catch {
-      parsed = kvVal;
-    }
-    try {
-      await api.setKv(artifact.id, kvKey.trim(), parsed);
-      setKvKey("");
-      setKvVal("");
-      onRefresh();
-    } catch (err) {
-      flash(err instanceof Error ? err.message : "Failed to save KV entry", "error");
-    }
+    const { length } = await uploadAll(files, (file, path) => api.uploadAsset(artifact.id, file, path));
+    setBusy(false);
+    if (length > 0) flash(`Added ${plural(length, "file")}`);
+    onRefresh();
   };
 
   const agentActive = presence.find((p) => p.actorType === "agent");
@@ -644,27 +620,44 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       {/* TAB 3: BINARY ASSETS */}
       {activeTab === "assets" && (
         <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-3">
-          <label className="border border-dashed border-[var(--border)] hover:border-[var(--fg)] p-4 text-center cursor-pointer flex flex-col items-center gap-1.5">
+          <label
+            onDragOver={(e) => hasFiles(e) && e.preventDefault()}
+            onDrop={(e) => {
+              if (!hasFiles(e)) return;
+              e.preventDefault();
+              void droppedFiles(e.dataTransfer).then(handleAssetUpload);
+            }}
+            className="border border-dashed border-[var(--border)] hover:border-[var(--fg)] p-4 text-center cursor-pointer flex flex-col items-center gap-1.5"
+          >
             <Upload size={16} className="text-[var(--fg-muted)]" />
             <span className="text-[12.5px] font-semibold">Upload files for this artifact</span>
             <input
               type="file"
               multiple
               className="hidden"
-              onChange={(e) => handleAssetUpload(e.target.files)}
+              onClick={(e) => (e.currentTarget.value = "")}
+              onChange={(e) => void handleAssetUpload(localFiles(e.target.files!))}
             />
           </label>
 
-          {artifact.assets.length === 0 ? (
+          {assets.length === 0 ? (
             <div className="text-[11.5px] text-[var(--fg-muted)] text-center py-4">
               No files yet. Images, audio, 3D models, and data all work.
             </div>
           ) : (
             <div className="divide-y divide-[var(--border-subtle)] border border-[var(--border)]">
-              {artifact.assets.map((asset) => (
+              {assets.map((asset) => (
                 <div key={asset.id} className="p-2.5 flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="mono text-[11px] font-semibold truncate">{asset.filename}</div>
+                    <a
+                      href={asset.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={asset.filename}
+                      className="mono text-[11px] font-semibold block truncate text-inherit no-underline hover:underline"
+                    >
+                      {asset.filename}
+                    </a>
                     <div className="mono text-[11px] text-[var(--fg-muted)]">
                       {formatBytes(asset.byteSize)} · {asset.mimeType}
                     </div>
@@ -686,16 +679,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={async () => {
-                        try {
-                          await api.deleteAsset(asset.id);
-                          onRefresh();
-                        } catch (err) {
-                          flash(err instanceof Error ? err.message : "Delete failed", "error");
-                        }
-                      }}
+                      onClick={() =>
+                        openOverlay({
+                          type: "confirm",
+                          title: "Delete file?",
+                          body: `This artifact will stop finding ${asset.filename}. This can't be undone.`,
+                          confirmLabel: "Delete",
+                          onConfirm: async () => {
+                            try {
+                              await api.deleteAsset(asset.id);
+                            } catch (err) {
+                              flash(errorMessage(err, "Could not delete the file"), "error");
+                            }
+                            onRefresh();
+                          },
+                        })
+                      }
                       className="sp-btn sp-btn-ghost !p-1.5 hover:!text-[var(--danger)]"
-                      title="Delete asset"
+                      title="Delete file"
                     >
                       <Trash2 size={11} />
                     </button>
@@ -713,13 +714,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   Manage
                 </Link>
               </div>
-              {artifact.projectFiles.length === 0 ? (
+              {sharedFiles.length === 0 ? (
                 <p className="m-0 text-[12px] text-[var(--fg-muted)]">
                   Upload files on the project page to use them from every artifact in it.
                 </p>
               ) : (
                 <div className="divide-y divide-[var(--border-subtle)] border border-[var(--border)]">
-                  {artifact.projectFiles.map((f) => (
+                  {sharedFiles.map((f) => (
                     <div key={f.id} className="p-2.5 flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="text-[12px] font-semibold truncate">{f.path}</div>
@@ -747,61 +748,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </div>
       )}
 
-      {/* TAB 4: ARTIFACT-SCOPED KV */}
-      {activeTab === "kv" && (
-        <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-3">
-          <form onSubmit={handleAddKv} className="flex flex-col gap-1.5">
-            <input
-              value={kvKey}
-              onChange={(e) => setKvKey(e.target.value)}
-              placeholder="key (e.g. state)"
-              className="sp-input !py-1.5 mono text-[16px] md:text-[11px]"
-            />
-            <input
-              value={kvVal}
-              onChange={(e) => setKvVal(e.target.value)}
-              placeholder='JSON or string value (e.g. {"count":1})'
-              className="sp-input !py-1.5 mono text-[16px] md:text-[11px]"
-            />
-            <button type="submit" className="sp-btn sp-btn-solid !py-1.5">
-              Save entry
-            </button>
-          </form>
-
-          {kv.length === 0 ? (
-            <div className="text-[11.5px] text-[var(--fg-muted)] text-center py-4">
-              Nothing stored. Apps save state here with <code className="mono">window.atelier.storage</code>.
-            </div>
-          ) : (
-            <div className="divide-y divide-[var(--border-subtle)] border border-[var(--border)]">
-              {kv.map((entry) => (
-                <div key={entry.key} className="p-2.5 flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="mono text-[11px] font-semibold">{entry.key}</div>
-                    <pre className="mono text-[11px] text-[var(--fg-muted)] whitespace-pre-wrap break-all mt-0.5">
-                      {JSON.stringify(entry.value)}
-                    </pre>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await api.deleteKv(artifact.id, entry.key);
-                        onRefresh();
-                      } catch (err) {
-                        flash(err instanceof Error ? err.message : "Delete failed", "error");
-                      }
-                    }}
-                    className="text-[var(--fg-muted)] hover:text-[var(--danger)] cursor-pointer"
-                  >
-                    <Trash2 size={11} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+      {/* TAB 4: STORED DATA */}
+      {activeTab === "kv" && <StoredData artifactId={artifact.id} changes={storedChanges} />}
 
       {/* TAB 5: EXPORTS */}
       {activeTab === "export" && (

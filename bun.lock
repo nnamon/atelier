@@ -11,20 +11,22 @@
     },
     "apps/server": {
       "name": "@atelier/server",
-      "version": "0.5.0",
+      "version": "0.7.0",
       "dependencies": {
         "@atelier/shared": "workspace:*",
         "@modelcontextprotocol/sdk": "^1.12.1",
         "esbuild": "^0.25.4",
-        "fflate": "^0.8.2",
         "hono": "^4.7.10",
         "yjs": "^13.6.24",
         "zod": "^3.24.2",
       },
+      "devDependencies": {
+        "fflate": "^0.8.2",
+      },
     },
     "apps/web": {
       "name": "@atelier/web",
-      "version": "0.5.0",
+      "version": "0.7.0",
       "dependencies": {
         "@atelier/shared": "workspace:*",
         "@codemirror/lang-css": "^6.3.1",
@@ -64,7 +66,7 @@
     },
     "packages/shared": {
       "name": "@atelier/shared",
-      "version": "0.5.0",
+      "version": "0.7.0",
       "dependencies": {
         "zod": "^3.24.2",
       },

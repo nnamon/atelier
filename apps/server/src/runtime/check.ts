@@ -1,4 +1,4 @@
-import { findFile, leadsElsewhere, type ArtifactDetail } from "@atelier/shared";
+import { findFile, leadsElsewhere, looseName, type ArtifactDetail } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
 import type { AtelierRepository } from "../db/repository.js";
 import type { SourceFiles } from "./bundler.js";
@@ -14,6 +14,10 @@ export interface ArtifactProblems {
 }
 
 const MAX_WARNINGS = 12;
+/**
+ * The patterns used with this must not search the rest of a text again and again for the end of something that is never
+ * closed: everybody waits while the server does that.
+ */
 const matches = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].map((m) => m[1]!);
 const hostOf = (address: string) => address.replace(/^(?:https?:)?\/\//i, "").replace(/[/?#].*$/s, "").toLowerCase();
 /** Built at runtime (`${name}`, `{{name}}`), so it cannot be checked. */
@@ -52,7 +56,7 @@ async function findWarnings(artifact: ArtifactDetail, files: SourceFiles, config
   const { [artifact.entryFile]: main = "", ...others } = artifact.files;
   const isPage = artifact.kind === "html" || artifact.kind === "svg";
   const names = { ...others, ...files.urls };
-  const shared = new Set(artifact.projectFiles.flatMap((f) => [f.path, f.path.replace(/\.[^./]+$/, "")]));
+  const shared = new Set(artifact.projectFiles.flatMap((f) => [f.path, f.path.replace(/\.[^./]+$/, "")]).map(looseName));
   const missing = new Set<string>();
   const problems = new Set<string>();
   const blocked = new Set<string>();
@@ -75,19 +79,19 @@ async function findWarnings(artifact: ArtifactDetail, files: SourceFiles, config
   page.problems.forEach((problem) => problems.add(problem));
   if (isPage) {
     page.missingIn(main).forEach((address) => missing.add(address));
-    const markup = main.replace(/<!--[\s\S]*?-->/g, "");
-    scripts = [...scripts, ...matches(markup, /<script\b[^>]*>([\s\S]*?)<\/script/gi)];
+    const markup = main.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+    scripts = [...scripts, ...matches(markup, /<script\b[^>]*(?:>|$)([\s\S]*?)(?:<\/script|$)/gi)];
 
-    for (const address of matches(markup.replace(/<script\b[\s\S]*?<\/script/gi, ""), /<a\b[^>]*?\shref\s*=\s*["']([^"']+)["']/gi)) {
+    for (const address of matches(markup.replace(/<script\b[\s\S]*?(?:<\/script|$)/gi, ""), /<a\b[^<>]*?\shref\s*=\s*["']([^"']+)["']/gi)) {
       const target = address.replace(/[?#].*$/, "").replace(/^\.\//, "");
       if (leadsElsewhere(address) || !/\.html?$/i.test(target) || target === artifact.entryFile) continue;
       problems.add(
         `The link to "${address}" will not work: an artifact is one page. Make that page an artifact of its own and link to /a/<its slug>.`
       );
     }
-    matches(markup, /<(?:script|iframe)\b[^>]*?\ssrc\s*=\s*["']((?:https?:)?\/\/[^"']+)["']/gi).forEach(lookAtSite);
-    matches(markup, /<link\b(?=[^>]*stylesheet)[^>]*?\shref\s*=\s*["']((?:https?:)?\/\/[^"']+)["']/gi).forEach(lookAtSite);
-    for (const text of matches(markup, /<script\b[^>]*\bimportmap\b[^>]*>([\s\S]*?)<\/script/gi)) {
+    matches(markup, /<(?:script|iframe)\b[^<>]*?\ssrc\s*=\s*["']((?:https?:)?\/\/[^"']+)["']/gi).forEach(lookAtSite);
+    matches(markup, /<link\b(?=[^<>]*stylesheet)[^<>]*?\shref\s*=\s*["']((?:https?:)?\/\/[^"']+)["']/gi).forEach(lookAtSite);
+    for (const text of matches(markup, /<script\b[^<>]*\bimportmap\b[^<>]*>([\s\S]*?)(?:<\/script|$)/gi)) {
       matches(text, /:\s*"(https?:\/\/[^"]+)"/g).forEach(lookAtSite);
     }
     for (const text of [main, ...Object.values(others)]) {
@@ -98,14 +102,14 @@ async function findWarnings(artifact: ArtifactDetail, files: SourceFiles, config
     for (const [path, text] of Object.entries(artifact.files)) {
       if (!/\.mdx?$/i.test(path)) continue;
       const prose = text.replace(/^(```|~~~)[\s\S]*?^\1/gm, "").replace(/`[^`\n]*`/g, "");
-      matches(prose, /!\[[^\]\n]*\]\(<?([^)\s>]+)/g).forEach(look);
+      matches(prose, /!\[[^[\]\n]*\]\(<?([^)\s>]+)/g).forEach(look);
     }
   }
 
   const missingAssets = new Set<string>();
   for (const text of scripts) {
     matches(text, /\b(?:fetch|importScripts)\(\s*["'`](https?:\/\/[^"'`]+)["'`]/g).forEach(lookAtSite);
-    matches(text, /\b(?:from|import)\s*\(?\s*["'](https?:\/\/[^"']+)["']/g).forEach(lookAtSite);
+    matches(text, /\b(?:from|import)\s*(?:\(\s*)?["'](https?:\/\/[^"']+)["']/g).forEach(lookAtSite);
     matches(text, /\b(?:fetch|new\s+(?:Worker|Audio))\(\s*["'`]([^"'`]+)["'`]/g).forEach(look);
     matches(text, /\bimport(?:Scripts)?\(\s*["'`](\.{0,2}\/[^"'`]+)["'`]/g).forEach(look);
     matches(text, /\.open\(\s*["'`]GET["'`]\s*,\s*["'`]([^"'`]+)["'`]/gi).forEach(look);
@@ -114,7 +118,7 @@ async function findWarnings(artifact: ArtifactDetail, files: SourceFiles, config
     }
     for (const name of matches(text, /\bproject\.url\(\s*["']([^"']+)["']\s*\)/g)) {
       const path = name.replace(/^(@project\/|\.?\/)/, "");
-      if (!shared.has(path)) missing.add(`@project/${path}`);
+      if (!shared.has(looseName(path))) missing.add(`@project/${path}`);
     }
   }
 

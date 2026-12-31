@@ -1,44 +1,18 @@
-import { extname } from "node:path";
+const UNKNOWN = "application/octet-stream";
 
-const MIME_BY_EXT: Record<string, string> = {
-  ".glb": "model/gltf-binary",
-  ".gltf": "model/gltf+json",
-  ".obj": "text/plain",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".svg": "image/svg+xml",
-  ".json": "application/json",
-  ".geojson": "application/json",
-  ".csv": "text/csv",
-  ".tsv": "text/tab-separated-values",
-  ".txt": "text/plain",
-  ".md": "text/markdown",
-  ".html": "text/html",
-  ".htm": "text/html",
-  ".css": "text/css",
-  ".js": "text/javascript",
-  ".mjs": "text/javascript",
-  ".xml": "text/xml",
-  ".vtt": "text/vtt",
-  ".avif": "image/avif",
-  ".mp3": "audio/mpeg",
-  ".wav": "audio/wav",
-  ".mp4": "video/mp4",
-  ".webm": "video/webm",
-  ".pdf": "application/pdf",
-  ".wasm": "application/wasm",
-  ".woff2": "font/woff2",
-  ".woff": "font/woff",
-  ".ttf": "font/ttf",
-};
-
+/**
+ * Goes by the name if it can. What a browser or a program says depends on the computer it runs on: with Excel installed,
+ * a CSV file is `application/vnd.ms-excel`.
+ */
 export function inferMimeFromFilename(filename: string, provided?: string): string {
-  const clean = provided?.toLowerCase().split(";")[0]?.trim();
-  if (clean && clean !== "application/octet-stream") return clean;
-  const ext = extname(filename).toLowerCase();
-  return MIME_BY_EXT[ext] ?? clean ?? "application/octet-stream";
+  const known = Bun.file(filename).type.split(";")[0]!;
+  return known !== UNKNOWN ? known : (provided?.match(/^\s*([\w.+-]+\/[\w.+-]+)/)?.[1]!.toLowerCase() ?? UNKNOWN);
 }
 
+/** For a file that is text. Browsers would download most of the types for programs, such as `application/toml`. */
+export function textType(filename: string): string {
+  const type = inferMimeFromFilename(filename, "text/plain");
+  // Officially `.rs` is some kind of XML.
+  const isKnown = !type.startsWith("application/") || (/[/+](json|xml)$/.test(type) && !/\.rs$/i.test(filename));
+  return isKnown ? type : "text/plain";
+}

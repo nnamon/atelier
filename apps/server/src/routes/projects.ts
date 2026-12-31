@@ -6,8 +6,10 @@ import { ConflictError, describeError } from "../db/errors.js";
 import type { AtelierRepository } from "../db/repository.js";
 import type { ArtifactEventBus } from "../collab/events.js";
 import type { CollabHub } from "../collab/rooms.js";
-import { rawFileResponse, readZip } from "./uploads.js";
-import { apiError, saveError, uploadBytes, uploadedFiles, zodError } from "./http.js";
+import { readZip } from "../zip.js";
+import { apiError, saveError, zodError } from "./http.js";
+import { serveFile } from "./serve.js";
+import { readForm } from "./uploads.js";
 
 /** `/api/projects/*`. Mounted behind owner auth by the main router. */
 export function createProjectRouter(
@@ -77,6 +79,8 @@ export function createProjectRouter(
       } catch (err) {
         failed.push({ path, error: describeError(err) });
       }
+      // There can be thousands, and others are waiting.
+      await new Promise(setImmediate);
     }
     if (files.length > 0) notifyFilesChanged(slug);
     if (failed.length > 0) {
@@ -89,38 +93,26 @@ export function createProjectRouter(
   const under = (prefix: string | undefined, path: string) =>
     [(prefix ?? "").trim().replace(/\/+$/, ""), path].filter(Boolean).join("/");
 
-  const tooLarge = (c: Context) =>
-    Number(c.req.header("content-length") ?? 0) > config.maxAssetBytes * 1.4
-      ? apiError(c, 413, "TOO_LARGE", "Upload is too large; send fewer files at once")
-      : null;
-
   /** Uploads create the project when needed, as the MCP tool and `create_artifact` do. */
   router.post("/:slug/files", async (c) => {
-    const refused = tooLarge(c);
-    if (refused) return refused;
     const contentType = c.req.header("content-type") ?? "";
     try {
       if (contentType.includes("multipart/form-data")) {
-        const form = await c.req.formData();
-        const text = (name: string) => {
-          const value = form.get(name);
-          return typeof value === "string" ? value.trim() : "";
-        };
-        const uploads = uploadedFiles(form);
-        if (uploads.length === 0) return apiError(c, 400, "BAD_REQUEST", "Expected multipart field `file`");
-        const path = text("path");
-        if (path && uploads.length > 1) {
+        const { fields, files } = await readForm(c);
+        if (files.length === 0) return apiError(c, 400, "BAD_REQUEST", "Expected multipart field `file`");
+        const path = fields.path?.trim();
+        if (path && files.length > 1) {
           return apiError(c, 400, "BAD_REQUEST", "`path` names a single file; use `prefix` for several");
         }
         return await storeUploads(
           c,
           projects.ensure(c.req.param("slug")),
-          uploads.map((file) => ({
-            path: path || under(text("prefix"), file.name || "file.bin"),
-            mimeType: file.type || undefined,
-            bytes: () => uploadBytes(file),
+          files.map(({ name, mimeType, bytes }) => ({
+            path: path || under(fields.prefix, name || "file.bin"),
+            mimeType,
+            bytes: () => bytes,
           })),
-          text("authorLabel").slice(0, 80) || "You"
+          fields.authorLabel?.trim().slice(0, 80) || "You"
         );
       }
       if (contentType.includes("application/zip")) {
@@ -129,7 +121,7 @@ export function createProjectRouter(
         return await storeUploads(
           c,
           projects.ensure(c.req.param("slug")),
-          entries.map((e) => ({ path: under(c.req.query("prefix"), e.path), bytes: () => e.bytes })),
+          entries.map(({ path, bytes }) => ({ path: under(c.req.query("prefix"), path), bytes })),
           (c.req.query("authorLabel") ?? "Agent").slice(0, 80)
         );
       }
@@ -155,8 +147,6 @@ export function createProjectRouter(
 
   /** `curl -T logo.png …/files/brand/`: stores one file from the raw request body. */
   router.put("/:slug/files/:path{.+}", async (c) => {
-    const refused = tooLarge(c);
-    if (refused) return refused;
     const bytes = new Uint8Array(await c.req.arrayBuffer());
     try {
       return await storeUploads(
@@ -171,9 +161,8 @@ export function createProjectRouter(
   });
 
   router.get("/:slug/files/:path{.+}", (c) => {
-    const found = projects.readFile(c.req.param("slug"), c.req.param("path"));
-    if (!found) return apiError(c, 404, "NOT_FOUND", "File not found");
-    return rawFileResponse(found.file.path, found.file.mimeType, found.bytes);
+    const file = projects.findFile(c.req.param("slug"), c.req.param("path"));
+    return file ? serveFile(c, file, "private, no-cache", false) : apiError(c, 404, "NOT_FOUND", "File not found");
   });
 
   router.delete("/:slug/files/:path{.+}", (c) => {

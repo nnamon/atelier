@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   diffInlineTokens,
   pairDiffLines,
@@ -40,6 +41,9 @@ interface RevisionDiffViewProps {
 
 type DiffScope = "full" | "changes";
 type DiffRenderMode = "quip" | "raw";
+
+/** Drawing more lines than this takes a browser seconds. */
+const LINES_AT_ONCE = 20_000;
 
 interface HunkSection {
   kind: "changed" | "collapsed";
@@ -320,6 +324,20 @@ function buildSections(
   return { sections, changeCount: hunkCount };
 }
 
+const drawnLines = (section: HunkSection) => (section.kind === "collapsed" ? 1 : section.rows.length);
+
+/** As many sections as have so many lines. The last one may be cut. */
+function firstSections(sections: HunkSection[], maxLines: number): HunkSection[] {
+  const out: HunkSection[] = [];
+  let room = maxLines;
+  for (const section of sections) {
+    if (room <= 0) break;
+    out.push(drawnLines(section) > room ? { ...section, rows: section.rows.slice(0, room) } : section);
+    room -= drawnLines(section);
+  }
+  return out;
+}
+
 /** Precompute whether each row index lies inside a fenced code block (```). */
 function computeCodeFenceMask(rows: PairedDiffRow[]): boolean[] {
   const mask: boolean[] = new Array(rows.length).fill(false);
@@ -360,6 +378,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
   const [renderMode, setRenderMode] = useState<DiffRenderMode>("quip");
   const [activeHunk, setActiveHunk] = useState<number>(0);
   const [expandedBlocks, setExpandedBlocks] = useState<Set<number>>(() => new Set());
+  const [maxLines, setMaxLines] = useState(LINES_AT_ONCE);
   const [restoring, setRestoring] = useState(false);
 
   const hunkRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -421,8 +440,21 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
     [pairedRows, scope, expandedBlocks]
   );
 
+  const drawnSections = useMemo(() => firstSections(sections, maxLines), [sections, maxLines]);
+  const lineCount = useMemo(() => sections.reduce((sum, section) => sum + drawnLines(section), 0), [sections]);
+  const moreLines = lineCount > maxLines && (
+    <button
+      type="button"
+      onClick={() => setMaxLines(maxLines + LINES_AT_ONCE)}
+      className="sp-btn sp-btn-ghost sp-btn-lg mx-auto my-6 !flex"
+    >
+      Show more ({(lineCount - maxLines).toLocaleString()} lines left)
+    </button>
+  );
+
   // Reset expansions & jump to Change #1 whenever comparison range or file changes
   useEffect(() => {
+    setMaxLines(LINES_AT_ONCE);
     setExpandedBlocks(new Set());
     setActiveHunk(0);
     hunkRefs.current.clear();
@@ -443,6 +475,11 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
     if (changeCount === 0) return;
     const wrapped = ((nextIdx % changeCount) + changeCount) % changeCount;
     setActiveHunk(wrapped);
+    if (!hunkRefs.current.has(wrapped)) {
+      const upTo = sections.findIndex((section) => section.hunkIndex === wrapped);
+      const linesBefore = sections.slice(0, upTo).reduce((sum, section) => sum + drawnLines(section), 0);
+      flushSync(() => setMaxLines(linesBefore + LINES_AT_ONCE));
+    }
     const node = hunkRefs.current.get(wrapped);
     if (node) {
       node.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1116,7 +1153,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
               )}
             </div>
 
-            {sections.map((sec) => {
+            {drawnSections.map((sec) => {
               if (sec.kind === "collapsed") {
                 return (
                   <button
@@ -1158,6 +1195,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
                 </div>
               );
             })}
+            {moreLines}
           </article>
         ) : (
           <div className="max-w-5xl mx-auto px-2 sm:px-6 py-4 pb-20">
@@ -1173,7 +1211,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
                 </span>
               </div>
 
-              {sections.map((sec) => {
+              {drawnSections.map((sec) => {
                 if (sec.kind === "collapsed") {
                   return (
                     <button
@@ -1216,6 +1254,7 @@ export const RevisionDiffView: React.FC<RevisionDiffViewProps> = ({
                 );
               })}
             </div>
+            {moreLines}
           </div>
         )}
       </div>

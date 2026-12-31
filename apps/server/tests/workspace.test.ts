@@ -149,9 +149,31 @@ describe("projects", () => {
     expect(usedBy("![](@project/data/a.json.bak)")).toEqual(["data/a.json.bak"]);
     expect(usedBy(`<img src="@project/img/my%20logo.png">`)).toEqual(["img/my logo.png"]);
     expect(usedBy("atelier.project.url('img/my logo.png')")).toEqual(["img/my logo.png"]);
+    expect(usedBy("atelier.project.url('IMG/My Logo.png')")).toEqual(["img/my logo.png"]);
     // It imports another, without saying which kind of file that is.
     expect(usedBy(`import { a } from "@project/lib/util"`)).toEqual(["lib/deep/more.ts", "lib/util.ts"]);
     expect(usedBy(`const text = "data/a.json"; import "./deep/more"`)).toEqual([]);
+  });
+
+  it("finds one whatever way its name is written", () => {
+    const paths = ["Größe & Maß.PNG".normalize("NFD"), "constructor", "lib/Util.ts"];
+    const usedBy = (text: string) => [...referencedProjectPaths({ "index.html": text }, paths, { "lib/Util.ts": "" })];
+    for (const name of ["Größe & Maß.PNG", "größe & maß.png", "Größe &amp; Maß.png", encodeURIComponent("Größe & Maß.png")]) {
+      expect(usedBy(`<img src="@project/${name}">`)).toEqual([paths[0]!]);
+    }
+    expect(usedBy(`<a href="@project/constructor">`)).toEqual(["constructor"]);
+    expect(usedBy(`import "@project/lib/util"`)).toEqual(["lib/Util.ts"]);
+    expect(usedBy(`<img src="@project/toString">`)).toEqual([]);
+  });
+
+  it("serves pages of a project that has a file with a name objects have too", async () => {
+    const ctx = context();
+    ctx.repo.projects.ensure("Odd");
+    for (const path of ["constructor", "a.json"]) ctx.repo.projects.putFile("odd", path, new TextEncoder().encode("[1]"), "You");
+    const page = make(ctx, "Page", { kind: "html", project: "Odd", visibility: "public", content: `<script>fetch("@project/a.json")</script>` });
+    for (const path of [`/api/artifacts/${page.slug}/export/html`, `/api/public/artifacts/${page.slug}/sandbox`]) {
+      expect((await ctx.app.request(path)).status).toBe(200);
+    }
   });
 
   it("does so quickly in projects with a lot of data", () => {
@@ -300,6 +322,48 @@ describe("trash", () => {
     ctx.repo.trashArtifact(old.id);
     expect(make(ctx, "Second", { slug: "report" }).slug).toBe("report");
     expect(ctx.repo.untrashArtifact(old.id)!.slug).toMatch(/^report-old-/);
+  });
+
+  it("says that something is in the trash instead of that it doesn't exist", async () => {
+    const ctx = context();
+    make(ctx, "Report", { slug: "report" });
+    ctx.repo.trashArtifact("report");
+    for (const [method, path] of [["GET", ""], ["PATCH", ""], ["GET", "/files/index.md"], ["GET", "/annotations"]] as const) {
+      const { status, body } = await api(ctx, method, `/api/artifacts/report${path}`, method === "PATCH" ? { content: "x" } : undefined);
+      expect([status, body.code]).toEqual([404, "IN_TRASH"]);
+    }
+    expect((await api(ctx, "GET", "/api/artifacts/nothing")).body.code).toBe("NOT_FOUND");
+    expect((await api(ctx, "GET", "/api/public/artifacts/report")).body.code).toBe("NOT_FOUND");
+    expect((await api(ctx, "POST", "/api/artifacts/report/untrash")).body.artifact.slug).toBe("report");
+  });
+});
+
+describe("addresses", () => {
+  it("finds an artifact by its slug in any case", async () => {
+    const ctx = context();
+    const { body } = await api(ctx, "POST", "/api/artifacts", { title: "Q3", slug: "Q3-Report", content: "x", visibility: "public" });
+    expect(body.artifact.slug).toBe("q3-report");
+    for (const path of ["/api/artifacts/Q3-Report", "/api/artifacts/q3-report", "/api/public/artifacts/Q3-REPORT"]) {
+      expect((await api(ctx, "GET", path)).status).toBe(200);
+    }
+    expect((await api(ctx, "PATCH", "/api/artifacts/Q3-Report", { content: "y" })).body.artifact.latestVersion).toBe(2);
+  });
+
+  it("finds a project by its name, also by the one it had first", async () => {
+    const ctx = context();
+    const slug = ctx.repo.projects.ensure("Sea Birds");
+    await api(ctx, "PATCH", "/api/projects/Sea%20Birds", { name: "Waders" });
+    for (const name of ["sea-birds", "Sea%20Birds", "sea%20birds", "Waders", "WADERS"]) {
+      expect((await api(ctx, "GET", `/api/projects/${name}`)).body.project.slug).toBe(slug);
+    }
+    expect((await api(ctx, "GET", "/api/projects/Gulls")).status).toBe(404);
+  });
+
+  it("makes readable ones from names with accents", () => {
+    const ctx = context();
+    expect(make(ctx, "Résumé für Ärzte").slug).toMatch(/^resume-fur-arzte-[0-9a-f]{6}$/);
+    expect(make(ctx, "研究").slug).toMatch(/^art-[0-9a-f]{6}$/);
+    expect(ctx.repo.projects.ensure("Überblick")).toBe("uberblick");
   });
 });
 

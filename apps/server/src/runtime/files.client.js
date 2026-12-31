@@ -13,6 +13,9 @@ const FILES = new Map([
   ...Object.entries(CFG.projectFiles).map(([path, url]) => [`@project/${path}`, url]),
 ]);
 const NAMES = new Map([...FILES].map(([name, url]) => [url, name]));
+/** Macs and Windows computers ignore case, and how an accent is put together. */
+const looseName = (name) => name.normalize().toLowerCase();
+const LOOSE_NAMES = new Map([...FILES.keys()].map((name) => [looseName(name), name]));
 
 const readAttribute = Element.prototype.getAttribute;
 const nativeFetch = window.fetch;
@@ -43,7 +46,9 @@ function findFile(address) {
   const names = path.startsWith("@project/")
     ? [path]
     : [path, path.replace(/^assets\//, ""), path.replaceAll("/", "_"), path.replace(/^.*\//, "")];
-  const name = names.find((name) => FILES.has(name));
+  const name =
+    names.find((name) => FILES.has(name)) ??
+    names.map((name) => LOOSE_NAMES.get(looseName(name))).find((name) => name !== undefined);
   return name === undefined ? null : { name, url: FILES.get(name) + (/#.*$/s.exec(text)?.[0] ?? "") };
 }
 
@@ -68,8 +73,12 @@ async function save({ name, url }, as) {
 
 window.fetch = function (input, init) {
   const file = findFile(input instanceof Request ? input.url : input);
-  // It is there to be read, whatever else a request says.
-  return file ? nativeFetch(file.url, { signal: init?.signal ?? input.signal }) : nativeFetch.apply(window, arguments);
+  if (!file) return nativeFetch.apply(window, arguments);
+  // It is there to be read, whatever else a request says than which part.
+  const said = (name) => init?.[name] ?? input[name];
+  const range = new Headers(said("headers")).get("range");
+  const method = /^head$/i.test(said("method")) ? "HEAD" : "GET";
+  return nativeFetch(file.url, { method, headers: range ? { range } : {}, signal: said("signal") });
 };
 
 const openRequest = XMLHttpRequest.prototype.open;

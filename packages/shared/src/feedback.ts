@@ -1,5 +1,9 @@
 import type { AnnotationThread } from "./schemas.js";
-import type { TreeDiff } from "./diff.js";
+import { unifiedDiff, type VersionDiff } from "./diff.js";
+import { firstLines } from "./text.js";
+
+/** People's edits are usually short. A page they pasted would fill the context of the agent that reads this. */
+export const MAX_FEEDBACK_DIFF_CHARS = 20_000;
 
 export interface FormatFeedbackOptions {
   artifactId: string;
@@ -9,7 +13,8 @@ export interface FormatFeedbackOptions {
   studioUrl?: string;
   summary?: string | null;
   annotations: AnnotationThread[];
-  diff?: TreeDiff | null;
+  /** What people changed since an agent last wrote. */
+  edits?: VersionDiff | null;
 }
 
 export function formatFeedbackPrompt(opts: FormatFeedbackOptions): string {
@@ -51,17 +56,24 @@ export function formatFeedbackPrompt(opts: FormatFeedbackOptions): string {
     });
   }
 
-  if (opts.diff && opts.diff.files.length > 0) {
+  const { fromVersion, diff } = opts.edits ?? {};
+  const hasEdits = diff !== undefined && diff.files.length > 0;
+  if (hasEdits) {
+    const { additions, deletions, files } = diff;
+    const unified = unifiedDiff(files);
+    const shown = firstLines(unified, MAX_FEEDBACK_DIFF_CHARS);
+    const count = `${files.length} file${files.length === 1 ? "" : "s"}`;
     lines.push("");
-    lines.push(
-      `## Direct Human Edits (+${opts.diff.additions} -${opts.diff.deletions} across ${opts.diff.files.length} file${opts.diff.files.length === 1 ? "" : "s"})`
-    );
+    lines.push(`## Direct Human Edits since v${fromVersion} (+${additions} -${deletions} in ${count})`);
     lines.push("```diff");
-    lines.push(opts.diff.unified);
+    lines.push(shown);
     lines.push("```");
+    if (shown.length < unified.length) {
+      lines.push(`_${unified.length - shown.length} more characters are left out. \`get_diff\` with \`filePath\` shows one file._`);
+    }
   }
 
-  if (openAnnotations.length === 0 && (!opts.diff || opts.diff.files.length === 0) && !opts.summary?.trim()) {
+  if (openAnnotations.length === 0 && !hasEdits && !opts.summary?.trim()) {
     lines.push("");
     lines.push("_No open comments or direct edits recorded yet._");
   }

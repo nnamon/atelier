@@ -28,12 +28,10 @@ export const DEFAULT_ENTRY_FILE: Record<ArtifactKind, string> = {
 };
 
 export function normalizeFilePath(raw: string): string {
-  const cleaned = raw.replace(/\\/g, "/").replace(/^\/+/, "").trim();
-  if (!cleaned || /[\0\r\n"']/.test(cleaned)) {
-    throw new Error(`Invalid file path: "${raw}"`);
-  }
-  const parts = cleaned.split("/");
-  if (parts.some((p) => p === "" || p === "." || p === "..")) {
+  // A Mac takes accents apart. What people type has them in one piece.
+  const cleaned = raw.replace(/\\/g, "/").replace(/^\/+/, "").trim().normalize();
+  const isWrong = (part: string) => ["", ".", "..", "__proto__"].includes(part);
+  if (/[\0\r\n"]|\p{Cs}/u.test(cleaned) || cleaned.split("/").some(isWrong)) {
     throw new Error(`Invalid file path: "${raw}"`);
   }
   return cleaned;

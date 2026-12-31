@@ -204,7 +204,7 @@ Exposed on the same server:
 | `delete_artifact` | Move an artifact to Trash for 30 days. |
 | `list_projects` / `manage_project` | List, create, rename, and describe projects. |
 | `project_files` | Manage files shared by every artifact in a project. |
-| `get_diff` | Return unified diff between any two revisions (defaults to latest `agent` revision vs latest `human` revision). |
+| `get_diff` | Return unified diff between any two revisions (defaults to what people changed since the latest `agent` revision). |
 | `read_feedback` | Fetch open/resolved pinned annotation threads (selectors, quotes, full human/agent reply history), pending human edits/diffs, and queued feedback dispatches. |
 | `reply_annotation` | Post an agent reply inside an existing comment/annotation thread without modifying artifact content. |
 | `resolve_annotation` | Mark an annotation thread `resolved` (or reopen it) with an optional final reply note. |
@@ -264,7 +264,7 @@ Backed by **SQLite (`bun:sqlite` + Drizzle ORM, WAL mode, foreign keys enforced)
 ## 6. Deployment, Auth & Security Posture
 
 ### Single-Container Docker Architecture
-- **Image:** Multi-stage `Dockerfile` on `oven/bun:1-slim` (builds React/Vite static UI into `dist/web`, runs unified Bun server serving UI + REST + WS + `/mcp` + `/assets`).
+- **Image:** Multi-stage `Dockerfile` on `oven/bun` (builds React/Vite static UI into `dist/web`, runs unified Bun server serving UI + REST + WS + `/mcp` + `/assets`).
 - **Persistence:** Single mounted volume `/data` containing `atelier.db` and `/data/blobs/`. Live edits are saved after 4 s idle, every 15 s while typing, and on shutdown.
 - **Backups (optional, off by default):** `ATELIER_BACKUP_DIR` turns on verified, pruned snapshots (`apps/server/src/backup/`), taken in a separate process.
 - **Local Dev Speed:** Runs identically via `docker compose up` OR native `bun run dev` on macOS (sub-second startup, zero native compilation).

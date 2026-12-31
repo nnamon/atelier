@@ -20,7 +20,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.2.15"
+          bun-version: "1.5.0"
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -32,6 +32,13 @@ jobs:
         run: bun run build
 
       - name: Run integration & unit test suite
+        run: bun test
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.2.15"
+
+      - name: Run it with the oldest Bun that will do
         run: bun test
 
   browsers:
@@ -46,7 +53,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.2.15"
+          bun-version: "1.5.0"
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -86,7 +93,7 @@ jobs:
             fi
             sleep 0.5
           done
-          curl -sf http://127.0.0.1:14173/api/health | grep -q '"version":"0.6.0"'
+          curl -sf http://127.0.0.1:14173/api/health | grep -q '"version":"0.7.0"'
           HTML=$(curl -sf http://127.0.0.1:14173/)
           echo "$HTML" | grep -q "Navuln Atelier"
           JS_PATH=$(echo "$HTML" | grep -oE '/assets/index-[^"]+\.js' | head -n1)

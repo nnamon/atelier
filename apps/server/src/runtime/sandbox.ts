@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
-import { zipSync, strToU8 } from "fflate";
 import { folderOf, normalizeFilePath, SANDBOX_STATE_MARK, type ArtifactDetail } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
 import type { PreviewWanted } from "../db/previews.js";
+import { writeZip } from "../zip.js";
 import { bundleReactFiles, type SourceFiles } from "./bundler.js";
 import { PageFiles } from "./page.js";
 
@@ -126,10 +126,10 @@ export async function renderSandboxHtml(opts: SandboxRenderOptions): Promise<{
     let html = page.html(entry);
     // Opened from disk, a page that doesn't say how it is written is read as something else by Safari.
     const injectHead = `<meta charset="UTF-8">\n${cspTag}\n${bridgeWith(page.ownFiles())}`;
-    if (/<head[^>]*>/i.test(html)) {
-      html = html.replace(/<head([^>]*)>/i, (_m, attrs: string) => `<head${attrs}>\n${injectHead}`);
-    } else if (/<html[^>]*>/i.test(html)) {
-      html = html.replace(/<html([^>]*)>/i, (_m, attrs: string) => `<html${attrs}>\n<head>${injectHead}</head>`);
+    if (/<head[^<>]*>/i.test(html)) {
+      html = html.replace(/<head([^<>]*)>/i, (_m, attrs: string) => `<head${attrs}>\n${injectHead}`);
+    } else if (/<html[^<>]*>/i.test(html)) {
+      html = html.replace(/<html([^<>]*)>/i, (_m, attrs: string) => `<html${attrs}>\n<head>${injectHead}</head>`);
     } else {
       html = `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">${injectHead}</head><body>${html}</body></html>`;
     }
@@ -330,19 +330,13 @@ export function exportArtifactZip(
   artifact: ArtifactDetail,
   binaryAssets: Array<{ filename: string; bytes: Uint8Array }> = [],
   sharedFiles: Array<{ path: string; bytes: Uint8Array }> = []
-): Uint8Array {
+): Promise<Uint8Array> {
   const entries: Record<string, Uint8Array> = {};
-  for (const [rawPath, content] of Object.entries(artifact.files)) {
-    const safePath = normalizeFilePath(rawPath);
-    entries[safePath] = strToU8(content);
+  for (const [path, content] of Object.entries(artifact.files)) entries[normalizeFilePath(path)] = Buffer.from(content);
+  for (const { filename, bytes } of binaryAssets) {
+    entries[`assets/${normalizeFilePath(filename).replace(/\//g, "_")}`] = bytes;
   }
-  for (const asset of binaryAssets) {
-    const safeName = normalizeFilePath(asset.filename).replace(/\//g, "_");
-    entries[`assets/${safeName}`] = asset.bytes;
-  }
-  for (const file of sharedFiles) {
-    entries[`@project/${normalizeFilePath(file.path)}`] = file.bytes;
-  }
+  for (const { path, bytes } of sharedFiles) entries[`@project/${normalizeFilePath(path)}`] = bytes;
   const readme = [
     `# ${artifact.title}`,
     ``,
@@ -353,8 +347,6 @@ export function exportArtifactZip(
     `- Assets: ${binaryAssets.length}`,
     `- Exported from Navuln Atelier`,
   ].join("\n");
-  if (!entries["README.md"]) {
-    entries["README.md"] = strToU8(readme);
-  }
-  return zipSync(entries, { level: 6 });
+  entries["README.md"] ??= Buffer.from(readme);
+  return writeZip(entries);
 }

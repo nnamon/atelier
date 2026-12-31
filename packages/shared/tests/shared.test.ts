@@ -4,12 +4,19 @@ import {
   computeTreeDiff,
   diffInlineTokens,
   diffLines,
+  firstLines,
   formatFeedbackPrompt,
   normalizeFilePath,
   pairDiffLines,
 } from "../src/index.js";
 
 describe("@atelier/shared", () => {
+  it("cuts a long text at the end of a line, or anywhere when there is no line end nearby", () => {
+    expect(firstLines("one\ntwo\nthree", 100)).toBe("one\ntwo\nthree");
+    expect(firstLines("one\ntwo\nthree", 9)).toBe("one\ntwo");
+    expect(firstLines("a\n" + "b".repeat(50), 20)).toBe("a\n" + "b".repeat(18));
+  });
+
   it("normalizes safe relative paths and rejects traversal/control chars", () => {
     expect(normalizeFilePath("/App.tsx")).toBe("App.tsx");
     expect(normalizeFilePath("src\\components\\Deck.tsx")).toBe("src/components/Deck.tsx");
@@ -72,11 +79,12 @@ describe("@atelier/shared", () => {
           resolvedAt: null,
         },
       ],
-      diff,
+      edits: { fromVersion: 1, toVersion: 2, diff },
     });
     expect(md).toContain("# Navuln Atelier Feedback — RFC 01");
     expect(md).toContain("> Old line");
     expect(md).toContain("Will update now");
+    expect(md).toContain("## Direct Human Edits since v1 (+3 -2 in 3 files)");
     expect(md).toContain("+New line");
   });
 

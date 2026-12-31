@@ -1,20 +1,20 @@
-import type {
-  ActivityItem,
-  AnnotationAnchor,
-  AnnotationThread,
-  ArtifactDetail,
-  ArtifactKind,
-  ArtifactSummary,
-  AssetItem,
-  BackupStatus,
-  FeedbackDispatch,
-  InboxThread,
-  KvEntry,
-  PresenceActor,
-  ProjectFile,
-  ProjectSummary,
-  TreeDiff,
-  Visibility,
+import {
+  formatBytes,
+  type ActivityItem,
+  type AnnotationAnchor,
+  type AnnotationThread,
+  type ArtifactDetail,
+  type ArtifactKind,
+  type ArtifactSummary,
+  type AssetItem,
+  type BackupStatus,
+  type FeedbackDispatch,
+  type InboxThread,
+  type KvEntry,
+  type ProjectFile,
+  type ProjectSummary,
+  type VersionDiff,
+  type Visibility,
 } from "@atelier/shared";
 
 export interface SessionInfo {
@@ -22,15 +22,14 @@ export interface SessionInfo {
   authenticated: boolean;
   publicUrl: string;
   t3DispatchConfigured: boolean;
+  /** How large an uploaded file can be. */
+  maxFileBytes: number;
   version?: string;
 }
 
-export interface ArtifactBundleResponse {
+export interface ArtifactBundle {
   artifact: ArtifactDetail;
   annotations: AnnotationThread[];
-  diff: { fromVersion: number; toVersion: number; diff: TreeDiff } | null;
-  kv: KvEntry[];
-  presence: PresenceActor[];
 }
 
 export interface PublicArtifact {
@@ -64,7 +63,8 @@ export interface SandboxPage {
 export class ApiError extends Error {
   constructor(
     message: string,
-    readonly status: number | null
+    readonly status: number | null,
+    readonly code?: string
   ) {
     super(message);
     this.name = "ApiError";
@@ -116,7 +116,7 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   const { res, text } = await (init?.method ? send : download)(url, options).catch(() => {
     throw new ApiError("Can't reach the server", null);
   });
-  let data: { error?: unknown } | undefined;
+  let data: { error?: unknown; code?: string } | undefined;
   try {
     data = JSON.parse(text);
   } catch {
@@ -124,14 +124,31 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const error = data?.error;
-    throw new ApiError(typeof error === "string" ? error : error ? JSON.stringify(error) : `HTTP ${res.status}`, res.status);
+    const message = typeof error === "string" ? error : error ? JSON.stringify(error) : `HTTP ${res.status}`;
+    throw new ApiError(message, res.status, data?.code);
   }
   return data as T;
 }
 
+let maxFileBytes = Infinity;
+
+function formWith(file: File, name = file.name): FormData {
+  // The server says so as well, but a browser is still sending then and only sees that the connection ends.
+  if (file.size > maxFileBytes) {
+    throw new ApiError(`Too large: ${formatBytes(file.size)}. A file can have up to ${formatBytes(maxFileBytes)}.`, 413);
+  }
+  const form = new FormData();
+  form.append("file", file, name);
+  return form;
+}
+
 export const api = {
   health: () => reqJson<{ ok: boolean }>("/api/health"),
-  session: () => reqJson<SessionInfo>("/api/auth/session"),
+  session: async () => {
+    const session = await reqJson<SessionInfo>("/api/auth/session");
+    ({ maxFileBytes } = session);
+    return session;
+  },
   login: (secret: string) =>
     reqJson<{ ok: boolean; authenticated: boolean }>("/api/auth/login", {
       method: "POST",
@@ -139,12 +156,13 @@ export const api = {
     }),
   logout: () => reqJson<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
 
-  listArtifacts: (params: { q?: string; trashed?: boolean } = {}) => {
+  listArtifacts: (
+    params: { q?: string; project?: string; kind?: ArtifactKind; starred?: boolean; trashed?: boolean; limit?: number } = {}
+  ) => {
     const qs = new URLSearchParams();
-    if (params.q) qs.set("q", params.q);
-    if (params.trashed) qs.set("trashed", "1");
+    for (const [name, value] of Object.entries(params)) if (value) qs.set(name, value === true ? "1" : String(value));
     const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
-    return reqJson<{ artifacts: ArtifactSummary[]; active: ActiveArtifacts }>(`/api/artifacts${suffix}`);
+    return reqJson<{ artifacts: ArtifactSummary[]; total: number; active: ActiveArtifacts }>(`/api/artifacts${suffix}`);
   },
 
   getExcerpt: (id: string) => reqJson<{ content: string }>(`/api/artifacts/${encodeURIComponent(id)}/excerpt`),
@@ -192,15 +210,11 @@ export const api = {
   deleteProject: (slug: string) =>
     reqJson<{ ok: boolean }>(`/api/projects/${encodeURIComponent(slug)}`, { method: "DELETE" }),
 
-  uploadProjectFile: (slug: string, file: File, path?: string) => {
-    const form = new FormData();
-    form.append("file", file);
-    if (path) form.append("path", path);
-    return reqJson<{ file: ProjectFile }>(`/api/projects/${encodeURIComponent(slug)}/files`, {
+  uploadProjectFile: (slug: string, file: File, path?: string) =>
+    reqJson<{ file: ProjectFile }>(`/api/projects/${encodeURIComponent(slug)}/files`, {
       method: "POST",
-      body: form,
-    });
-  },
+      body: formWith(file, path),
+    }),
 
   deleteProjectFile: (slug: string, path: string) =>
     reqJson<{ ok: boolean }>(
@@ -224,10 +238,13 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  getArtifact: (idOrSlug: string, version?: number) => {
-    const suffix = version !== undefined ? `?v=${version}` : "";
-    return reqJson<ArtifactBundleResponse>(
-      `/api/artifacts/${encodeURIComponent(idOrSlug)}${suffix}`
+  /** `have`: tags of texts that `files` can leave out. */
+  getArtifact: (idOrSlug: string, { version, have = [] }: { version?: number; have?: string[] } = {}) => {
+    const qs = new URLSearchParams();
+    if (version !== undefined) qs.set("v", String(version));
+    if (have.length > 0) qs.set("have", have.join(","));
+    return reqJson<ArtifactBundle & { fileTags: Record<string, string> }>(
+      `/api/artifacts/${encodeURIComponent(idOrSlug)}${qs.size > 0 ? `?${qs}` : ""}`
     );
   },
 
@@ -287,7 +304,7 @@ export const api = {
     if (from !== undefined) qs.set("from", String(from));
     if (to !== undefined) qs.set("to", String(to));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return reqJson<{ fromVersion: number; toVersion: number; diff: TreeDiff }>(
+    return reqJson<VersionDiff>(
       `/api/artifacts/${encodeURIComponent(idOrSlug)}/diff${suffix}`
     );
   },
@@ -383,14 +400,11 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  uploadAsset: (idOrSlug: string, file: File) => {
-    const form = new FormData();
-    form.append("file", file);
-    return reqJson<{ asset: AssetItem }>(
-      `/api/artifacts/${encodeURIComponent(idOrSlug)}/assets`,
-      { method: "POST", body: form }
-    );
-  },
+  uploadAsset: (idOrSlug: string, file: File, name?: string) =>
+    reqJson<{ asset: AssetItem }>(`/api/artifacts/${encodeURIComponent(idOrSlug)}/assets`, {
+      method: "POST",
+      body: formWith(file, name),
+    }),
 
   deleteAsset: (assetId: string) =>
     reqJson<{ ok: boolean }>(`/api/assets/${encodeURIComponent(assetId)}`, {

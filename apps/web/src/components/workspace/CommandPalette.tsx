@@ -8,6 +8,7 @@ import { getPageCommands, openOverlay, type PaletteCommand } from "../../lib/ove
 import { useWorkspace } from "../../lib/workspace.js";
 import { Dialog } from "../ui.js";
 import { Snippet } from "./ArtifactItems.js";
+import { searchLibrary } from "./Toolbar.js";
 
 interface Row extends PaletteCommand {
   detail?: React.ReactNode;
@@ -31,7 +32,7 @@ export const CommandPalette: React.FC<{ onToggleTheme: () => void; onClose: () =
 }) => {
   const { artifacts, projects } = useWorkspace();
   const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<{ query: string; artifacts: ArtifactSummary[] }>({ query: "", artifacts: [] });
+  const [hits, setHits] = useState<{ query: string; artifacts: ArtifactSummary[]; total: number } | null>(null);
   const [index, setIndex] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const [pageCommands] = useState(getPageCommands);
@@ -41,8 +42,8 @@ export const CommandPalette: React.FC<{ onToggleTheme: () => void; onClose: () =
     if (trimmed.length < 2) return;
     let live = true;
     const timer = setTimeout(() => {
-      api.listArtifacts({ q: trimmed }).then(
-        (res) => live && setHits({ query: trimmed, artifacts: res.artifacts }),
+      api.listArtifacts({ q: trimmed, limit: 40 }).then(
+        ({ artifacts, total }) => live && setHits({ query: trimmed, artifacts, total }),
         () => {} // Title matches below still work without the server.
       );
     }, 90);
@@ -94,9 +95,21 @@ export const CommandPalette: React.FC<{ onToggleTheme: () => void; onClose: () =
       .slice(0, 8)
       .map((x) => artifactRow(x.a, "Artifacts"));
     const seen = new Set(byTitle.map((r) => r.id));
-    const inText =
-      hits.query === trimmed
-        ? hits.artifacts.filter((a) => !seen.has(`artifact:${a.id}`)).slice(0, 8).map((a) => artifactRow(a, "Found in text"))
+    const found = hits?.query === trimmed ? hits : { artifacts: [], total: 0 };
+    const inText = found.artifacts
+      .filter((a) => !seen.has(`artifact:${a.id}`))
+      .slice(0, 8)
+      .map((a) => artifactRow(a, "Found in text"));
+    const more: Row[] =
+      found.total > byTitle.length + inText.length
+        ? [
+            {
+              id: "more",
+              section: "More",
+              label: `See all ${found.total.toLocaleString()} matches in the library`,
+              run: () => searchLibrary(trimmed),
+            },
+          ]
         : [];
     const matched = commands
       .map((c) => ({ c, s: score(c.label, words) }))
@@ -105,7 +118,7 @@ export const CommandPalette: React.FC<{ onToggleTheme: () => void; onClose: () =
       .map((x) => x.c);
     // Group by section in first-seen order so each heading appears once.
     const sections = [...new Set(matched.map((c) => c.section))];
-    return [...byTitle, ...sections.flatMap((s) => matched.filter((c) => c.section === s)), ...inText];
+    return [...byTitle, ...sections.flatMap((s) => matched.filter((c) => c.section === s)), ...inText, ...more];
   }, [trimmed, hits, artifacts, projects, pageCommands, onToggleTheme]);
 
   const at = Math.min(index, Math.max(0, rows.length - 1));
