@@ -29,3 +29,19 @@ export class PatchConflictError extends Error {
     this.name = "PatchConflictError";
   }
 }
+
+/** Why the data folder could not be written, for people to read. Null when that is not what went wrong. */
+export function storageProblem(err: unknown): string | null {
+  const code = String((err as { code?: unknown } | null)?.code ?? "");
+  if (/^(ENOSPC|EDQUOT|SQLITE_FULL)/.test(code)) return "the disk is full";
+  if (/^(EROFS|EACCES|EPERM|SQLITE_READONLY|SQLITE_CANTOPEN)/.test(code)) return "the data folder is read-only";
+  if (/^(EIO|SQLITE_IOERR|SQLITE_CORRUPT)/.test(code)) return "the disk reported an error";
+  return null;
+}
+
+/** What to tell whoever wanted something saved. A disk error's own text names internal files and explains nothing. */
+export function describeError(err: unknown): string {
+  const problem = storageProblem(err);
+  if (problem) return `Could not save: ${problem}`;
+  return err instanceof Error ? err.message : String(err);
+}

@@ -1,4 +1,4 @@
-# Navuln Atelier — API & Protocol Reference (v0.4.1)
+# Navuln Atelier — API & Protocol Reference (v0.5.0)
 
 This document defines the complete HTTP REST API, Streamable HTTP MCP interface, WebSocket multiplayer protocol, and `window.atelier` sandbox SDK.
 
@@ -12,7 +12,7 @@ This document defines the complete HTTP REST API, Streamable HTTP MCP interface,
 | `ATELIER_MODE=production` | Requires `HttpOnly; SameSite=Lax` owner cookie (`POST /api/auth/login`) **or** `Authorization: Bearer <ATELIER_API_KEY>` | Unauthenticated read-only access for `visibility in ('unlisted', 'public')` only; strips `project`, `threadId`, annotations | Token-gated; `Cache-Control: private, no-store` for private artifacts; tokens rotate on overwrite and when reverting to `private` |
 
 - **CORS & WebSocket Origin:** Restricted to `ATELIER_PUBLIC_URL` (plus `ATELIER_ALLOWED_ORIGINS` and local dev ports in `local` mode). Arbitrary cross-origin browser requests with credentials are rejected (`403`).
-- **Error Envelope:** All `/api` errors return JSON `{ "error": "<human-readable message>", "code": "<MACHINE_CODE>", "details"?: ... }`. Unknown fields in a create, update or patch body are errors, not ignored.
+- **Error Envelope:** All `/api` errors return JSON `{ "error": "<human-readable message>", "code": "<MACHINE_CODE>", "details"?: ... }`. Unknown fields in a create, update or patch body are errors, not ignored. `507 STORAGE` means the server could not write, for example because its disk is full.
 - **Reference:** `GET /api/docs` returns this document and `GET /api/skill` the agent guide, both matching the running version.
 
 ---
@@ -144,24 +144,34 @@ Every read/write/comment tool call automatically updates live agent presence (`�
 ## 4. WebSocket Multiplayer Protocol (`/ws?artifactId=<idOrSlug>`)
 
 - **Server → Client:**
-  - `init`: `{ artifactId, roomEpoch, selfActorId?, yjsStateBase64, presence, latestVersion }`
+  - `init`: `{ artifactId, roomEpoch, selfActorId?, yjsStateBase64, presence, latestVersion, isSaved, error? }`
   - `yjs_update`: `{ updateBase64, origin? }`
+  - `yjs_ack`: `{ seq }` (the server has your changes up to `seq`)
+  - `save_state`: `{ isSaved, error? }` (whether the live text is stored as a version, and why the last attempt failed)
   - `awareness_update`: `{ updateBase64 }` (CodeMirror remote cursors & selections via `y-protocols/awareness`; replayed on join)
   - `peer_left`: `{ awarenessClientId }` (cleans up departing collaborator's cursor immediately)
   - `presence_state`: `{ presence: PresenceActor[] }` (`activeLine`, `activeSection`, `activeView`, `status`, `color`)
   - `artifact_event`: `{ event, artifactId, version?, actorLabel? }`
 - **Client → Server:**
   - `yjs_sync_step1`: `{ stateVectorBase64, roomEpoch }`
-  - `yjs_update`: `{ updateBase64, roomEpoch }` (server rejects updates whose `roomEpoch` does not match the active room and sends a fresh `init`)
+  - `yjs_update`: `{ updateBase64, roomEpoch, seq? }` (server rejects updates whose `roomEpoch` does not match the active room and sends a fresh `init`)
   - `awareness_update`: `{ updateBase64 }`
   - `presence_update`: `{ actor }` (server enforces per-socket `actorId`, `actorType: "human"`, and strict hex `color`)
   - `ping` → `pong`
+
+`roomEpoch` names the live document. It is stored with the artifact and outlives a restart of the server. To never lose an edit, a client:
+
+1. counts its changes in `seq` and keeps each one until its `yjs_ack` was followed by a `save_state` with `isSaved: true`;
+2. applies the `init` it gets after reconnecting and, if the `roomEpoch` is the same, sends everything the server is missing;
+3. merges its text into the new document if the `roomEpoch` is another one, for example after a backup was restored.
+
+A message can have up to 64 MiB; a longer one ends the connection. Stored text always uses `\n` line ends, and `\r\n` is converted on arrival.
 
 ### Library changes (`/ws/workspace`)
 
 The server sends `{ "type": "changed" }` when something in the library changed. It carries no details, so fetch what you show again. `ping` → `pong`.
 
-Both sockets ignore whatever follows in the path, as in `/ws/workspace/<tab>` and `/ws/artifact/<tab>?artifactId=<idOrSlug>`. The studio puts a tab id there, because Firefox makes a path wait longer after each failed connection.
+Both sockets ignore whatever follows in the path, as in `/ws/workspace/<tab>` and `/ws/artifact/<tab>?artifactId=<idOrSlug>`. The studio puts a tab id there, because Firefox makes a path wait longer after each failed connection. For the same reason it asks `GET /api/health` or for the artifact's excerpt before it tries a failed connection again.
 
 ---
 

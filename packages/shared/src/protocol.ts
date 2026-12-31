@@ -1,11 +1,15 @@
 import type { AnnotationAnchor, PresenceActor } from "./schemas.js";
 
+/** The server closes a connection that sends a longer message. */
+export const MAX_WS_MESSAGE_LENGTH = 64 * 1024 * 1024;
+
 /**
  * WebSocket messages exchanged on `/ws?artifactId=...`
  */
 export type ClientWsMessage =
   | { type: "yjs_sync_step1"; stateVectorBase64: string; roomEpoch?: string }
-  | { type: "yjs_update"; updateBase64: string; roomEpoch?: string }
+  /** `seq` counts the changes made in the tab. The server confirms the update by sending it back. */
+  | { type: "yjs_update"; updateBase64: string; roomEpoch?: string; seq?: number }
   | { type: "awareness_update"; updateBase64: string }
   | {
       type: "presence_update";
@@ -13,8 +17,18 @@ export type ClientWsMessage =
     }
   | { type: "ping" };
 
+/** Whether the live text is stored as a version. `error` says why the last attempt failed, for people to read. */
+export interface SaveState {
+  isSaved: boolean;
+  error?: string;
+}
+
 export type ServerWsMessage =
-  | {
+  /**
+   * Sent on joining, and whenever the client has to start over. `roomEpoch` names the document: with the epoch it already
+   * has, a client keeps its copy and sends what the server is missing. With another one, only the text can be merged.
+   */
+  | ({
       type: "init";
       artifactId: string;
       roomEpoch: string;
@@ -22,7 +36,10 @@ export type ServerWsMessage =
       yjsStateBase64: string;
       presence: PresenceActor[];
       latestVersion: number;
-    }
+    } & SaveState)
+  /** The server has the sender's changes up to `seq`. They are stored once a `save_state` says so. */
+  | { type: "yjs_ack"; seq: number }
+  | ({ type: "save_state" } & SaveState)
   | { type: "yjs_update"; updateBase64: string; origin?: string }
   | { type: "awareness_update"; updateBase64: string }
   | { type: "peer_left"; awarenessClientId: number }

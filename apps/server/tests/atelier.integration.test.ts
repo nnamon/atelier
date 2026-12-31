@@ -426,9 +426,10 @@ describe("Navuln Atelier Production Integration Suite", () => {
     ctx.collab.leave(client2);
   });
 
-  it("prevents stale/sleeping tabs from rolling back newer revisions across room eviction or restart", async () => {
+  it("never lets a tab that slept roll back newer versions", () => {
     const ctx = createTestContext();
-    const created = ctx.repo.createArtifact({
+    const v2 = "# Version 2\n\nA rewrite that must never be rolled back.";
+    const { id } = ctx.repo.createArtifact({
       title: "No Rollback Spec",
       kind: "markdown",
       content: "# Version 1\n\nOriginal v1 content.",
@@ -436,75 +437,45 @@ describe("Navuln Atelier Production Integration Suite", () => {
       authorType: "agent",
       authorLabel: "T3 Agent",
     });
-
-    // 1. Mobile tab connects to Room Epoch 1 (at v1)
-    const sentTab: string[] = [];
-    const tab1 = { id: "ws_mobile_1", artifactId: created.id, send: (d: string) => sentTab.push(d) };
-    ctx.collab.join(tab1);
-    const init1 = JSON.parse(sentTab[0]!) as {
-      type: string;
-      roomEpoch: string;
-      yjsStateBase64: string;
-      latestVersion: number;
+    const join = (tab: string) => {
+      const received: Array<{ type: string; roomEpoch: string; yjsStateBase64: string; latestVersion: number }> = [];
+      const client = { id: tab, artifactId: id, send: (data: string) => void received.push(JSON.parse(data)) };
+      ctx.collab.join(client);
+      return { client, received, inits: () => received.filter((m) => m.type === "init") };
     };
-    expect(init1.latestVersion).toBe(1);
 
-    const staleTabDoc = new Y.Doc();
-    Y.applyUpdate(staleTabDoc, new Uint8Array(Buffer.from(init1.yjsStateBase64, "base64")));
-    const staleFullState = Buffer.from(Y.encodeStateAsUpdate(staleTabDoc)).toString("base64");
-
-    // 2. Mobile tab sleeps & disconnects; room is evicted (simulating 60s idle or container restart)
-    ctx.collab.leave(tab1);
-    ctx.collab.evictRoom(created.id);
-
-    // 3. Agent makes major updates -> v2
-    const updated = ctx.repo.updateArtifact(created.id, {
-      content: "# Version 2\n\nMajor agent rewrite that must NEVER be rolled back.",
+    const before = join("before");
+    const staleState = before.inits()[0]!;
+    expect(staleState.latestVersion).toBe(1);
+    ctx.collab.leave(before.client);
+    ctx.collab.evictRoom(id);
+    ctx.repo.updateArtifact(id, {
+      content: v2,
       replaceAll: false,
       authorType: "agent",
       authorLabel: "T3 Agent",
       message: "Major agent rewrite",
     });
-    expect(updated?.artifact.latestVersion).toBe(2);
 
-    // 4. Mobile tab wakes up and connects to fresh Room Epoch 2
-    const sentTab2: string[] = [];
-    const tab2 = { id: "ws_mobile_2", artifactId: created.id, send: (d: string) => sentTab2.push(d) };
-    ctx.collab.join(tab2);
-    const init2 = JSON.parse(sentTab2[0]!) as {
-      type: string;
-      roomEpoch: string;
-      latestVersion: number;
-    };
-    expect(init2.latestVersion).toBe(2);
-    expect(init2.roomEpoch).not.toBe(init1.roomEpoch);
+    // The document is still the same one, so everything the tab has is already part of it.
+    const after = join("after");
+    expect(after.inits()[0]).toMatchObject({ latestVersion: 2, roomEpoch: staleState.roomEpoch });
+    const send = (roomEpoch?: string) =>
+      ctx.collab.handleClientMessage(
+        after.client,
+        JSON.stringify({ type: "yjs_update", roomEpoch, updateBase64: staleState.yjsStateBase64 })
+      );
+    send(staleState.roomEpoch);
+    expect(after.inits()).toHaveLength(1);
 
-    // 5a. Attempt rollback with OLD roomEpoch -> MUST BE REJECTED & trigger fresh init
-    ctx.collab.handleClientMessage(
-      tab2,
-      JSON.stringify({
-        type: "yjs_update",
-        roomEpoch: init1.roomEpoch,
-        updateBase64: staleFullState,
-      })
-    );
-    // 5b. Attempt rollback with legacy client (NO roomEpoch) -> MUST BE REJECTED
-    ctx.collab.handleClientMessage(
-      tab2,
-      JSON.stringify({
-        type: "yjs_update",
-        updateBase64: staleFullState,
-      })
-    );
+    // Text from another document would be added a second time. The tab gets the current one instead.
+    send("ep_another");
+    send(undefined);
+    expect(after.inits()).toHaveLength(3);
 
-    // Verify ZERO rollback, ZERO dirty checkpoint, and server pushed resync `init`
-    expect(ctx.collab.getLiveFiles(created.id)?.["index.md"]).toContain("Major agent rewrite");
-    expect(ctx.collab.flushHumanCheckpoint(created.id)).toBe(false);
-    expect(ctx.repo.getArtifact(created.id)?.latestVersion).toBe(2);
-    expect(sentTab2.filter((m) => m.includes('"type":"init"')).length).toBeGreaterThanOrEqual(3);
-
-    staleTabDoc.destroy();
-    ctx.collab.leave(tab2);
+    ctx.collab.flushAll();
+    expect(ctx.collab.getLiveFiles(id)?.["index.md"]).toBe(v2);
+    expect(ctx.repo.getArtifact(id)).toMatchObject({ latestVersion: 2, files: { "index.md": v2 } });
   });
 
   it("sandboxes /blob assets (SVG attachment + CSP sandbox + token rotation) and supports O(1) KV get", async () => {

@@ -1,4 +1,5 @@
 import type { AuthorType, PresenceActor } from "@atelier/shared";
+import { recall, remember } from "./storage.js";
 
 /**
  * Google Docs-style distinct collaborator colors (high contrast in both Light & Dark Swiss Pure themes).
@@ -40,24 +41,29 @@ function hashString(input: string): number {
   return Math.abs(h);
 }
 
+const TAB_ID = "atelier_tab_session_id";
+const ACTOR_NAME = "atelier_actor_name";
+let tabId: string | null = null;
+
+export function rememberActorName(name: string): void {
+  remember("localStorage", ACTOR_NAME, name);
+}
+
 export function getOrCreateSessionActor(): {
   sessionId: string;
   label: string;
   color: string;
 } {
-  const sidKey = "atelier_tab_session_id";
-  let sessionId = sessionStorage.getItem(sidKey);
-  if (!sessionId) {
-    sessionId =
-      typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID().slice(0, 12)
-        : Math.random().toString(36).slice(2, 12);
-    sessionStorage.setItem(sidKey, sessionId);
+  tabId ??= recall("sessionStorage", TAB_ID);
+  if (!tabId) {
+    tabId = Math.random().toString(36).slice(2, 12);
+    remember("sessionStorage", TAB_ID, tabId);
   }
+  const sessionId = tabId;
 
   const hash = hashString(sessionId);
   const color = COLLAB_PALETTE[hash % COLLAB_PALETTE.length]!;
-  const savedName = localStorage.getItem("atelier_actor_name")?.trim();
+  const savedName = recall("localStorage", ACTOR_NAME)?.trim();
   const defaultName = `Anonymous ${ANONYMOUS_ANIMALS[hash % ANONYMOUS_ANIMALS.length]!}`;
   const label = savedName || defaultName;
 

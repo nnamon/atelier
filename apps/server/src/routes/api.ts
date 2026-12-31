@@ -30,6 +30,7 @@ import {
   resetLoginRateLimit,
   verifyOwnerSecret,
 } from "../auth/auth.js";
+import { describeError } from "../db/errors.js";
 import { readImageInfo } from "../db/image.js";
 import {
   ConflictError,
@@ -48,7 +49,7 @@ import { handleMcpHttpRequest } from "../mcp/server.js";
 import { collectResources, rewriteMarkdownUrls } from "../runtime/resources.js";
 import type { BackupScheduler } from "../backup/scheduler.js";
 import { dispatchToT3Bridge } from "../t3/dispatch.js";
-import { apiError, uploadBytes, uploadedFiles, zodError } from "./http.js";
+import { apiError, saveError, uploadBytes, uploadedFiles, zodError } from "./http.js";
 import { artifactReceipt } from "../runtime/check.js";
 import { decodeText, inferEntry, rawFileResponse } from "./uploads.js";
 import { createProjectRouter } from "./projects.js";
@@ -398,7 +399,7 @@ export function createApiRouter(
       try {
         repo.uploadAsset(created.id, binary.name, binary.mimeType, binary.bytes);
       } catch (err) {
-        failed.push({ path: binary.name, error: err instanceof Error ? err.message : String(err) });
+        failed.push({ path: binary.name, error: describeError(err) });
       }
     }
     events.publish(created.id, {
@@ -416,7 +417,7 @@ export function createApiRouter(
         return await createFromDisk(c);
       } catch (err) {
         if (err instanceof ConflictError) return apiError(c, 409, "CONFLICT", err.message);
-        return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
+        return saveError(c, err);
       }
     }
     const raw = await c.req.json().catch(() => null);
@@ -432,7 +433,7 @@ export function createApiRouter(
       return c.json({ artifact: created }, 201);
     } catch (err) {
       if (err instanceof ConflictError) return apiError(c, 409, "CONFLICT", err.message);
-      return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
+      return saveError(c, err);
     }
   });
 
@@ -521,7 +522,7 @@ export function createApiRouter(
       return c.json(await artifactReceipt(repo, config, applyUpdate(row.id, parsed.data)!));
     } catch (err) {
       if (err instanceof ConflictError) return apiError(c, 409, "CONFLICT", err.message);
-      return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
+      return saveError(c, err);
     }
   });
 
@@ -541,7 +542,7 @@ export function createApiRouter(
       return c.json({ artifact: updated });
     } catch (err) {
       if (err instanceof ConflictError) return apiError(c, 409, "CONFLICT", err.message);
-      return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
+      return saveError(c, err);
     }
   };
   authed.put("/artifacts/:id", handleArtifactUpdate);
@@ -591,7 +592,7 @@ export function createApiRouter(
           409
         );
       }
-      return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
+      return saveError(c, err);
     }
   });
 
@@ -703,9 +704,10 @@ export function createApiRouter(
     if (!idParam) return apiError(c, 400, "BAD_REQUEST", "Missing artifact id");
     const row = repo.findArtifactRow(idParam);
     if (!row) return apiError(c, 404, "NOT_FOUND", "Artifact not found");
-    collab.flushHumanCheckpoint(row.id, "Human edit before restore");
     const body = await c.req.json().catch(() => ({}));
     const authorLabel = typeof body?.authorLabel === "string" ? body.authorLabel.slice(0, 80) : "Human";
+    // Nothing may run between this and the sync below, or edits typed in the meantime would be in neither version.
+    collab.flushHumanCheckpoint(row.id, "Human edit before restore");
     const restored = repo.restoreRevision(row.id, version, "human", authorLabel);
     if (!restored) return apiError(c, 404, "NOT_FOUND", "Revision not found");
     collab.syncExternalFilesToRoom(restored.id, restored.files, "restore");
@@ -769,7 +771,7 @@ export function createApiRouter(
       });
     } catch (err) {
       if (err instanceof ConflictError) return apiError(c, 409, "CONFLICT", err.message);
-      return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
+      return saveError(c, err);
     }
   };
   authed.post("/artifacts/:id/share", handleShareUpdate);
@@ -1298,7 +1300,7 @@ export function createApiRouter(
       collab.broadcastEvent(asset.artifactId, "asset_updated");
       return c.json({ asset }, 201);
     } catch (err) {
-      return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
+      return saveError(c, err);
     }
   });
 
@@ -1334,7 +1336,7 @@ export function createApiRouter(
       collab.broadcastEvent(row.id, "kv_updated");
       return c.json({ entry });
     } catch (err) {
-      return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
+      return saveError(c, err);
     }
   });
 

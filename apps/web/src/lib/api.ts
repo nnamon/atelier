@@ -60,29 +60,77 @@ export interface SandboxPage {
   pictureOf: number | null;
 }
 
+/** A request that failed. `status` is null when no answer arrived. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number | null
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+/** Whether the same request may work in a moment: there is no connection, or the server is just starting. */
+export const isTemporary = (err: unknown): boolean =>
+  err instanceof ApiError && (err.status === null || [502, 503, 504].includes(err.status));
+
+/** A download that stays silent this long is dead, e.g. because the computer slept. */
+const SILENCE_MS = 20_000;
+
+/** Reads an answer to the end. Gives up when nothing more arrives, which browsers can take many minutes to do. */
+async function download(url: string, init: RequestInit): Promise<{ res: Response; text: string }> {
+  const abort = new AbortController();
+  let timer = setTimeout(() => abort.abort(), SILENCE_MS);
+  try {
+    const res = await fetch(url, { ...init, signal: abort.signal });
+    const decoder = new TextDecoder();
+    const reader = res.body?.getReader();
+    let text = "";
+    for (let part = await reader?.read(); part && !part.done; part = await reader!.read()) {
+      text += decoder.decode(part.value, { stream: true });
+      clearTimeout(timer);
+      timer = setTimeout(() => abort.abort(), SILENCE_MS);
+    }
+    return { res, text: text + decoder.decode() };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function send(url: string, init: RequestInit): Promise<{ res: Response; text: string }> {
+  const res = await fetch(url, init);
+  return { res, text: await res.text() };
+}
+
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const options: RequestInit = {
     credentials: "include",
     ...init,
     headers: {
       ...(init?.body instanceof FormData ? {} : { "content-type": "application/json" }),
       ...(init?.headers ?? {}),
     },
+  };
+  // An upload can be silent for as long as it takes, so only the others are timed.
+  const { res, text } = await (init?.method ? send : download)(url, options).catch(() => {
+    throw new ApiError("Can't reach the server", null);
   });
-  const data = await res.json().catch(() => ({}));
+  let data: { error?: unknown } | undefined;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    if (res.ok) throw new ApiError("The server's answer was cut off", null);
+  }
   if (!res.ok) {
-    const msg =
-      typeof data?.error === "string"
-        ? data.error
-        : data?.error
-          ? JSON.stringify(data.error)
-          : `HTTP ${res.status}`;
-    throw new Error(msg);
+    const error = data?.error;
+    throw new ApiError(typeof error === "string" ? error : error ? JSON.stringify(error) : `HTTP ${res.status}`, res.status);
   }
   return data as T;
 }
 
 export const api = {
+  health: () => reqJson<{ ok: boolean }>("/api/health"),
   session: () => reqJson<SessionInfo>("/api/auth/session"),
   login: (secret: string) =>
     reqJson<{ ok: boolean; authenticated: boolean }>("/api/auth/login", {

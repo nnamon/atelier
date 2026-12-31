@@ -1,41 +1,46 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { ATELIER_VERSION } from "@atelier/shared";
-import { Centered, ConfirmDialog, isDialogOpen, Toaster } from "./components/ui.js";
+import { Centered, ConfirmDialog, isDialogOpen, Toaster, Unreachable } from "./components/ui.js";
 import { NewArtifactDialog, NewProjectDialog, ShortcutsDialog } from "./components/workspace/Dialogs.js";
 import { CommandPalette } from "./components/workspace/CommandPalette.js";
-import { api, type SessionInfo } from "./lib/api.js";
+import { api } from "./lib/api.js";
 import { useLocation } from "./lib/nav.js";
-import { isOutdated } from "./lib/outdated.js";
+import { shouldReload } from "./lib/outdated.js";
 import { openOverlay, useOverlay } from "./lib/overlays.js";
+import { lazyPart, loadAllParts } from "./lib/parts.js";
+import { useServerData } from "./lib/serverData.js";
+import { remember } from "./lib/storage.js";
 import { WorkspaceProvider } from "./lib/workspace.js";
 import { LoginPage } from "./pages/LoginPage.js";
 
-const WorkspacePage = React.lazy(() => import("./pages/WorkspacePage.js").then((m) => ({ default: m.WorkspacePage })));
-const ProjectPage = React.lazy(() => import("./pages/ProjectPage.js").then((m) => ({ default: m.ProjectPage })));
-const StudioPage = React.lazy(() => import("./pages/StudioPage.js").then((m) => ({ default: m.StudioPage })));
-const PublicSharePage = React.lazy(() =>
-  import("./pages/PublicSharePage.js").then((m) => ({ default: m.PublicSharePage }))
-);
+const WorkspacePage = lazyPart(() => import("./pages/WorkspacePage.js").then((m) => m.WorkspacePage));
+const ProjectPage = lazyPart(() => import("./pages/ProjectPage.js").then((m) => m.ProjectPage));
+const StudioPage = lazyPart(() => import("./pages/StudioPage.js").then((m) => m.StudioPage));
+const PublicSharePage = lazyPart(() => import("./pages/PublicSharePage.js").then((m) => m.PublicSharePage));
 
-class AppErrorBoundary extends React.Component<
-  { children: React.ReactNode },
-  { error: Error | null; isChecked: boolean }
-> {
-  override state: { error: Error | null; isChecked: boolean } = { error: null, isChecked: false };
+interface AppErrorState {
+  error: Error | null;
+  isUnreachable: boolean;
+  /** Loading the page again would not help. */
+  isFinal: boolean;
+}
+
+class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, AppErrorState> {
+  override state: AppErrorState = { error: null, isUnreachable: false, isFinal: false };
 
   static getDerivedStateFromError(error: Error) {
     return { error };
   }
 
-  override componentDidCatch() {
-    void isOutdated().then((outdated) => {
-      if (outdated) window.location.reload();
-      else this.setState({ isChecked: true });
+  override componentDidCatch(error: Error) {
+    void shouldReload(error, () => this.setState({ isUnreachable: true })).then((reload) => {
+      if (reload) window.location.reload();
+      else this.setState({ isFinal: true });
     });
   }
 
   override render() {
-    if (this.state.error && !this.state.isChecked) return null;
+    if (this.state.error && !this.state.isFinal) return this.state.isUnreachable ? <Unreachable /> : null;
     if (this.state.error) {
       return (
         <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-6 bg-[var(--bg)] text-[var(--fg)]">
@@ -113,33 +118,30 @@ export const App: React.FC = () => (
 
 const AppInner: React.FC = () => {
   const { route, embedMode } = useLocation();
-  const [session, setSession] = useState<SessionInfo | null>(null);
-  const [sessionError, setSessionError] = useState<string | null>(null);
+  const isShare = route.name === "share";
+  const {
+    data: session,
+    error: sessionError,
+    isUnreachable,
+    reload: refreshSession,
+  } = useServerData(async () => (isShare ? null : api.session()), [isShare]);
   const [theme, setTheme] = useState<"light" | "dark">(() =>
     document.documentElement.dataset.theme === "dark" ? "dark" : "light"
   );
-  const isShare = route.name === "share";
 
-  const refreshSession = () => {
-    setSessionError(null);
-    api
-      .session()
-      .then(setSession)
-      .catch((err) => {
-        setSessionError(err instanceof Error ? err.message : "Unable to reach the Atelier server");
-      });
-  };
-
+  const isSignedIn = session !== null && (session.mode !== "production" || session.authenticated);
   useEffect(() => {
-    if (!isShare) refreshSession();
-  }, [isShare]);
+    if (!isSignedIn) return;
+    const timer = setTimeout(() => loadAllParts().catch(() => {}), 2_000);
+    return () => clearTimeout(timer);
+  }, [isSignedIn]);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => {
       const next = prev === "dark" ? "light" : "dark";
       document.documentElement.dataset.theme = next;
       document.documentElement.classList.toggle("dark", next === "dark");
-      localStorage.setItem("atelier_theme", next);
+      remember("localStorage", "atelier_theme", next);
       return next;
     });
   }, []);
@@ -148,11 +150,12 @@ const AppInner: React.FC = () => {
     return <PublicSharePage slug={route.slug} version={route.version} theme={theme} onToggleTheme={toggleTheme} />;
   }
 
+  if (isUnreachable) return <Unreachable />;
   if (sessionError) {
     return (
       <Centered>
-        <div>{sessionError}</div>
-        <button type="button" onClick={refreshSession} className="sp-btn sp-btn-ghost sp-btn-lg">
+        <div>{sessionError.message}</div>
+        <button type="button" onClick={() => void refreshSession()} className="sp-btn sp-btn-ghost sp-btn-lg">
           Try again
         </button>
       </Centered>
@@ -161,7 +164,7 @@ const AppInner: React.FC = () => {
   if (!session) return null;
 
   const appVersion = session.version || ATELIER_VERSION;
-  if (session.mode === "production" && !session.authenticated) {
+  if (!isSignedIn) {
     return <LoginPage appVersion={appVersion} onSuccess={refreshSession} />;
   }
 
@@ -173,7 +176,7 @@ const AppInner: React.FC = () => {
       session.mode === "production"
         ? async () => {
             await api.logout();
-            refreshSession();
+            await refreshSession();
           }
         : undefined,
   };

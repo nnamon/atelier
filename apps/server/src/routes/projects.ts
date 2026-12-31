@@ -2,12 +2,12 @@ import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { CreateProjectInputSchema, UpdateProjectInputSchema, type ProjectFile } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
-import { ConflictError } from "../db/errors.js";
+import { ConflictError, describeError } from "../db/errors.js";
 import type { AtelierRepository } from "../db/repository.js";
 import type { ArtifactEventBus } from "../collab/events.js";
 import type { CollabHub } from "../collab/rooms.js";
 import { rawFileResponse, readZip } from "./uploads.js";
-import { apiError, uploadBytes, uploadedFiles, zodError } from "./http.js";
+import { apiError, saveError, uploadBytes, uploadedFiles, zodError } from "./http.js";
 
 /** `/api/projects/*`. Mounted behind owner auth by the main router. */
 export function createProjectRouter(
@@ -75,7 +75,7 @@ export function createProjectRouter(
       try {
         files.push(projects.putFile(slug, path, await bytes(), author, mimeType));
       } catch (err) {
-        failed.push({ path, error: err instanceof Error ? err.message : String(err) });
+        failed.push({ path, error: describeError(err) });
       }
     }
     if (files.length > 0) notifyFilesChanged(slug);
@@ -149,7 +149,7 @@ export function createProjectRouter(
         new Uint8Array(content !== undefined ? Buffer.from(content, "utf8") : Buffer.from(base64!, "base64"));
       return await storeUploads(c, projects.ensure(c.req.param("slug")), [{ path, mimeType, bytes }], authorLabel);
     } catch (err) {
-      return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
+      return saveError(c, err);
     }
   });
 
@@ -166,7 +166,7 @@ export function createProjectRouter(
         (c.req.query("authorLabel") ?? "Agent").slice(0, 80)
       );
     } catch (err) {
-      return apiError(c, 400, "BAD_REQUEST", err instanceof Error ? err.message : String(err));
+      return saveError(c, err);
     }
   });
 

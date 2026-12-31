@@ -1,459 +1,88 @@
-import { useEffect, useRef, useState, useCallback } from "react";
-import * as Y from "yjs";
-import {
-  Awareness,
-  applyAwarenessUpdate,
-  encodeAwarenessUpdate,
-  removeAwarenessStates,
-} from "y-protocols/awareness";
-import type { ClientWsMessage, PresenceActor, ServerWsMessage } from "@atelier/shared";
-import { getOrCreateSessionActor } from "./actor.js";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type * as Y from "yjs";
+import { getOrCreateSessionActor, rememberActorName } from "./actor.js";
+import { api, ApiError, isTemporary } from "./api.js";
+import { CollabSession, NOT_CONNECTED, type CollabSessionOptions, type LocalPresence } from "./collabSession.js";
 import { socketUrl } from "./socketUrl.js";
 
-function toBase64(bytes: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
-  return btoa(bin);
-}
-
-function fromBase64(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-export interface UseCollabOptions {
+interface UseCollabOptions extends Pick<CollabSessionOptions, "onArtifactEvent" | "onConnected"> {
+  /** Null while there is nothing to edit. */
   artifactId: string | null;
-  enabled: boolean;
-  onFilesChange: (files: Record<string, string>) => void;
-  onArtifactEvent: (
-    event: Extract<ServerWsMessage, { type: "artifact_event" }>["event"],
-    version?: number
-  ) => void;
-  onServerSync?: (latestVersion: number) => void;
 }
 
-export function useCollabRoom(opts: UseCollabOptions) {
-  const [connected, setConnected] = useState(false);
-  const [synced, setSynced] = useState(false);
-  const [docGeneration, setDocGeneration] = useState(0);
-  const [presence, setPresence] = useState<PresenceActor[]>([]);
-  const [selfActorId, setSelfActorId] = useState<string | null>(null);
-  const [awarenessState, setAwarenessState] = useState<Awareness | null>(null);
-  const [actorLabel, setActorLabel] = useState(() => getOrCreateSessionActor().label);
+async function probe(artifactId: string): ReturnType<CollabSessionOptions["probe"]> {
+  try {
+    await api.getExcerpt(artifactId);
+    return "ready";
+  } catch (err) {
+    if (isTemporary(err)) return "unreachable";
+    const status = err instanceof ApiError ? err.status : null;
+    return status === 401 ? "signed-out" : status === 404 ? "trashed" : "ready";
+  }
+}
 
-  const docRef = useRef<Y.Doc | null>(null);
-  const awarenessRef = useRef<Awareness | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
-  const roomEpochRef = useRef<string | null>(null);
-  const actorRef = useRef(getOrCreateSessionActor());
-  const localPresenceRef = useRef<Omit<PresenceActor, "updatedAt" | "actorType">>({
-    actorId: actorRef.current.sessionId,
-    label: actorRef.current.label,
-    color: actorRef.current.color,
+/** Live editing for the artifact on screen. */
+export function useCollabRoom(options: UseCollabOptions) {
+  const { artifactId } = options;
+  const [actor] = useState(getOrCreateSessionActor);
+  const [label, setLabel] = useState(actor.label);
+  const [opened, setOpened] = useState({ artifactId, state: NOT_CONNECTED });
+  // After a switch to another artifact, what is here still belongs to the one before.
+  const state = opened.artifactId === artifactId ? opened.state : NOT_CONNECTED;
+  const session = useRef<CollabSession | null>(null);
+  const presence = useRef<LocalPresence>({
+    actorId: actor.sessionId,
+    label: actor.label,
+    color: actor.color,
     activeView: "canvas",
   });
-  const callbacksRef = useRef(opts);
-  callbacksRef.current = opts;
-
-  const extractFiles = useCallback((doc: Y.Doc): Record<string, string> => {
-    const map = doc.getMap<Y.Text>("files");
-    const out: Record<string, string> = {};
-    map.forEach((yt, key) => {
-      out[key] = yt.toString();
-    });
-    return out;
-  }, []);
-
-  const flushPresenceNow = useCallback(() => {
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    const msg: ClientWsMessage = {
-      type: "presence_update",
-      actor: localPresenceRef.current,
-    };
-    ws.send(JSON.stringify(msg));
-  }, []);
+  const latest = useRef(options);
+  latest.current = options;
 
   useEffect(() => {
-    if (!opts.artifactId || !opts.enabled) {
-      setSynced(false);
-      setConnected(false);
-      setAwarenessState(null);
-      roomEpochRef.current = null;
-      return;
-    }
-
-    let closed = false;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let pongTimer: ReturnType<typeof setTimeout> | null = null;
-    let hasLocalUnsyncedEdits = false;
-    let pendingLocalUpdates: Uint8Array[] = [];
-
-    let currentDoc: Y.Doc | null = null;
-    let currentAwareness: Awareness | null = null;
-    let detachDocListeners: (() => void) | null = null;
-
-    const pushLocalAwareness = (ws: WebSocket | null, aw: Awareness | null, d: Y.Doc | null) => {
-      if (!ws || ws.readyState !== WebSocket.OPEN || !aw || !d) return;
-      const encodedAw = encodeAwarenessUpdate(aw, [d.clientID]);
-      ws.send(
-        JSON.stringify({
-          type: "awareness_update",
-          updateBase64: toBase64(encodedAw),
-        } satisfies ClientWsMessage)
-      );
-    };
-
-    const createFreshDocAndAwareness = () => {
-      detachDocListeners?.();
-      currentAwareness?.destroy();
-      currentDoc?.destroy();
-
-      const doc = new Y.Doc();
-      const awareness = new Awareness(doc);
-      awareness.setLocalStateField("user", {
-        name: actorRef.current.label,
-        color: actorRef.current.color,
-        colorLight: actorRef.current.color + "28",
-      });
-
-      localPresenceRef.current = {
-        ...localPresenceRef.current,
-        awarenessClientId: doc.clientID,
-      };
-
-      const onUpdate = (update: Uint8Array, origin: unknown) => {
-        if (origin !== "remote") {
-          const ws = wsRef.current;
-          const epoch = roomEpochRef.current;
-          if (ws && ws.readyState === WebSocket.OPEN && epoch) {
-            const msg: ClientWsMessage = {
-              type: "yjs_update",
-              roomEpoch: epoch,
-              updateBase64: toBase64(update),
-            };
-            ws.send(JSON.stringify(msg));
-          } else if (epoch) {
-            // Queue genuine offline edits ONLY for the same epoch
-            hasLocalUnsyncedEdits = true;
-            pendingLocalUpdates.push(update);
-          }
-        }
-        const next = extractFiles(doc);
-        if (Object.keys(next).length > 0) {
-          callbacksRef.current.onFilesChange(next);
-        }
-      };
-
-      const onAwarenessUpdate = (
-        changes: { added: number[]; updated: number[]; removed: number[] },
-        origin: unknown
-      ) => {
-        if (origin === "remote") return;
-        const changedClients = [...changes.added, ...changes.updated, ...changes.removed];
-        if (!changedClients.includes(doc.clientID)) return;
-        pushLocalAwareness(wsRef.current, awareness, doc);
-      };
-
-      doc.on("update", onUpdate);
-      awareness.on("update", onAwarenessUpdate);
-
-      detachDocListeners = () => {
-        doc.off("update", onUpdate);
-        awareness.off("update", onAwarenessUpdate);
-      };
-
-      currentDoc = doc;
-      currentAwareness = awareness;
-      docRef.current = doc;
-      awarenessRef.current = awareness;
-      setAwarenessState(awareness);
-      return { doc, awareness };
-    };
-
-    createFreshDocAndAwareness();
-    roomEpochRef.current = null;
-    setSynced(false);
-
-    function connect() {
-      if (closed || !opts.artifactId) return;
-      if (reconnectTimer) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
-      if (pongTimer) {
-        clearTimeout(pongTimer);
-        pongTimer = null;
-      }
-
-      const prev = wsRef.current;
-      if (prev && (prev.readyState === WebSocket.OPEN || prev.readyState === WebSocket.CONNECTING)) {
-        try {
-          prev.close();
-        } catch {
-          // ignore
-        }
-      }
-
-      const ws = new WebSocket(socketUrl("artifact", `?artifactId=${encodeURIComponent(opts.artifactId)}`));
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        if (closed || wsRef.current !== ws) return;
-        setConnected(true);
-        flushPresenceNow();
-        pushLocalAwareness(ws, currentAwareness, currentDoc);
-        // NOTE: NEVER push Y.encodeStateAsUpdate(doc) on onopen!
-        // Always wait for server `init` and verify `roomEpoch` first so sleeping tabs
-        // can NEVER overwrite newer server revisions with a stale Y.Doc!
-      };
-
-      ws.onmessage = (ev) => {
-        if (closed || wsRef.current !== ws) return;
-        let msg: ServerWsMessage;
-        try {
-          msg = JSON.parse(String(ev.data)) as ServerWsMessage;
-        } catch {
-          return;
-        }
-
-        if (msg.type === "pong") {
-          if (pongTimer) {
-            clearTimeout(pongTimer);
-            pongTimer = null;
-          }
-          return;
-        }
-
-        if (msg.type === "init") {
-          const prevEpoch = roomEpochRef.current;
-          const epochChanged = prevEpoch !== null && prevEpoch !== msg.roomEpoch;
-
-          if (epochChanged || !currentDoc) {
-            // Server room was evicted or restarted -> discard stale local Y.Doc completely
-            // and rehydrate fresh from server's authoritative state (zero cross-epoch rollback!)
-            hasLocalUnsyncedEdits = false;
-            pendingLocalUpdates = [];
-            createFreshDocAndAwareness();
-          }
-
-          roomEpochRef.current = msg.roomEpoch;
-          const doc = currentDoc!;
-          Y.applyUpdate(doc, fromBase64(msg.yjsStateBase64), "remote");
-
-          // If this was a transient reconnect to the SAME room epoch and the user genuinely
-          // typed offline, flush only those pending local deltas now.
-          if (!epochChanged && hasLocalUnsyncedEdits && pendingLocalUpdates.length > 0) {
-            const merged = Y.mergeUpdates(pendingLocalUpdates);
-            hasLocalUnsyncedEdits = false;
-            pendingLocalUpdates = [];
-            ws.send(
-              JSON.stringify({
-                type: "yjs_update",
-                roomEpoch: msg.roomEpoch,
-                updateBase64: toBase64(merged),
-              } satisfies ClientWsMessage)
-            );
-          } else {
-            hasLocalUnsyncedEdits = false;
-            pendingLocalUpdates = [];
-          }
-
-          if (msg.selfActorId) setSelfActorId(msg.selfActorId);
-          setPresence(msg.presence);
-          setSynced(true);
-          if (epochChanged) {
-            setDocGeneration((g) => g + 1);
-            flushPresenceNow();
-            pushLocalAwareness(ws, currentAwareness, currentDoc);
-          }
-
-          const hydrated = extractFiles(doc);
-          if (Object.keys(hydrated).length > 0) {
-            callbacksRef.current.onFilesChange(hydrated);
-          }
-          callbacksRef.current.onServerSync?.(msg.latestVersion);
-          return;
-        }
-
-        if (msg.type === "yjs_update") {
-          if (currentDoc) {
-            Y.applyUpdate(currentDoc, fromBase64(msg.updateBase64), "remote");
-          }
-          return;
-        }
-
-        if (msg.type === "awareness_update") {
-          try {
-            if (currentAwareness) {
-              applyAwarenessUpdate(currentAwareness, fromBase64(msg.updateBase64), "remote");
-            }
-          } catch {
-            // ignore malformed awareness frames
-          }
-          return;
-        }
-
-        if (msg.type === "peer_left") {
-          try {
-            if (currentAwareness) {
-              removeAwarenessStates(currentAwareness, [msg.awarenessClientId], "remote");
-            }
-          } catch {
-            // ignore
-          }
-          return;
-        }
-
-        if (msg.type === "presence_state") {
-          setPresence(msg.presence);
-          return;
-        }
-
-        if (msg.type === "artifact_event") {
-          callbacksRef.current.onArtifactEvent(msg.event, msg.version);
-        }
-      };
-
-      ws.onclose = () => {
-        if (wsRef.current !== ws) return;
-        setConnected(false);
-        if (pongTimer) {
-          clearTimeout(pongTimer);
-          pongTimer = null;
-        }
-        if (!closed) {
-          reconnectTimer = setTimeout(connect, 1500);
-        }
-      };
-    }
-
-    // Mobile Safari / tab-sleep resilience: verify socket liveness & refresh immediately on foreground!
-    const handleResume = () => {
-      if (closed || document.visibilityState === "hidden") return;
-      const ws = wsRef.current;
-      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
-        connect();
-        return;
-      }
-      if (ws.readyState === WebSocket.OPEN) {
-        try {
-          ws.send(JSON.stringify({ type: "ping" } satisfies ClientWsMessage));
-          if (pongTimer) clearTimeout(pongTimer);
-          pongTimer = setTimeout(() => {
-            // Socket went silently dead while phone slept -> force immediate clean reconnect
-            if (!closed && wsRef.current === ws) {
-              try {
-                ws.close();
-              } catch {
-                // ignore
-              }
-              connect();
-            }
-          }, 2500);
-        } catch {
-          connect();
-        }
-      }
-      callbacksRef.current.onServerSync?.(-1);
-    };
-
-    document.addEventListener("visibilitychange", handleResume);
-    window.addEventListener("pageshow", handleResume);
-    window.addEventListener("online", handleResume);
-
-    connect();
-
+    if (!artifactId) return;
+    const own = new CollabSession({
+      artifactId,
+      presence: presence.current,
+      openSocket: () => new WebSocket(socketUrl("artifact", `?artifactId=${encodeURIComponent(artifactId)}`)),
+      onState: (next) => setOpened({ artifactId, state: next }),
+      onArtifactEvent: (event) => latest.current.onArtifactEvent(event),
+      onConnected: () => latest.current.onConnected(),
+      probe: () => probe(artifactId),
+    });
+    session.current = own;
     return () => {
-      closed = true;
-      document.removeEventListener("visibilitychange", handleResume);
-      window.removeEventListener("pageshow", handleResume);
-      window.removeEventListener("online", handleResume);
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (pongTimer) clearTimeout(pongTimer);
-      detachDocListeners?.();
-      wsRef.current?.close();
-      wsRef.current = null;
-      currentAwareness?.destroy();
-      awarenessRef.current = null;
-      currentDoc?.destroy();
-      docRef.current = null;
-      roomEpochRef.current = null;
-      setConnected(false);
-      setSynced(false);
-      setAwarenessState(null);
+      session.current = null;
+      own.close();
+      setOpened({ artifactId, state: NOT_CONNECTED });
     };
-  }, [opts.artifactId, opts.enabled, extractFiles, flushPresenceNow]);
+  }, [artifactId]);
 
-  // Partial merge: never wipes activeView / activeFile / slideIndex on pointer moves!
-  const sendPresence = useCallback(
-    (patch: Partial<Omit<PresenceActor, "actorId" | "actorType" | "updatedAt">>) => {
-      if (patch.label) {
-        actorRef.current.label = patch.label;
-        localStorage.setItem("atelier_actor_name", patch.label);
-        setActorLabel(patch.label);
-        awarenessRef.current?.setLocalStateField("user", {
-          name: patch.label,
-          color: actorRef.current.color,
-          colorLight: actorRef.current.color + "28",
-        });
-      }
-      localPresenceRef.current = {
-        ...localPresenceRef.current,
-        ...patch,
-      };
-      flushPresenceNow();
-    },
-    [flushPresenceNow]
-  );
+  /** Changes what others see of this tab. What is left out stays as it is. */
+  const sendPresence = useCallback((patch: Partial<LocalPresence>) => {
+    if (patch.label) {
+      rememberActorName(patch.label);
+      setLabel(patch.label);
+    }
+    presence.current = { ...presence.current, ...patch };
+    session.current?.setPresence(patch);
+  }, []);
 
-  // Pure read-only accessor (re-evaluates cleanly when synced or docGeneration advances on epoch reset)
+  const isSynced = state.files !== null;
   const getYText = useCallback(
-    (filePath: string): Y.Text | null => {
-      if (!synced || !docRef.current) return null;
-      const filesMap = docRef.current.getMap<Y.Text>("files");
-      return filesMap.get(filePath) ?? null;
-    },
-    [synced, docGeneration]
+    (path: string): Y.Text | null => (isSynced ? (session.current?.getText(path) ?? null) : null),
+    [isSynced, state.generation]
   );
-
-  const addVirtualFile = useCallback((filePath: string, initialContent = "") => {
-    const doc = docRef.current;
-    if (!doc) return;
-    const filesMap = doc.getMap<Y.Text>("files");
-    if (!filesMap.has(filePath)) {
-      doc.transact(() => {
-        const yt = new Y.Text();
-        if (initialContent) yt.insert(0, initialContent);
-        filesMap.set(filePath, yt);
-      }, "local");
-    }
-  }, []);
-
-  const deleteVirtualFile = useCallback((filePath: string) => {
-    const doc = docRef.current;
-    if (!doc) return;
-    const filesMap = doc.getMap<Y.Text>("files");
-    if (filesMap.has(filePath)) {
-      doc.transact(() => {
-        filesMap.delete(filePath);
-      }, "local");
-    }
-  }, []);
 
   return {
-    connected,
-    synced,
-    presence,
-    selfActorId,
-    awareness: awarenessState,
-    localActorLabel: actorLabel,
-    localColor: actorRef.current.color,
+    ...state,
+    isSynced,
+    localActorLabel: label,
+    localColor: actor.color,
     getYText,
     sendPresence,
-    addVirtualFile,
-    deleteVirtualFile,
+    addFile: useCallback((path: string) => session.current?.addFile(path), []),
+    deleteFile: useCallback((path: string) => session.current?.deleteFile(path), []),
+    whenReceived: useCallback(async () => (await session.current?.whenReceived()) ?? false, []),
   };
 }

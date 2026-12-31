@@ -210,6 +210,31 @@ describe("snapshots", () => {
     for (const s of readSnapshots(backups).snapshots) verifySnapshot(backups, s, config.dataDir);
   });
 
+  it("does not count looking at an artifact as a change", () => {
+    const { config } = setup();
+    const ctx = open(config);
+    const a = make(ctx, "One");
+    expect(snap(config)).not.toBeNull();
+    typist(ctx, a.id);
+    expect(ctx.repo.collabDocs.read(a.id)).not.toBeNull();
+    expect(snap(config)).toBeNull();
+  });
+
+  it("restores without the live documents, so an open tab can't bring back what the snapshot lacks", () => {
+    const { config: live, backups } = setup();
+    let ctx = open(live);
+    const a = make(ctx, "Notes");
+    typist(ctx, a.id);
+    const { epoch } = ctx.repo.collabDocs.read(a.id)!;
+    snap(live);
+    ctx.close();
+    const config = stopped(live);
+    restoreSnapshot(config, backups, "latest");
+    ctx = open(config);
+    typist(ctx, a.id);
+    expect(ctx.repo.collabDocs.read(a.id)!.epoch).not.toBe(epoch);
+  });
+
   it("notices damaged databases and uploads", () => {
     const { config, backups } = setup();
     const ctx = open(config);

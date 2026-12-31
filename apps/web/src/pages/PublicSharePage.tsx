@@ -1,18 +1,18 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ATELIER_VERSION } from "@atelier/shared";
 import { Check, Code2, Copy, Download, Eye, Maximize2, Minimize2, Moon, Sun } from "lucide-react";
-import { api, type PublicArtifact } from "../lib/api.js";
+import { api } from "../lib/api.js";
 import { copyText } from "../lib/clipboard.js";
 import { useScrollChrome } from "../lib/useScrollChrome.js";
 import { urlResolver } from "../lib/markdown.js";
-import { Centered } from "../components/ui.js";
+import { lazyPart } from "../lib/parts.js";
+import { useServerData } from "../lib/serverData.js";
+import { Centered, Unreachable } from "../components/ui.js";
 
-const MarkdownView = React.lazy(() =>
-  import("../components/MarkdownView.js").then((m) => ({ default: m.MarkdownView }))
-);
-const DeckView = React.lazy(() => import("../components/DeckView.js").then((m) => ({ default: m.DeckView })));
-const DiagramView = React.lazy(() => import("../components/DiagramView.js").then((m) => ({ default: m.DiagramView })));
-const SandboxView = React.lazy(() => import("../components/SandboxView.js").then((m) => ({ default: m.SandboxView })));
+const MarkdownView = lazyPart(() => import("../components/MarkdownView.js").then((m) => m.MarkdownView));
+const DeckView = lazyPart(() => import("../components/DeckView.js").then((m) => m.DeckView));
+const DiagramView = lazyPart(() => import("../components/DiagramView.js").then((m) => m.DiagramView));
+const SandboxView = lazyPart(() => import("../components/SandboxView.js").then((m) => m.SandboxView));
 
 interface PublicSharePageProps {
   slug: string;
@@ -27,10 +27,9 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
   theme,
   onToggleTheme,
 }) => {
-  const [artifact, setArtifact] = useState<PublicArtifact | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { data: artifact, error, isUnreachable } = useServerData(() => api.getPublicArtifact(slug, version), [slug, version]);
   const [showSource, setShowSource] = useState(false);
-  const [activeSourceFile, setActiveSourceFile] = useState<string>("");
+  const [activeSourceFile, setActiveSourceFile] = useState<string | null>(null);
   const [copiedSource, setCopiedSource] = useState(false);
   const [slideIndex, setSlideIndex] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -40,19 +39,11 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
   });
 
   useEffect(() => {
-    api
-      .getPublicArtifact(slug, version)
-      .then((a) => {
-        setArtifact(a);
-        setActiveSourceFile(a.entryFile);
-        setError(null);
-        document.title = `${a.title} — Navuln Atelier`;
-      })
-      .catch((err) => setError(err instanceof Error ? err.message : "Artifact not found"));
+    if (artifact) document.title = `${artifact.title} — Navuln Atelier`;
     return () => {
       document.title = "Navuln Atelier";
     };
-  }, [slug, version]);
+  }, [artifact?.title]);
 
   useEffect(() => {
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -73,6 +64,8 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
     [artifact?.assets, artifact?.projectFiles]
   );
 
+  if (isUnreachable) return <Unreachable />;
+
   if (error) {
     return (
       <Centered>
@@ -86,7 +79,8 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
 
   const filePaths = Object.keys(artifact.files).sort();
   const entryContent = artifact.files[artifact.entryFile] ?? Object.values(artifact.files)[0] ?? "";
-  const selectedSource = artifact.files[activeSourceFile] ?? entryContent;
+  const sourceFile = activeSourceFile !== null && artifact.files[activeSourceFile] !== undefined ? activeSourceFile : artifact.entryFile;
+  const selectedSource = artifact.files[sourceFile] ?? entryContent;
   const isMarkdown = artifact.kind === "markdown";
   const isMarkdownDeck =
     artifact.kind === "deck" && !/\.(tsx|ts|jsx|js)$/i.test(artifact.entryFile);
@@ -161,7 +155,7 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
                     type="button"
                     onClick={() => setActiveSourceFile(fp)}
                     className={`px-2.5 py-1 mono text-[11px] border cursor-pointer ${
-                      fp === activeSourceFile
+                      fp === sourceFile
                         ? "border-[var(--fg)] bg-[var(--bg)] text-[var(--fg)]"
                         : "border-transparent text-[var(--fg-muted)]"
                     }`}

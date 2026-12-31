@@ -1,16 +1,17 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo } from "react";
 import type { ArtifactSummary, ProjectSummary } from "@atelier/shared";
 import { Folder, MessageSquare } from "lucide-react";
 import { ArtifactCollection } from "../components/workspace/ArtifactItems.js";
 import { InboxView } from "../components/workspace/Inbox.js";
 import { NewArtifactButton, PageHeader, Shell, type AppChrome } from "../components/workspace/Shell.js";
 import { Toolbar, useArtifactFilter } from "../components/workspace/Toolbar.js";
-import { toast } from "../components/ui.js";
+import { toast, Unreachable } from "../components/ui.js";
 import { api } from "../lib/api.js";
 import { copyText } from "../lib/clipboard.js";
 import { errorMessage, KIND_LABEL, plural, relativeTime } from "../lib/format.js";
 import { Link, projectPath, type WorkspaceView } from "../lib/nav.js";
 import { openOverlay } from "../lib/overlays.js";
+import { useServerData } from "../lib/serverData.js";
 import { useWorkspace } from "../lib/workspace.js";
 
 const Section: React.FC<{ title: string; to?: string; children: React.ReactNode }> = ({ title, to, children }) => (
@@ -147,21 +148,14 @@ const ListView: React.FC<{ title: string; source: ArtifactSummary[]; empty: stri
 
 const TrashView: React.FC = () => {
   const { revision, refresh } = useWorkspace();
-  const [items, setItems] = useState<ArtifactSummary[] | null>(null);
-  const load = () =>
-    api.listArtifacts({ trashed: true }).then(
-      (res) => setItems(res.artifacts),
-      (err) => toast(errorMessage(err, "Could not load Trash"), { error: true })
-    );
-  useEffect(() => {
-    void load();
-  }, [revision]);
+  const { data, error, reload } = useServerData(() => api.listArtifacts({ trashed: true }), [], revision);
+  const items = data?.artifacts;
 
   const act = async (action: () => Promise<unknown>, done: string) => {
     try {
       await action();
       toast(done);
-      await Promise.all([load(), refresh()]);
+      await Promise.all([reload(), refresh()]);
     } catch (err) {
       toast(errorMessage(err, "That didn't work"), { error: true });
     }
@@ -189,7 +183,7 @@ const TrashView: React.FC = () => {
         )}
       </PageHeader>
       <p className="m-0 -mt-5 text-[13px] text-[var(--fg-muted)]">
-        {items?.length === 0 ? "Trash is empty." : "Deleted for good 30 days after they land here."}
+        {error?.message ?? (items?.length === 0 ? "Trash is empty." : "Deleted for good 30 days after they land here.")}
       </p>
       {items && items.length > 0 && (
         <div className="border border-[var(--border)] divide-y divide-[var(--border-subtle)]">
@@ -239,7 +233,7 @@ const TITLES: Record<WorkspaceView, string> = {
 };
 
 export const WorkspacePage: React.FC<AppChrome & { view: WorkspaceView }> = ({ view, ...chrome }) => {
-  const { artifacts, loaded, error, refresh } = useWorkspace();
+  const { artifacts, loaded, error, isUnreachable, refresh } = useWorkspace();
   const starred = useMemo(() => artifacts.filter((a) => a.starred), [artifacts]);
   useEffect(() => {
     document.title = view === "home" ? "Navuln Atelier" : `${TITLES[view]} — Navuln Atelier`;
@@ -249,13 +243,15 @@ export const WorkspacePage: React.FC<AppChrome & { view: WorkspaceView }> = ({ v
     <Shell {...chrome} scrollKey={view}>
       {error && (
         <div role="alert" className="flex items-center justify-between gap-3 px-3.5 py-2.5 border border-[var(--danger)] text-[13px]">
-          <span>{error}</span>
+          <span>{error.message}</span>
           <button type="button" onClick={() => void refresh()} className="sp-btn sp-btn-ghost">
             Retry
           </button>
         </div>
       )}
-      {!loaded ? null : view === "home" ? (
+      {isUnreachable ? (
+        <Unreachable />
+      ) : !loaded ? null : view === "home" ? (
         <HomeView theme={chrome.theme} />
       ) : view === "all" ? (
         <ListView key="all" title="All artifacts" source={artifacts} empty="No artifacts yet." theme={chrome.theme} />

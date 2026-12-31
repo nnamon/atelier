@@ -8,6 +8,7 @@ import {
   computeTreeDiff,
   formatFeedbackPrompt,
   normalizeFilePath,
+  normalizeText,
   type AnnotationAnchor,
   type AnnotationReply,
   type AnnotationThread,
@@ -35,6 +36,7 @@ import {
 } from "@atelier/shared";
 
 import { storeBlob } from "./blobs.js";
+import { CollabDocStore } from "./collabDocs.js";
 import { ConflictError, PatchConflictError, VersionConflictError } from "./errors.js";
 import { inferMimeFromFilename } from "./mime.js";
 import { PreviewStore, type PreviewWanted, type Theme } from "./previews.js";
@@ -183,6 +185,7 @@ export function hasSameFiles(a: Record<string, string>, b: Record<string, string
 export class AtelierRepository {
   readonly projects: ProjectStore;
   readonly previews: PreviewStore;
+  readonly collabDocs: CollabDocStore;
 
   constructor(
     private readonly db: Database,
@@ -192,8 +195,14 @@ export class AtelierRepository {
     mkdirSync(this.blobsDir, { recursive: true });
     this.projects = new ProjectStore(db, blobsDir, maxAssetBytes);
     this.previews = new PreviewStore(db, blobsDir);
+    this.collabDocs = new CollabDocStore(db);
     this.purgeExpiredTrash();
     this.backfillIndexes();
+  }
+
+  /** Writes everything `run` writes, or nothing if it throws. */
+  transaction<T>(run: () => T): T {
+    return this.db.transaction(run)();
   }
 
   /** Indexes artifacts created before full-text search and backlinks existed. */
@@ -270,7 +279,7 @@ export class AtelierRepository {
     const byHash = new Map(rows.map((r) => [r.hash, r.content]));
     const out: Record<string, string> = {};
     for (const [path, hash] of Object.entries(manifest)) {
-      out[path] = byHash.get(hash) ?? "";
+      out[path] = normalizeText(byHash.get(hash) ?? "");
     }
     return out;
   }
@@ -293,7 +302,7 @@ export class AtelierRepository {
     const manifest: Record<string, string> = {};
     for (const [rawPath, content] of Object.entries(files)) {
       const cleanPath = normalizeFilePath(rawPath);
-      manifest[cleanPath] = this.putTextBlob(content);
+      manifest[cleanPath] = this.putTextBlob(normalizeText(content));
     }
 
     const ts = nowIso();
@@ -730,7 +739,8 @@ export class AtelierRepository {
       }
 
       let content = baseContent;
-      for (const edit of input.edits) {
+      const edits = input.edits.map((e) => ({ ...e, oldStr: normalizeText(e.oldStr), newStr: normalizeText(e.newStr) }));
+      for (const edit of edits) {
         if (edit.oldStr === "") {
           throw new Error("Patch `oldStr` cannot be empty; use update_artifact for full replacement.");
         }

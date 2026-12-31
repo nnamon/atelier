@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import type { ActivityItem, InboxThread } from "@atelier/shared";
 import { Check } from "lucide-react";
 import { colorForAuthor, getOrCreateSessionActor } from "../../lib/actor.js";
 import { api } from "../../lib/api.js";
 import { errorMessage, relativeTime } from "../../lib/format.js";
 import { Link, studioPath } from "../../lib/nav.js";
+import { useServerData } from "../../lib/serverData.js";
 import { useWorkspace } from "../../lib/workspace.js";
 import { toast } from "../ui.js";
 
@@ -30,31 +31,21 @@ function describe(item: ActivityItem): string {
 
 export const ActivityFeed: React.FC<{ project?: string; limit: number }> = ({ project, limit }) => {
   const { revision } = useWorkspace();
-  const [items, setItems] = useState<ActivityItem[] | null>(null);
-  useEffect(() => {
-    let live = true;
-    api.listActivity({ project, limit }).then(
-      (res) => live && setItems(res.items),
-      () => live && setItems([])
-    );
-    return () => {
-      live = false;
-    };
-  }, [project, limit, revision]);
+  const { data } = useServerData(() => api.listActivity({ project, limit }), [project, limit], revision);
 
   // An agent saving ten times in a row is one line, not ten.
   const rows = useMemo(() => {
     const out: Array<ActivityItem & { count: number }> = [];
-    for (const item of items ?? []) {
+    for (const item of data?.items ?? []) {
       const prev = out[out.length - 1];
       if (prev && prev.type === item.type && prev.artifactId === item.artifactId && prev.authorLabel === item.authorLabel) {
         prev.count++;
       } else out.push({ ...item, count: 1 });
     }
     return out;
-  }, [items]);
+  }, [data]);
 
-  if (items === null) return null;
+  if (!data) return null;
   if (rows.length === 0) return <p className="m-0 text-[12.5px] text-[var(--fg-muted)]">Nothing has happened yet.</p>;
   return (
     <ul className="m-0 p-0 list-none flex flex-col gap-2.5">
@@ -166,20 +157,8 @@ const ThreadCard: React.FC<{ thread: InboxThread; onChanged: () => void }> = ({ 
 
 export const InboxView: React.FC = () => {
   const { revision, refresh } = useWorkspace();
-  const [threads, setThreads] = useState<InboxThread[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = async () => {
-    try {
-      setThreads((await api.listInbox()).threads);
-      setError(null);
-    } catch (err) {
-      setError(errorMessage(err, "Could not load comments"));
-    }
-  };
-  useEffect(() => {
-    void load();
-  }, [revision]);
+  const { data, error, reload } = useServerData(api.listInbox, [], revision);
+  const threads = data?.threads;
 
   const groups = useMemo(() => {
     const byArtifact = new Map<string, InboxThread[]>();
@@ -194,7 +173,7 @@ export const InboxView: React.FC = () => {
   return (
     <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_300px] items-start">
       <section aria-label="Open comments" className="flex flex-col gap-5 min-w-0">
-        {error && <p className="m-0 text-[13px] text-[var(--danger)]">{error}</p>}
+        {error && <p className="m-0 text-[13px] text-[var(--danger)]">{error.message}</p>}
         {threads?.length === 0 && (
           <p className="m-0 text-[13.5px] text-[var(--fg-muted)]">
             No open comments. Anything you or an agent leaves on an artifact shows up here until it's resolved.
@@ -214,7 +193,7 @@ export const InboxView: React.FC = () => {
                   key={t.id}
                   thread={t}
                   onChanged={() => {
-                    void load();
+                    void reload();
                     void refresh();
                   }}
                 />

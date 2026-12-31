@@ -15,6 +15,7 @@ import {
   type ProjectFile,
 } from "@atelier/shared";
 import type { AtelierConfig } from "../config.js";
+import { describeError } from "../db/errors.js";
 import {
   ConflictError,
   PatchConflictError,
@@ -194,7 +195,7 @@ export function createAtelierMcpServer(
           eventsUrl: `${base}/api/artifacts/${encodeURIComponent(artifact.slug)}/events`,
         });
       } catch (err) {
-        return errText(err instanceof Error ? err.message : String(err));
+        return errText(describeError(err));
       }
     }
   );
@@ -271,7 +272,7 @@ export function createAtelierMcpServer(
 
         return okJson({ ...(await receipt(updated)), createdRevision });
       } catch (err) {
-        return errText(err instanceof Error ? err.message : String(err));
+        return errText(describeError(err));
       }
     }
   );
@@ -360,7 +361,7 @@ export function createAtelierMcpServer(
             `${err.message}\n\nLatest content of ${err.filePath}:\n\`\`\`\n${snippet}\n\`\`\``
           );
         }
-        return errText(err instanceof Error ? err.message : String(err));
+        return errText(describeError(err));
       }
     }
   );
@@ -631,7 +632,7 @@ export function createAtelierMcpServer(
         events.pingWorkspace();
         return okJson(result);
       } catch (err) {
-        return errText(err instanceof Error ? err.message : String(err));
+        return errText(describeError(err));
       }
     }
   );
@@ -908,7 +909,7 @@ export function createAtelierMcpServer(
           fullUrl: `${config.publicUrl}${asset.url}`,
         });
       } catch (err) {
-        return errText(err instanceof Error ? err.message : String(err));
+        return errText(describeError(err));
       }
     }
   );
@@ -971,7 +972,7 @@ export function createAtelierMcpServer(
         });
       } catch (err) {
         if (err instanceof ConflictError) return errText(err.message);
-        return errText(err instanceof Error ? err.message : String(err));
+        return errText(describeError(err));
       }
     }
   );
