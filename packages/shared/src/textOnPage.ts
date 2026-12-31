@@ -7,18 +7,35 @@ interface Piece extends Passage {
 
 /** What is written in a part of a web page, in one piece, and where on the page each of its words is. */
 export class TextOnPage {
-  text = "";
+  private readonly parts: string[] = [];
+  private length = 0;
+  private whole: string | undefined;
   private readonly pieces: Piece[] = [];
   private finder: ((quote: Quote) => FoundQuote | null) | undefined;
+  /** Where the last word ends. */
+  protected end = 0;
+
+  get text(): string {
+    return (this.whole ??= this.parts.join(""));
+  }
+
+  private append(words: string): void {
+    this.parts.push(words);
+    this.length += words.length;
+    this.whole = undefined;
+  }
 
   protected add(node: Text | Element, words: string): void {
-    const from = this.text.length;
-    this.text += words;
-    if (words) this.pieces.push({ node, from, to: this.text.length });
+    if (!words) return;
+    const from = this.length;
+    this.append(words);
+    this.pieces.push({ node, from, to: this.length });
+    const end = words.trimEnd().length;
+    if (end) this.end = from + end;
   }
 
   protected separate(by: string): void {
-    if (this.text && !/\s$/.test(this.text)) this.text += by;
+    if (this.length && this.end === this.length) this.append(by);
   }
 
   find(quote: Quote): FoundQuote | null {

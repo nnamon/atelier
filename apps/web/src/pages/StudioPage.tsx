@@ -44,7 +44,8 @@ import { commentDraft, hasDraft, useDraft } from "../lib/drafts.js";
 import { markdownReference, uniqueFilename } from "../lib/fileDrop.js";
 import { errorMessage, MOD } from "../lib/format.js";
 import { keepKeyboard, keyName } from "../lib/keyboard.js";
-import { findTaskMarks, urlResolver } from "../lib/markdown.js";
+import { findTaskMarks } from "../lib/markdown.js";
+import { useUrlResolver } from "../lib/markdownEnhance.js";
 import { goBack, Link, navigate, projectPath, studioPath } from "../lib/nav.js";
 import { setPageCommands, type PaletteCommand } from "../lib/overlays.js";
 import { lazyPart } from "../lib/parts.js";
@@ -636,10 +637,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     if (await act(() => api.updateArtifact(artifact.id, { title }), "Could not rename")) await refresh();
   };
 
-  const resolveUrl = useMemo(
-    () => (artifact ? urlResolver(past ? { ...artifact, files: past.files } : artifact) : undefined),
-    [past, artifact?.files, artifact?.assets, artifact?.projectFiles]
-  );
+  const resolveUrl = useUrlResolver(artifact && past ? { ...artifact, files: past.files } : artifact);
 
   const insertFiles = useCallback(
     async (files: LocalFile[]): Promise<string> => {
@@ -952,6 +950,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       return (
         <MarkdownView
           content={currentEntryContent}
+          source={`${artifact.id} ${past?.version}`}
           theme={theme}
           annotateMode={annotateMode}
           annotations={documentAnnotations}

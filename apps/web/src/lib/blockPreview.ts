@@ -92,7 +92,7 @@ export function detectMarkdownBlocks(docText: string): DetectedBlock[] {
     const line = lines[i]!;
     const trimmed = line.trim();
 
-    // 1. Fenced code block (``` or ```mermaid)
+    // 1. Fenced code block (```, ```mermaid or ```math)
     const fenceMatch = trimmed.match(/^(`{3,}|~{3,})\s*([a-zA-Z0-9_-]*)/);
     if (fenceMatch) {
       const marker = fenceMatch[1]!.slice(0, 3);
@@ -106,7 +106,7 @@ export function detectMarkdownBlocks(docText: string): DetectedBlock[] {
         const to = lineOffsets[j]! + lines[j]!.length;
         const inner = lines.slice(i + 1, j).join("\n");
         blocks.push({
-          type: lang === "mermaid" ? "mermaid" : "code",
+          type: lang === "mermaid" || lang === "math" ? lang : "code",
           from,
           to,
           startLine: i + 1,
@@ -123,10 +123,10 @@ export function detectMarkdownBlocks(docText: string): DetectedBlock[] {
     const mathEnd = trimmed === "$$" ? "$$" : trimmed === "\\[" ? "\\]" : undefined;
     if (mathEnd) {
       let j = i + 1;
-      while (j < lines.length && lines[j]!.trim() !== mathEnd) {
+      while (lines[j]?.trim() && lines[j]!.trim() !== mathEnd) {
         j++;
       }
-      if (j < lines.length) {
+      if (lines[j]?.trim()) {
         const from = lineOffsets[i]!;
         const to = lineOffsets[j]! + lines[j]!.length;
         blocks.push({

@@ -3,7 +3,7 @@ import { quoteOf, type AnnotationThread, type PresenceActor } from "@atelier/sha
 import { shortActorLabel } from "../lib/actor.js";
 import type { CurrentText } from "../lib/articleText.js";
 import { layOutNotes, markStyles, markWords, type Box, type NotesLayout } from "../lib/notes.js";
-import { blockForLine } from "../lib/readingAnchor.js";
+import { blockFinder } from "../lib/readingAnchor.js";
 
 const ROOM_FOR_NAMES = 96;
 const DOT = 15;
@@ -132,17 +132,21 @@ export const MarginNotes: React.FC<MarginNotesProps> = ({
 
   const measure = () => {
     const article = articleRef.current!;
+    let find: ReturnType<typeof blockFinder> | undefined;
+    const blockForLine = (line: number) => (find ??= blockFinder(article))(line);
     const boxOf = ({ annotation: { anchor }, place }: (typeof places)[number]): Box | undefined => {
       if (place) return read().boxOf(place);
       // About a picture without a name.
-      return !anchor.quote && anchor.line ? blockForLine(article, anchor.line)?.getBoundingClientRect() : undefined;
+      return !anchor.quote && anchor.line ? blockForLine(anchor.line)?.getBoundingClientRect() : undefined;
     };
     const comments = places.flatMap((it) => {
       const box = it.annotation.status === "open" && boxOf(it);
       return box ? [{ annotation: it.annotation, box }] : [];
     });
     const people = others.flatMap((actor) => {
-      const box = blockOf(article, actor)?.getBoundingClientRect();
+      const { activeLine, activeSection } = actor;
+      const block = activeLine ? blockForLine(activeLine) : headingOf(article, activeSection);
+      const box = block?.getBoundingClientRect();
       return box?.height ? [{ actor, box }] : [];
     });
     setLayout(layOutNotes(article, layerRef.current!.getBoundingClientRect(), comments, people, presence));
@@ -160,10 +164,9 @@ export const MarginNotes: React.FC<MarginNotesProps> = ({
   return <NotesLayer {...props} ref={layerRef} layout={layout} onPoint={setPointedId} />;
 };
 
-/** The block that somebody has on screen or is writing in. */
-function blockOf(article: HTMLElement, { activeLine, activeSection }: PresenceActor): Element | null {
-  if (activeLine) return blockForLine(article, activeLine);
-  const section = activeSection?.trim().toLowerCase();
-  if (!section) return null;
-  return [...article.querySelectorAll("h1, h2, h3, h4")].find((it) => it.textContent!.toLowerCase().includes(section)) ?? null;
+/** The heading of the part that somebody has on screen. */
+function headingOf(article: HTMLElement, name?: string): Element | undefined {
+  const section = name?.trim().toLowerCase();
+  if (!section) return;
+  return [...article.querySelectorAll("h1, h2, h3, h4")].find((it) => it.textContent!.toLowerCase().includes(section));
 }

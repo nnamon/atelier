@@ -186,6 +186,7 @@ export function completeAnchor(anchor: AnnotationAnchor, artifact: Commented): {
 
   if (anchor.quote === undefined) {
     if (!part) return { anchor };
+    if (anchor.line !== undefined && !source.text.slice(part.from, part.to).trim()) return problem(`Line ${anchor.line} of "${path}" is empty.`);
     const { from, to } = source.span(source.lineOf(part.from));
     const words = wordsOfLine(source.text.slice(from, to));
     return words ? keep(from + words.from, from + words.to) : { anchor };

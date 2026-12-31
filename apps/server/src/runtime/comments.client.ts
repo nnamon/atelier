@@ -82,9 +82,9 @@ class PageText extends TextOnPage {
       if (!(node instanceof Element) || node.matches(NO_WORDS)) continue;
       const isInline = getComputedStyle(node).display === "inline" && !/^(?:br|text)$/.test(node.localName);
       if (!isInline) this.separate("\n");
-      const before = this.text.length;
+      const before = this.end;
       if (!node.matches("textarea, select")) this.read(node);
-      if (!this.text.slice(before).trim()) this.add(node, nameOf(node));
+      if (this.end === before) this.add(node, nameOf(node));
       if (!isInline) this.separate("\n");
     }
   }

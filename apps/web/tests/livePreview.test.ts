@@ -55,6 +55,12 @@ describe("Obsidian Live Preview Markdown", () => {
     expect(blocks[0]!.content).toBe("a^2 + b^2 = c^2");
   });
 
+  test("finds the same formulas as the Reading view", () => {
+    const found = (doc: string) => detectMarkdownBlocks(doc).map(({ type, content }) => [type, content]);
+    expect(found("```math\nx\n```")).toEqual([["math", "x"]]);
+    expect(found("$$\n\ntext\n\n$$\ny\n$$")).toEqual([["math", "y"]]);
+  });
+
   test("shows a document as the Reading view does", () => {
     const cases: Array<[source: string, shown: string]> = [
       ["## A **bold** heading ##", "A bold heading "],
@@ -77,6 +83,7 @@ describe("Obsidian Live Preview Markdown", () => {
       ["Costs $5 to $10.", "Costs $5 to $10."],
       ["Let \\(x^2\\) be", "Let  be"],
       ["Escaped \\(only words\\)", "Escaped (only words)"],
+      ["So $`x^2`$ is and https://x.y/?$a=1&$b=2", "So  is and https://x.y/?$a=1&$b=2"],
       ["Line\\\nbreak", "Line\nbreak"],
       ["---\ntitle: A *b*\n---\n\nText", "---\ntitle: A *b*\n---\n\nText"],
       ["    indented **code**", "    indented **code**"],

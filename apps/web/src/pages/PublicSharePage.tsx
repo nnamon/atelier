@@ -1,10 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { ATELIER_VERSION } from "@atelier/shared";
 import { Check, Code2, Copy, Download, Eye, Maximize2, Minimize2, Moon, Sun } from "lucide-react";
 import { api } from "../lib/api.js";
 import { copyText } from "../lib/clipboard.js";
 import { keepKeyboard, stage } from "../lib/keyboard.js";
-import { urlResolver } from "../lib/markdown.js";
+import { useUrlResolver } from "../lib/markdownEnhance.js";
 import { lazyPart } from "../lib/parts.js";
 import { useSlide } from "../lib/places.js";
 import { useServerData } from "../lib/serverData.js";
@@ -64,10 +64,7 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
     };
   }, [artifact?.title]);
 
-  const resolveUrl = useMemo(
-    () => (artifact ? urlResolver(artifact) : undefined),
-    [artifact?.files, artifact?.assets, artifact?.projectFiles]
-  );
+  const resolveUrl = useUrlResolver(artifact);
 
   if (isUnreachable) return <Unreachable />;
 

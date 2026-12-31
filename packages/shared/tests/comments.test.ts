@@ -138,6 +138,7 @@ describe("completeAnchor", () => {
     expect(complete({ quote: "time limit" }).problem).toContain('"time limit" is not in "index.md"');
     expect(complete({ quote: "timeout" }).problem).toContain("more than once");
     expect(complete({ line: 70 }).problem).toContain("has only 7 lines");
+    expect(complete({ line: 2 }).problem).toBe('Line 2 of "index.md" is empty.');
     expect(complete({ quote: "a", filePath: "b.md" }).problem).toContain('no file "b.md"');
     expect(complete({ quote: "toString", filePath: "toString" }).problem).toContain("no file");
     expect(complete({ slideIndex: 2 }, deck("One\n\n---\nTwo")).problem).toContain("only 2 slides");

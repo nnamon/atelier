@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { RevisionSummary } from "@atelier/shared";
 import { markdownReference, uniqueFilename } from "../src/lib/fileDrop.js";
 import { byName } from "../src/lib/format.js";
+import { patience } from "../src/lib/pacedText.js";
 import { groupRevisions } from "../src/lib/revisions.js";
 
 test("groupRevisions folds one author's autosaves and splits on author change or a long pause", () => {
@@ -23,6 +24,15 @@ test("byName takes numbers for what they are", () => {
   const files = ["p10.png", "b.png", "p2.png", "Intro.mp3", "ä.png"].map((path) => ({ path }));
   expect(byName(files, (file) => file.path).map((file) => file.path)).toEqual(["ä.png", "b.png", "Intro.mp3", "p2.png", "p10.png"]);
   expect(files[0]!.path).toBe("p10.png");
+});
+
+test("showing a large text again leaves time for the typing", () => {
+  expect(patience(5)).toEqual({ pause: 0, most: 0 });
+  for (const cost of [30, 200, 640, 3_000]) {
+    const { pause, most } = patience(cost);
+    expect(pause).toBeWithin(100, 501);
+    expect(cost / most).toBeLessThanOrEqual(0.25);
+  }
 });
 
 test("uniqueFilename never overwrites an existing asset", () => {

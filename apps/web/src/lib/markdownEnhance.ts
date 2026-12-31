@@ -1,5 +1,23 @@
-import { useEffect, useLayoutEffect, useMemo, useReducer, type RefObject } from "react";
-import { loadKatex, MATH_PENDING, renderSafeMarkdown, type MarkdownOptions } from "./markdown.js";
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, type RefObject } from "react";
+import { loadKatex, MATH_PENDING, namesIn, renderSafeMarkdown, urlResolver, type MarkdownOptions, type Names } from "./markdown.js";
+
+const isSame = (a: Record<string, string>, b: Record<string, string>): boolean => {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((it) => a[it] === b[it]);
+};
+
+/** Finds what an artifact's text names. The same function until that changes, because a document is rendered again for a new one. */
+export function useUrlResolver(artifact: Parameters<typeof namesIn>[0] | null | undefined): MarkdownOptions["resolveUrl"] {
+  const { files, entryFile, assets, projectFiles } = artifact ?? {};
+  const last = useRef<{ names: Names; resolve: ReturnType<typeof urlResolver> } | null>(null);
+  return useMemo(() => {
+    if (!artifact) return undefined;
+    const names = namesIn(artifact);
+    const isKnown = last.current && isSame(last.current.names.texts, names.texts) && isSame(last.current.names.urls, names.urls);
+    if (!isKnown) last.current = { names, resolve: urlResolver(names) };
+    return last.current!.resolve;
+  }, [files, entryFile, assets, projectFiles]);
+}
 
 /** Rendered, sanitized HTML; re-renders once KaTeX arrives if the document needed it. */
 export function useRenderedMarkdown(content: string, opts: MarkdownOptions = {}): string {

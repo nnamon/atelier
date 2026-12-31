@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { findTaskMarks, slugifyHeading, splitFrontmatter, renderUnsanitizedMarkdown, urlResolver } from "../src/lib/markdown.js";
+import katex from "katex";
+import {
+  findTaskMarks,
+  namesIn,
+  provideKatex,
+  renderUnsanitizedMarkdown,
+  slugifyHeading,
+  splitFrontmatter,
+  urlResolver,
+} from "../src/lib/markdown.js";
 
 describe("splitFrontmatter", () => {
   test("reads scalars, quoted values, and lists", () => {
@@ -26,12 +35,13 @@ test("findTaskMarks finds every task marker and skips fenced code", () => {
 });
 
 test("urlResolver finds the other files, assets and shared files, and nothing else", () => {
-  const resolve = urlResolver({
+  const names = namesIn({
     files: { "index.md": "# Doc", "img/logo.svg": "<svg/>", "data/table.csv": "a,ü" },
     entryFile: "index.md",
     assets: [{ filename: "my chart.png", url: "/blob/1" }],
     projectFiles: [{ path: "img/a.png", url: "/blob/2" }],
   });
+  const resolve = urlResolver(names);
   expect(resolve("my%20chart.png")).toBe("/blob/1");
   expect(resolve("./assets/my chart.png")).toBe("/blob/1");
   expect(resolve("img/my chart.png")).toBe("/blob/1");
@@ -145,4 +155,57 @@ test("shows formulas in the notations of TeX, and leaves escaped brackets alone"
     expect([text, formulas(text)]).toEqual([text, 0]);
   }
   expect(renderUnsanitizedMarkdown("\\[1\\] A source")).toContain("[1] A source");
+});
+
+/** What is rendered, with each formula as `«x»`, or as `«D x»` when it stands alone. */
+function withFormulas(text: string): string {
+  const renderToString = (tex: string, options?: { displayMode?: boolean }) => `«${options?.displayMode ? "D " : ""}${tex}»`;
+  provideKatex({ ...katex, renderToString });
+  const html = renderUnsanitizedMarkdown(text);
+  provideKatex(katex);
+  return html;
+}
+
+test("shows formulas in GitHub's notations too", () => {
+  expect(withFormulas("So $`\\sqrt{x}`$ is")).toContain("So «\\sqrt{x}» is");
+  expect(withFormulas("```math\na\\\\\nb\n```")).toContain('<p data-line="1"><span class="md-math">«D a\\\\\nb»</span></p>');
+  expect(withFormulas("- item\n\n  ```math\n  x\n  ```")).toContain('<p data-line="3"><span class="md-math">«D x»</span></p>');
+  // Code is no part of a formula.
+  for (const text of ["$A=`x`;$B", "`ps` $$ and `kill` $$"]) expect(withFormulas(text)).not.toContain("«");
+});
+
+test("looks for no formulas in addresses, descriptions and tags", () => {
+  const cases: Array<[source: string, rendered: string]> = [
+    ["[x](/users?$filter=a&$top=5)", 'href="/users?$filter=a&amp;$top=5"'],
+    ["https://x.y/?$filter=a&$top=5 or $x$", 'href="https://x.y/?$filter=a&amp;$top=5"'],
+    ["https://x.y/?$filter=a&$top=5 or $x$", "</a> or «x»"],
+    ["[x](https://x.y \"a $b$\") $c$", 'title="a $b$"'],
+    ["![An area $x^2$](a.png)", 'alt="An area $x^2$"'],
+    ["![An area $$x^2$$](a.png)", 'alt="An area $$x^2$$"'],
+    ['<a href="/?q=$a$b">$c$</a>', '<a href="/?q=$a$b">«c»</a>'],
+    ["[$x$](https://x.y)", ">«x»</a>"],
+    ["$E[X](t)$", "«E[X](t)»"],
+    ["$a<b$ and $c>d$", "«a<b» and «c>d»"],
+    ["$\\href{https://x.y}{z}$", "«\\href{https://x.y}{z}»"],
+    ["[0,1](see $x$)", "[0,1](see «x»)"],
+  ];
+  for (const [source, rendered] of cases) expect([source, withFormulas(source)]).toEqual([source, expect.stringContaining(rendered)]);
+});
+
+test("a heading with a formula keeps its address when another formula is added above", () => {
+  const heading = "## Energy $E=mc^2$";
+  for (const text of [heading, `$a$\n\n${heading}`]) expect(renderUnsanitizedMarkdown(text)).toContain('data-slug="energy-emc2"');
+  expect(renderUnsanitizedMarkdown("[[other#Energy $E=mc^2$]]")).toContain('href="/a/other#energy-emc2"');
+});
+
+test("two dollars that belong to no formula spoil only their own paragraph", () => {
+  const html = withFormulas("US$$ 5\n\n$$x$$\n\ntext\n\n$$\ny\n$$").replace(/<\/?(?:span|p)[^>]*>/g, "");
+  expect(html).toBe("US$$ 5\n«D x»\ntext\n«D y»\n");
+});
+
+test("a text can name what stands in for its code and formulas", () => {
+  const text = "@@MATH_0@@ @@SHIELD_0@@ $x$ `@@MATH_1@@`\n\n```\n@@SHIELD_1@@ @@MATH_2@@\n```";
+  const html = withFormulas(text);
+  expect(html).toContain("@@MATH_0@@ @@SHIELD_0@@ «x» <code>@@MATH_1@@</code>");
+  expect(html).toContain("@@SHIELD_1@@ @@MATH_2@@\n</code>");
 });

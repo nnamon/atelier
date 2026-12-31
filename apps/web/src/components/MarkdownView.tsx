@@ -4,6 +4,7 @@ import { BLOCKS, revealPassage, useArticleText } from "../lib/articleText.js";
 import { useMarkdownEnhancements, useRenderedMarkdown } from "../lib/markdownEnhance.js";
 import { copyText } from "../lib/clipboard.js";
 import { stage, takeKeyboard } from "../lib/keyboard.js";
+import { usePacedText } from "../lib/pacedText.js";
 import { patchBlocks } from "../lib/patchBlocks.js";
 import { holdPlace } from "../lib/places.js";
 import {
@@ -24,6 +25,8 @@ import { Dialog, toast } from "./ui.js";
 
 interface MarkdownViewProps {
   content: string;
+  /** Which text that is, so that another one is shown at once. */
+  source?: string;
   theme: "light" | "dark";
   annotateMode: boolean;
   annotations: AnnotationThread[];
@@ -87,7 +90,8 @@ function headingText(h: HTMLElement): string {
 }
 
 export const MarkdownView: React.FC<MarkdownViewProps> = ({
-  content,
+  content: newest,
+  source,
   theme,
   annotateMode,
   annotations,
@@ -114,6 +118,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
   part,
   onJump,
 }) => {
+  const { text: content, showNow } = usePacedText(newest, source);
   const onHeadingsRef = useRef(onHeadings);
   onHeadingsRef.current = onHeadings;
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -347,6 +352,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     if (task && onToggleTask) {
       // The document is the source of truth: it re-renders checked once the edit lands.
       e.preventDefault();
+      showNow();
       onToggleTask(Number(task.dataset.task), articleWrapRef.current!.querySelectorAll("input.md-task").length);
       return true;
     }

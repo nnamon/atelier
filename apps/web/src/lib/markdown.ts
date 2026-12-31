@@ -70,34 +70,49 @@ export interface MarkdownOptions {
   firstLine?: number;
 }
 
-/** Finds what an artifact's text names: its other files, which come as `data:` URIs, its assets, and its project's shared files. */
-export function urlResolver(artifact: {
+/** What the text of an artifact can name: its other files by what is in them, assets and shared files by their address. */
+export interface Names {
+  texts: Record<string, string>;
+  urls: Record<string, string>;
+}
+
+export function namesIn(artifact: {
   files: Record<string, string>;
   entryFile: string;
   assets: Array<{ filename: string; url: string }>;
   projectFiles: Array<{ path: string; url: string }>;
-}): (href: string) => string | null {
+}): Names {
   const { [artifact.entryFile]: _main, ...texts } = artifact.files;
   const urls: Record<string, string> = {};
   for (const { filename, url } of artifact.assets) urls[filename] = url;
   for (const { path, url } of artifact.projectFiles) urls[`@project/${path}`] = url;
+  return { texts, urls };
+}
+
+/** Finds the address of what a text names. Other files of the artifact come as `data:` URIs. */
+export function urlResolver({ texts, urls }: Names): (href: string) => string | null {
   const names = { ...texts, ...urls };
+  // Made once, though a document is rendered again with every letter that is typed.
+  const found = { ...urls };
   return (href) => {
     const name = findFile(href, names);
     if (name === undefined) return null;
     const type = /\.svg$/i.test(name) ? "image/svg+xml" : "text/plain";
-    // Made once, though a document is rendered again with every letter that is typed.
-    return (urls[name] ??= `data:${type};charset=utf-8,${encodeURIComponent(texts[name]!)}`);
+    return (found[name] ??= `data:${type};charset=utf-8,${encodeURIComponent(texts[name]!)}`);
   };
 }
 
 type Katex = typeof import("katex").default;
 let katex: Katex | null = null;
 let katexLoading: Promise<void> | null = null;
+/** Drawing a formula takes about a millisecond, and a document is rendered again with every letter that is typed. */
+const drawnFormulas = new Map<string, string>();
+const MAX_FORMULAS = 5_000;
 
 /** Lets a chunk that already bundles KaTeX hand it over, so math renders on the first pass. */
 export function provideKatex(instance: Katex): void {
   katex = instance;
+  drawnFormulas.clear();
 }
 
 /** KaTeX is large and most documents have no math, so it loads on first use. */
@@ -113,8 +128,15 @@ export const MATH_PENDING = "data-math-pending";
 
 function renderMath(expr: string, displayMode: boolean): string {
   if (!katex) return `<code ${MATH_PENDING}>${escapeHtml(expr)}</code>`;
-  const source = `class="katex" data-tex="${escapeHtml(expr)}"`;
-  return katex.renderToString(expr, { displayMode, throwOnError: false }).replace('class="katex"', () => source);
+  const key = `${displayMode} ${expr}`;
+  let html = drawnFormulas.get(key);
+  if (html === undefined) {
+    const source = `class="katex" data-tex="${escapeHtml(expr)}"`;
+    html = katex.renderToString(expr, { displayMode, throwOnError: false }).replace('class="katex"', () => source);
+    if (drawnFormulas.size >= MAX_FORMULAS) drawnFormulas.clear();
+    drawnFormulas.set(key, html);
+  }
+  return html;
 }
 
 function escapeHtml(s: string): string {
@@ -152,13 +174,20 @@ export const calloutTone = (kind: string): string | undefined => CALLOUTS[kind.t
 export const WIKILINK = /\[\[([a-z0-9][a-z0-9-]{1,62})(#[^\]|\n]*)?(?:\|([^\]\n]+))?\]\]/gi;
 const WIKILINK_HERE = new RegExp(`^${WIKILINK.source}`, "i");
 
-/** `$x^2$`, without a space just inside the dollars and without a digit after them, or `\(x^2\)`. */
-export const INLINE_MATH = /(?<![\\$\d])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)|(?<!\\)\\\(([^\n]+?)\\\)/g;
+/** What is no formula, whatever is in it: a picture, the address of a link, any other address, and a tag with attributes. */
+const NO_MATH = /!\[[^\]\n]*\]\([^)\n]*\)|\]\([^()\s]*(?:[ \t]+"[^"\n]*")?\)|https?:\/\/[^\s<>|]+|<[a-z][\w-]*\s[^<>]*=\s*["'][^<>]*>/;
+
+const anyOf = (flags: string, ...patterns: RegExp[]) => new RegExp(patterns.map((it) => it.source).join("|"), flags);
+
+/** `$x^2$`, without a space just inside the dollars and without a digit after them, or `\(x^2\)`. GitHub also has $`x^2`$. */
+export const INLINE_MATH = anyOf("gi", NO_MATH, /(?<![\\$\d])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/, /(?<!\\)\\\(([^\n]+?)\\\)/);
 
 /** What an `INLINE_MATH` match says, or undefined if it is no formula: "$5 to $10", or brackets that are only escaped. */
-export function inlineFormula([, inDollars, inBrackets]: RegExpMatchArray): string | undefined {
-  if (inDollars !== undefined) return /^\d[\d,.\s]*(?:and|to|or|-)?\s*$/i.test(inDollars) ? undefined : inDollars;
-  return isWords(inBrackets!) ? undefined : inBrackets;
+export function inlineFormula([, inDollars, inBrackets]: Array<string | undefined>): string | undefined {
+  if (inDollars === undefined) return inBrackets === undefined || isWords(inBrackets) ? undefined : inBrackets;
+  const inCode = /^(`+)([^`]+)\1$/.exec(inDollars)?.[2];
+  if (inCode) return inCode;
+  return /^\d[\d,.\s]*(?:and|to|or|-)?\s*$/i.test(inDollars) || /`[^`]+`/.test(inDollars) ? undefined : inDollars;
 }
 
 const isWords = (expr: string): boolean => /\p{L}{4,}/u.test(expr) && !/[\\^_=+<>{}|/*]/.test(expr);
@@ -166,13 +195,26 @@ const isWords = (expr: string): boolean => /\p{L}{4,}/u.test(expr) && !/[\\^_=+<
 /** Whether text that stands alone between `\[` and `\]` is a formula and not a remark or a source, such as `\[1\]`. */
 export const isDisplayFormula = (expr: string): boolean => !isWords(expr) && !/^[\d\s,.–-]*$/.test(expr);
 
-/** `$$…$$`, or `\[…\]` on lines of its own. */
-const DISPLAY_MATH = /\$\$([\s\S]+?)\$\$|(?<=^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?)\\\[((?:(?!\n[ \t>]*\n)[\s\S])+?)\\\](?=[ \t]*[.,;]?[ \t]*$)/gm;
+/**
+ * `$$…$$`, or `\[…\]` on lines of its own. Neither goes on after an empty line, so that dollars that belong to no formula spoil
+ * no more than their own paragraph.
+ */
+const DISPLAY_MATH = anyOf(
+  "gim",
+  NO_MATH,
+  /\$\$((?:(?!\n[ \t>]*\n)[\s\S])+?)\$\$/,
+  /(?<=^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?)\\\[((?:(?!\n[ \t>]*\n)[\s\S])+?)\\\](?=[ \t]*[.,;]?[ \t]*$)/
+);
 
 // Parsing is synchronous, so the current call's options and counters can live in module scope.
 let options: MarkdownOptions = {};
 let taskCount = 0;
 let slugCounts = new Map<string, number>();
+
+/** The formulas of the text. `@@MATH_0@@` stands in for the first one while the rest is parsed. */
+let formulas: Array<{ html: string; source: string }> = [];
+const FORMULA_MARK = /@@MATH_(\d+)@@/g;
+const withSources = (text: string) => text.replace(FORMULA_MARK, (_, i: string) => formulas[Number(i)]?.source ?? "");
 
 // -------------------- Source lines --------------------
 
@@ -251,7 +293,7 @@ const markdown = new Marked({
         return { type: "wikilink", raw: m[0], slug: m[1]!, hash: m[2] ?? "", label: m[3] ?? m[1]! };
       },
       renderer(token) {
-        const hash = token.hash ? `#${slugifyHeading(token.hash.slice(1))}` : "";
+        const hash = token.hash ? `#${slugifyHeading(withSources(token.hash.slice(1)))}` : "";
         const href = `${options.linkBase ?? "/a/"}${token.slug.toLowerCase()}${hash}`;
         return `<a class="md-wikilink" href="${escapeHtml(href)}">${escapeHtml(token.label)}</a>`;
       },
@@ -264,7 +306,8 @@ const markdown = new Marked({
     heading(token) {
       const { tokens, depth } = token;
       const inner = this.parser.parseInline(tokens);
-      const base = slugifyHeading(this.parser.parseInline(tokens, this.parser.textRenderer).replace(/&(?:amp|lt|gt|quot|#39);/g, "")) || "section";
+      const text = this.parser.parseInline(tokens, this.parser.textRenderer).replace(/&(?:amp|lt|gt|quot|#39);/g, "");
+      const base = slugifyHeading(withSources(text)) || "section";
       const seen = slugCounts.get(base) ?? 0;
       slugCounts.set(base, seen + 1);
       const slug = escapeHtml(seen ? `${base}-${seen}` : base);
@@ -273,6 +316,9 @@ const markdown = new Marked({
     code(token) {
       const { text, lang } = token;
       const language = lang?.trim().split(/\s+/)[0] ?? "";
+      if (language === "math") {
+        return `<p${lineAttr(token)}><span class="md-math">${renderMath(text.trim(), true)}</span></p>\n`;
+      }
       if (language === "mermaid") {
         return `<div class="atelier-mermaid my-4 overflow-x-auto flex justify-center"${lineAttr(token)} data-mermaid="${encodeURIComponent(text)}"></div>`;
       }
@@ -309,11 +355,15 @@ const markdown = new Marked({
     },
   },
 });
-markdown.use(markedFootnote());
+const { walkTokens: placeFootnotes, ...footnotes } = markedFootnote();
+markdown.use(footnotes);
 markdown.use({
   hooks: {
     processAllTokens(tokens) {
       assignLines(tokens, 0);
+      // Moves the footnotes from the start to the end. As `walkTokens` it would be called for each word, and marked copies a
+      // growing list each time: over a second for a long document.
+      if (tokens[0]) void placeFootnotes!(tokens[0]);
       return tokens;
     },
   },
@@ -356,32 +406,32 @@ export function renderSafeMarkdown(src: string, opts: MarkdownOptions = {}): str
 export function renderUnsanitizedMarkdown(src: string, opts: MarkdownOptions = {}): string {
   const shielded: string[] = [];
   const shield = (s: string) => `@@SHIELD_${shielded.push(s) - 1}@@`;
+  const unshield = (s: string) => s.replace(/@@SHIELD_(\d+)@@/g, (_, i: string) => shielded[Number(i)] ?? "");
   const { properties, body } = splitFrontmatter(src);
+
+  formulas = [];
+  const stash = (html: string, source: string) => `@@MATH_${formulas.push({ html, source }) - 1}@@`;
 
   // Code must never be scanned for math: `$PATH`, `$1`.
   let text = body
+    // A text about this very function.
+    .replace(/@@(?:SHIELD|MATH)_\d+@@/g, (it) => stash(it, it))
     .replace(/^([ \t>]*)(```+|~~~+)[\s\S]*?(?:\n[ \t>]*\2[`~]*[ \t]*(?=\n|$)|$(?![\s\S]))/gm, (m) => shield(m))
     .replace(/(`+)(?!`)[^\n]*?[^`\n]\1(?!`)/g, (m) => shield(m));
 
-  const math: string[] = [];
-  /** How many lines each formula was longer than what stands in for it. */
-  const mathLines: number[] = [];
-  const stash = (html: string, source = "") => {
-    mathLines.push(source.split("\n").length - 1);
-    return `@@MATH_${math.push(html) - 1}@@`;
-  };
   text = text.replace(DISPLAY_MATH, (source, inDollars?: string, inBrackets?: string) => {
-    if (inBrackets && !isDisplayFormula(inBrackets)) return source;
-    const [first, ...others] = (inDollars ?? inBrackets!).split("\n");
+    const expr = inDollars ?? inBrackets;
+    if (!expr || expr.includes("@@SHIELD_") || (inBrackets && !isDisplayFormula(inBrackets))) return source;
+    const [first, ...others] = expr.split("\n");
     const inQuote = others.length > 0 && others.every((it) => /^[ \t]*>/.test(it));
     const formula = [first, ...(inQuote ? others.map((it) => it.replace(/^[ \t>]+/, "")) : others)].join("\n");
     return stash(`<span class="md-math">${renderMath(formula.trim(), true)}</span>`, source);
   });
-  text = text.replace(INLINE_MATH, (...match) => {
-    const formula = inlineFormula(match as RegExpMatchArray);
-    return formula === undefined ? match[0] : stash(renderMath(formula.trim(), false));
+  text = text.replace(INLINE_MATH, (source: string, inDollars?: string, inBrackets?: string) => {
+    const formula = inlineFormula([source, inDollars && unshield(inDollars), inBrackets && unshield(inBrackets)]);
+    return formula === undefined ? source : stash(renderMath(formula.trim(), false), unshield(source));
   });
-  text = text.replace(/@@SHIELD_(\d+)@@/g, (_, i: string) => shielded[Number(i)] ?? "");
+  text = unshield(text);
 
   options = opts;
   taskCount = 0;
@@ -391,12 +441,13 @@ export function renderUnsanitizedMarkdown(src: string, opts: MarkdownOptions = {
   let line = (opts.firstLine ?? 1) - 1 + src.replace(/\r\n/g, "\n").split("\n").length - body.split("\n").length;
   lineNumbers = parsedLines.map((it) => {
     const number = ++line;
-    for (const [, i] of it.matchAll(/@@MATH_(\d+)@@/g)) line += mathLines[Number(i)] ?? 0;
+    // A formula can be several lines long.
+    for (const [, i] of it.matchAll(FORMULA_MARK)) line += formulas[Number(i)]!.source.split("\n").length - 1;
     return number;
   });
   let html = markdown.parse(text) as string;
   html = html
-    .replace(/@@MATH_(\d+)@@/g, (_, i: string) => math[Number(i)] ?? "")
+    .replace(FORMULA_MARK, (_, i: string) => formulas[Number(i)]?.html ?? "")
     .replace(/(\s(?:src|href)=")(@project\/[^"]+)"/g, (_, attr: string, ref: string) => `${attr}${escapeHtml(resolve(ref))}"`);
 
   if (properties.length > 0) {
