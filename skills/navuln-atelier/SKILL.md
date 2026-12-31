@@ -105,8 +105,8 @@ Do **not** ask the user to manually copy/paste comments back to you or poll in a
    - To wait only until the user finishes batching multiple comments and clicks **Send to agent**, pass `&events=feedback_dispatched`.
    - For continuous streaming consumers, subscribe to the Server-Sent Events stream: `GET http://127.0.0.1:4173/api/artifacts/<slug>/events`.
 2. **When the watcher exits with JSON**, it already includes `events`, `openAnnotations`, `diff`, `prompt`, and the next `cursor`. (You can also call **`read_feedback`** `{ idOrSlug }` anytime.) `"timedOut": true` means that nothing has happened yet: just re-arm. Do the same if it ends without JSON, because then the connection broke.
-3. Apply requested changes via **`patch_artifact`** / **`update_artifact`**.
-4. Reply directly inside each comment thread via **`reply_annotation`** and resolve addressed threads via **`resolve_annotation`** (`{ annotationId, resolved: true, note: "Fixed in v4..." }`).
+3. Apply requested changes via **`patch_artifact`** / **`update_artifact`**. The `filePath`, `line` and `slideIndex` of a comment say where its words are now, also after edits above them. `quoteNote` tells if they were changed or removed.
+4. Reply directly inside each comment thread via **`reply_annotation`** and resolve addressed threads via **`resolve_annotation`** (`{ annotationId, resolved: true, note: "Fixed in v4..." }`). To ask about a passage yourself, use **`create_annotation`** with `anchor: { type: "text", quote: "some of its words" }`.
 5. **Re-arm with `&after=<cursor>`** (passing the `cursor` returned by the previous `/wait` call) if collaboration is ongoing—any comments posted while you were editing are returned immediately so nothing is ever missed!
 
 ### 4. What Pages Can Do

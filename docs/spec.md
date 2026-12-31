@@ -254,7 +254,7 @@ Backed by **SQLite (`bun:sqlite` + Drizzle ORM, WAL mode, foreign keys enforced)
 - `revisions` — `id`, `artifact_id`, `version` (monotonic integer `1, 2, 3...`), `parent_revision_id`, `author_type` (`agent | human`), `author_label`, `message`, `manifest_json` (`Record<filePath, blobHash>`), `created_at`.
 - `assets` — `id`, `artifact_id`, `filename`, `mime_type`, `byte_size`, `sha256` (stored in `/data/blobs/<sha256>`), `access_token`, `created_at`.
 - `previews` — `artifact_id`, `theme`, `version`, `viewport_width`, `mime_type`, `byte_size`, `sha256` (stored in `/data/blobs/<sha256>`), `is_draft`, `created_at` (composite PK `(artifact_id, theme)`).
-- `annotations` — `id`, `artifact_id`, `revision_id`, `author_type`, `author_label`, `status` (`open | resolved`), `anchor_type` (`element | text | point | general`), `anchor_json` (`selector`, `quote`, `xPct`, `yPct`, `slideIndex`), `body`, `created_at`, `resolved_at`.
+- `annotations` — `id`, `artifact_id`, `revision_id`, `author_type`, `author_label`, `status` (`open | resolved`), `anchor_type` (`element | text | point | general`), `anchor_json` (`quote` with what stands around it in `before`, `after` and `near`, `filePath`, `line`, `slideIndex`, `selector`, `xPct`, `yPct`), `body`, `created_at`, `resolved_at`.
 - `annotation_replies` — `id`, `annotation_id`, `author_type` (`human | agent`), `author_label`, `body`, `created_at`. Full two-way threaded discussion per pin/comment.
 - `feedback_dispatches` — `id`, `artifact_id`, `revision_id`, `thread_id`, `summary`, `payload_markdown`, `annotation_ids_json`, `status` (`pending | delivered | acknowledged`), `created_at`, `delivered_at`.
 - `artifact_kv` — `artifact_id`, `key`, `value_json`, `updated_at` (composite PK `(artifact_id, key)`).

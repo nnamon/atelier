@@ -31,6 +31,7 @@ function artifact(content: string, kind = "markdown") {
   };
   return {
     api,
+    page: async (path: string) => (await app.request(`http://localhost:4173${path}`)).text(),
     tool,
     comment: async (anchor: object, body = "Why?") => (await api("POST", "/annotations", { anchor, body })) as { annotation: AnnotationThread },
     write: async (text: string) => {
@@ -105,6 +106,17 @@ describe("what an agent is told about a comment", () => {
     const { threads, prompt } = await told();
     expect(threads).toMatchObject([{ anchor: { selector: "main > p", filePath: "index.html", line: 3 } }]);
     expect(prompt).toContain("`main > p` · `index.html:3`");
+  });
+
+  it("can only be made in the studio", async () => {
+    const { api, page } = artifact("<h1>Orders</h1>", "html");
+    await api("PUT", "/share", { visibility: "public" });
+    const inStudio = (await api("POST", "/sandbox", {})).html as string;
+    expect(inStudio).toMatch(/var atelierComments\s*=/);
+    expect(inStudio).not.toContain("const atelierComments = null");
+    for (const path of ["/api/public/artifacts/notes/sandbox", "/api/artifacts/notes/export/html"]) {
+      expect(await page(path)).toContain("const atelierComments = null");
+    }
   });
 });
 

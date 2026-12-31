@@ -127,6 +127,11 @@ test("knows the line of every block, whatever is before it and however often it 
   }
 });
 
+test("counts the lines of a slide from the start of its file", () => {
+  const html = renderUnsanitizedMarkdown("# L12\n\n- L14\n- L15\n", { firstLine: 12 });
+  expect([...html.matchAll(/data-line="(\d+)"[^>]*>(?:\s|<[^>]+>)*L(\d+)/g)].map(([, line, is]) => [line, is])).toEqual([["12", "12"], ["14", "14"], ["15", "15"]]);
+});
+
 test("shows formulas in the notations of TeX, and leaves escaped brackets alone", () => {
   const formulas = (text: string) => (renderUnsanitizedMarkdown(text).match(/data-math-pending|class="katex"/g) ?? []).length;
   for (const text of [

@@ -8,6 +8,8 @@ import {
   formatFeedbackPrompt,
   normalizeFilePath,
   pairDiffLines,
+  type AnnotationAnchor,
+  type AnnotationThread,
 } from "../src/index.js";
 
 describe("@atelier/shared", () => {
@@ -86,6 +88,20 @@ describe("@atelier/shared", () => {
     expect(md).toContain("Will update now");
     expect(md).toContain("## Direct Human Edits since v1 (+3 -2 in 3 files)");
     expect(md).toContain("+New line");
+  });
+
+  it("tells an agent the position of a comment only where no words do", () => {
+    const place = { xPct: 40.4, yPct: 80.6 };
+    const anchors: AnnotationAnchor[] = [
+      { type: "element", selector: "main > img", ...place },
+      { type: "element", selector: "main > p", quote: "Total", ...place },
+      { type: "point", slideIndex: 1, quote: "Chart", ...place },
+    ];
+    const annotations = anchors.map((anchor, i): AnnotationThread => ({
+      id: `ann_${i}`, artifactId: "a", revisionId: "r", authorType: "human", authorLabel: "You", status: "open", anchor, body: "Why?", replies: [], createdAt: "", resolvedAt: null,
+    }));
+    const prompt = formatFeedbackPrompt({ artifactId: "a", slug: "a", title: "A", version: 1, annotations });
+    expect(prompt.match(/(?<=\*\* )\[.*\]/g)).toEqual(["[element · `main > img` · (40%, 81%)]", "[element · `main > p`]", "[point · slide 2 · (40%, 81%)]"]);
   });
 
   it("computes word-level inline diffs and pairs modified lines for Quip-style redlines", () => {

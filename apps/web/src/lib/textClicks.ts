@@ -1,3 +1,4 @@
+import { decodeName } from "@atelier/shared";
 import type { MouseEvent } from "react";
 import { toast } from "../components/ui.js";
 import { copyText } from "./clipboard.js";
@@ -26,7 +27,7 @@ export function handleTextClick(e: MouseEvent, { isPublic, onJump }: TextClickOp
   const href = link.getAttribute("href")!;
   if (href.startsWith("#")) {
     e.preventDefault();
-    onJump(decodeURIComponent(href.slice(1)), link.classList.contains("md-anchor"));
+    onJump(decodeName(href.slice(1)), link.classList.contains("md-anchor"));
     return true;
   }
   const url = new URL(link.href, location.href);

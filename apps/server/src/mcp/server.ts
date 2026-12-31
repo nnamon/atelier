@@ -802,7 +802,7 @@ export function createAtelierMcpServer(
 
   tool(
     "create_annotation",
-    "Post an agent comment or question in the artifact's Comments panel without modifying artifact content.",
+    'Post an agent comment or question without modifying artifact content. `anchor` says what it is about: some words, `{ type: "text", quote }`, a line, `{ type: "text", filePath, line }`, or a slide, `{ type: "text", slideIndex }`, counted from 0. Without it, the comment is about the whole artifact.',
     {
       idOrSlug: z.string().min(1),
       body: CommentSchema,

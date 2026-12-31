@@ -1,3 +1,4 @@
+import { decodeName } from "@atelier/shared";
 import React, { useSyncExternalStore } from "react";
 
 export type WorkspaceView = "home" | "all" | "inbox" | "starred" | "trash";
@@ -36,14 +37,6 @@ const currentStep = (): Step => window.history.state;
 if (!window.history.state?.key) window.history.replaceState({ ...window.history.state, key: newKey() }, "");
 export const entryKey = () => currentStep().key;
 
-function safeDecode(raw: string): string {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return raw;
-  }
-}
-
 function parse(): Location {
   const path = window.location.pathname.replace(/\/+$/, "");
   const params = new URLSearchParams(window.location.search);
@@ -51,7 +44,7 @@ function parse(): Location {
   const [, section, rawSlug] = path.match(/^\/(a|s|p)\/([^/]+)$/) ?? [];
 
   if (section && rawSlug) {
-    const slug = safeDecode(rawSlug);
+    const slug = decodeName(rawSlug);
     if (section === "p") return { ...common, route: { name: "project", slug } };
     if (section === "a") {
       return { ...common, route: { name: "studio", idOrSlug: slug, threadId: params.get("thread") ?? undefined } };

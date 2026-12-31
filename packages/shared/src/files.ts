@@ -1,7 +1,7 @@
 /** Whether an address is that of another site, or of a place in the page itself. */
 export const leadsElsewhere = (address: string): boolean => /^(?:[a-z][a-z0-9+.-]*:|\/\/|[#?]|$)/i.test(address.trim());
 
-/** A file name as it is, from how an address writes it. */
+/** The name of a file or of a heading as it is, from how an address writes it. */
 export function decodeName(text: string): string {
   try {
     return decodeURIComponent(text);

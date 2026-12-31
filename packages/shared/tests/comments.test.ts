@@ -75,6 +75,26 @@ describe("locateComments", () => {
     expect(locate(deck("---\ntitle: x\n---\n# New\n\n---\n# One\n---\n\n# Two\n"), quote)).toMatchObject({ slide: 2, line: 10 });
   });
 
+  test("follows a slide by its title if somebody pointed at an empty spot of it", () => {
+    const slides = "# One\n\n---\n\n# Chart\n\n![](a.svg)\n";
+    const at = { type: "point" as const, xPct: 50, yPct: 90, slideIndex: 1, quote: "Chart", before: "", after: "\n", near: 0.5 };
+    expect(locate(deck(slides), at)).toMatchObject({ slide: 1, note: undefined });
+    expect(locate(deck(`# New\n\n---\n\n${slides}`), at)).toMatchObject({ slide: 2, note: undefined });
+  });
+
+  test("reads comments on slides from before 0.9", () => {
+    const slides = deck("# One\n\n---\n\n# Two\n\nThe total is wrong\n");
+    const upgraded = (quote: string, status?: "resolved") => {
+      const old = thread({ type: "point", slideIndex: 0, xPct: 10, yPct: 20, quote }, status);
+      const { type, quote: words, slideIndex } = locateComments([old], slides, "all")[0]!.anchor;
+      return { type, words, slideIndex };
+    };
+    expect(upgraded("Slide 2 / 2 The total is wrong")).toEqual({ type: "element", words: "The total is wrong", slideIndex: 1 });
+    expect(upgraded("The total is wrong", "resolved")).toEqual({ type: "element", words: "The total is wrong", slideIndex: 1 });
+    expect(upgraded("SLIDE 01 / 02")).toEqual({ type: "point", words: undefined, slideIndex: 0 });
+    expect(upgraded("Slide 1")).toEqual({ type: "point", words: undefined, slideIndex: 0 });
+  });
+
   test("names the source of what a page shows, if there is only one", () => {
     const files = {
       "App.tsx": 'import { Row } from "./Row";\n\nexport default () => (\n  <main>\n    <h1>Open orders</h1>\n    <Row />\n  </main>\n);\n',

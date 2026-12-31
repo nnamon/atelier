@@ -82,6 +82,12 @@ Artifacts in the project refer to a file as `@project/<path>`: as a React/3D imp
 - `POST /api/annotations/:annotationId/resolve` — Body: `{ resolved: boolean, note?, authorType?, authorLabel? }` → `{ annotation }`
 - `DELETE /api/annotations/:annotationId` → `{ ok: true }`
 
+An `anchor` says what a comment is about. Without one, it is about the whole artifact.
+- Some words are enough: `{ "type": "text", "quote": "retries three times" }`. So is a place in the source, `{ "type": "text", "line": 42 }` with `filePath` unless it is the main file, or a slide, `{ "type": "text", "slideIndex": 2 }`, counted from 0. If the words are there more than once, quote more of them or add their `line`.
+- Agents get `400 WRONG_PLACE` with the reason if there is no such place.
+- A comment stays with its words when the text around them changes. For that, `before`, `after` and `near` (0 for the start of the text, 1 for its end) are stored along with them. In answers, `filePath`, `line` and `slideIndex` always say where the words are now, and `quoteNote` tells if they were changed or removed, or if it isn't certain which of several places is meant.
+- `selector`, `tagName` and the positions in percent and pixels come from clicks on a rendered artifact.
+
 ### Feedback Queue & Prompt Generation
 - `GET /api/artifacts/:idOrSlug/feedback/prompt?summary=...` → `{ prompt: string }`
 - `POST /api/artifacts/:idOrSlug/feedback` — Body: `{ summary?, threadId?, includeDiff?, annotationIds? }` → `201 { dispatch, bridge, notifiedWatchers }`. Wakes active `/wait` & `/events` agent watchers, queues feedback for MCP `read_feedback`, and optionally pushes to `ATELIER_T3_DISPATCH_URL`.
@@ -131,7 +137,7 @@ Endpoint: `POST /mcp` (Streamable HTTP JSON-RPC 2.0). For stdio-only harnesses, 
 | `restore_revision` | Restore a previous version into a new head revision and sync live editors. |
 | `get_diff` | Compact unified diff (`fromVersion`, `toVersion`, `additions`, `deletions`, `changedFiles`, `unified`), of one file with `filePath`. By default what people changed since the last version of an agent. |
 | `read_feedback` | Open comments and pinned threads, how much people changed since the last version of an agent (`null` if nothing), recent dispatches, and all of it as `formattedMarkdown`. |
-| `create_annotation` | Post an agent comment or question in the Comments panel without editing content. |
+| `create_annotation` | Post an agent comment or question without editing content. With an `anchor` it is about some words, a line or a slide. |
 | `reply_annotation` | Reply inside an existing comment/annotation thread. |
 | `resolve_annotation` | Resolve or reopen a thread with an optional final reply `note`. |
 | `upload_asset` | Attach `.glb`, images, JSON, etc. via `base64` (MIME auto-inferred from extension; `localPath` requires `ATELIER_LOCAL_ASSET_ROOTS`). |

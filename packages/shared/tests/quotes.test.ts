@@ -108,6 +108,17 @@ describe("quoteFinder", () => {
     expect(now(() => `${other}\n\n${"Something new. ".repeat(20)}\n\n${first}`)).toMatchObject({ text: "timeout", at: 11, isSame: true });
   });
 
+  test("finds what is left of the words when their neighbours were changed along with them", () => {
+    const cards = (...all: string[]) => `The numbers of this week are still open.\n${all.join("\n")}\nAll of them are counted at midnight.`;
+    const errors = cards("Users\n1204", "|Errors\n17|", "Cost\n90");
+    const follows = (...all: string[]) => follow(errors, cards(...all))?.text;
+    expect(follows("Users\n1210", "Errors\n19", "Cost\n91")).toBe("Errors\n19");
+    expect(follows("Visitors\n5000", "Users\n1210", "Errors\n19", "Cost\n91")).toBe("Errors\n19");
+    // Only whole words are taken for changed ones.
+    expect(follow("Outside of the |Monthly report| there is nothing to see here.", "Outside of the Quarterly report there is nothing to see here.")?.text).toBe("Quarterly report");
+    expect(follow("Since midnight there were 1204 |orders| and most of them are open.", "Since midnight there were 1210 parcels and most of them are open.")?.text).toBe("parcels");
+  });
+
   test("marks all of a long passage of which a part was changed", () => {
     const passage = Array.from({ length: 60 }, (_, i) => `sentence number ${i} of it.`).join(" ");
     const text = `Something stands before it. ${passage} What comes after it has more than a few letters.`;
