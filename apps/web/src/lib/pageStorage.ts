@@ -54,12 +54,12 @@ async function transact(mode: IDBTransactionMode, run: (store: IDBObjectStore) =
 }
 
 let timer: ReturnType<typeof setTimeout> | null = null;
-let writtenAt = 0;
+let writtenAt = -Infinity;
 async function write(): Promise<void> {
   if (timer) clearTimeout(timer);
   timer = null;
   if (unwritten.size === 0) return;
-  writtenAt = Date.now();
+  writtenAt = performance.now();
   const changes = [...unwritten.values()];
   unwritten.clear();
   await transact("readwrite", (store) => {
@@ -111,7 +111,7 @@ export function changePageStorage(id: string, area: Area, changes: Array<[key: s
   }
   if (area === "local") {
     // Soon, because the tab may be about to close. Some pages store something with every frame they draw.
-    const wait = writtenAt + 30 - Date.now();
+    const wait = writtenAt + 30 - performance.now();
     if (wait <= 0) void write();
     else timer ??= setTimeout(() => void write(), wait);
     return;

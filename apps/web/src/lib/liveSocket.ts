@@ -163,7 +163,8 @@ export class LiveSocket<Message> {
 
   private readonly onTick = (): void => {
     const now = Date.now();
-    const hasSlept = now - this.lastTick > 3 * TICK_MS;
+    // Or the clock was set to another time, and then what was measured with it means nothing.
+    const hasSlept = Math.abs(now - this.lastTick) > 3 * TICK_MS;
     this.lastTick = now;
     if (hasSlept || (this.socket && now - this.lastHeard > HEARTBEAT_MS)) this.check();
   };

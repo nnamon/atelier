@@ -441,7 +441,8 @@ export class CollabSession {
 
   /** At once if possible: a tab can be gone the next moment, without a chance to do anything. */
   private stashSoon(): void {
-    const wait = this.stashedAt + STASH_EVERY_MS - Date.now();
+    // Never longer, even if the clock was set back.
+    const wait = Math.min(STASH_EVERY_MS, this.stashedAt + STASH_EVERY_MS - Date.now());
     if (wait <= 0) this.stash();
     else this.stashTimer ??= setTimeout(() => this.stash(), wait);
   }
