@@ -12,7 +12,8 @@ test.afterEach(async ({ atelier }) => {
 
 async function signIn(page: Page): Promise<void> {
   await page.getByLabel("Owner secret").fill(OWNER_SECRET);
-  await page.getByRole("button", { name: "Sign in" }).click();
+  // Firefox loses some clicks that come this soon after a page was opened.
+  await page.keyboard.press("Enter");
 }
 
 test("whoever is not signed in any more can sign in where they are", async ({ atelier, page, context }) => {
