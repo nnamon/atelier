@@ -8,6 +8,7 @@ import DOMPurify from "dompurify";
 import { isMac, MOD } from "./format.js";
 import { isHtmlTag } from "./htmlTags.js";
 import { calloutTone, INLINE_MATH, inlineFormula, renderSafeMarkdown, slugifyHeading, WIKILINK } from "./markdown.js";
+import { pathHere } from "./ownAddress.js";
 import {
   blockPreview,
   editAt,
@@ -318,7 +319,7 @@ export function buildPreview(state: EditorState, ranges: ReadonlyArray<{ from: n
 
       if (part.name === "Image") {
         if (open) style("obs-syntax", part.from, part.to);
-        const picture = new Picture(resolveUrl(href) ?? href, doc.sliceString(text, after), part.from);
+        const picture = new Picture(resolveUrl(href) ?? pathHere(href) ?? href, doc.sliceString(text, after), part.from);
         if (open) add("picture", Decoration.widget({ widget: picture, side: 1 }), part.to);
         else replace(part.from, part.to, picture);
         return false;

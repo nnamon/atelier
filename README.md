@@ -282,6 +282,8 @@ ATELIER_API_KEY=<what agents send as a Bearer token>
 
 Then run `docker compose up -d` and open that address on the other device. Without Docker, set `ATELIER_HOST=0.0.0.0` instead of `ATELIER_BIND_IP`. Plain `http` is not encrypted, so do this only in a network you trust. It is also slower in Safari and on iPhones and iPads.
 
+If Atelier has several addresses, such as one at home and one in your tailnet, put all of them into `ATELIER_ALLOWED_ORIGINS`. Links between artifacts then open at the one somebody is using, whichever they were written with.
+
 ### Production VPS
 
 Copy [.env.example](.env.example) to `.env` and enable owner + API authentication behind Caddy, Nginx, or Tailscale Funnel:
@@ -327,6 +329,7 @@ A file can have up to 50 MB. `ATELIER_MAX_ASSET_BYTES` changes that, for example
 - **Opaque-origin sandboxes:** HTML, React, 3D, and TSX Deck artifacts run inside a sandboxed iframe (`origin: null`, no `allow-same-origin`) with strict CSP and nonce-verified `postMessage` bridges.
 - **Sanitized native views:** Markdown, decks, KaTeX, Mermaid (`securityLevel: "strict"`, pure SVG), and SVGs are sanitized with `DOMPurify`.
 - **Isolated assets & shares:** Binary uploads are served from `/blob/:token/:filename` with `CSP: default-src 'none'; sandbox` and token rotation on private revert. Public `/s/:slug` links expose only `unlisted`/`public` artifacts and the shared files they reference, stripping comments and internal metadata.
+- **Only under its own name:** In `local` mode, Atelier answers only when it is opened by an IP address, a name from your own network or tailnet, or an address from its settings. So a website can't have its own name lead to your computer and read your library through your browser (DNS rebinding).
 - **No lost edits:** The server confirms every change and reports when it is saved. Until then the tab and the browser keep it, so it survives a restart of the server, a dead connection, a long time offline, and a closed tab. An agent that writes a file from an old copy is refused if that would undo what somebody changed.
 
 ### Backups (optional)

@@ -214,6 +214,33 @@ for (const section of ["a", "s"]) {
   });
 }
 
+for (const section of ["a", "s"]) {
+  test(`links at /${section}/ open other artifacts at the address in use, whatever address they were written with`, async ({ atelier, page }) => {
+    const other = `${section}/${await atelier.add("markdown", "# Another document")}`;
+    const written = `http://localhost:${new URL(atelier.url).port}/${other}`;
+    const inNewTab = `<a href="${written}" target="_blank">New tab</a>`;
+    const texts = {
+      markdown: `[Same tab](${written}) ${inNewTab}`,
+      html: `<a href="${written}">Same tab</a> ${inNewTab} <button onclick="window.open('${written}')">Script</button>`,
+    };
+    for (const [kind, content] of Object.entries(texts)) {
+      const text = await open(page, `${atelier.url}/${section}/${await atelier.add(kind as keyof typeof texts, content)}`);
+      for (const name of kind === "html" ? ["New tab", "Script"] : ["New tab"]) {
+        const tab = page.waitForEvent("popup");
+        await text.getByText(name).click();
+        await expect(await tab).toHaveURL(`${atelier.url}/${other}`);
+        await (await tab).close();
+      }
+      // The browser's own menu can open it in another tab, or copy its address.
+      await text.getByText("Same tab").click({ button: "right" });
+      await expect(text.getByText("Same tab")).toHaveJSProperty("href", `${atelier.url}/${other}`);
+      await page.keyboard.press("Escape");
+      await text.getByText("Same tab").click();
+      await expect(page).toHaveURL(`${atelier.url}/${other}`);
+    }
+  });
+}
+
 const GAME = `<p>Pressed: <b></b></p>
 <script>addEventListener("keydown", (e) => (document.querySelector("b").textContent += e.key))</script>`;
 

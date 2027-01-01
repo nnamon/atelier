@@ -3,6 +3,7 @@ import markedFootnote from "marked-footnote";
 import DOMPurify from "dompurify";
 import { PROPERTIES, decodeName, findFile } from "@atelier/shared";
 import { isHtmlTag } from "./htmlTags.js";
+import { pathHere } from "./ownAddress.js";
 
 /** How many characters at the start of a document are YAML frontmatter. */
 export const propertiesLength = (text: string): number => PROPERTIES.exec(text)?.[0].trimEnd().length ?? 0;
@@ -267,13 +268,15 @@ const lineAttr = (token: object): string => {
 
 const resolve = (href: string) => options.resolveUrl?.(href) ?? href;
 
-function linkTag(href: string, title: string | null | undefined, inner: string): string {
+function linkTag(address: string, title: string | null | undefined, inner: string): string {
+  const href = pathHere(address) ?? address;
   const url = resolve(href);
   if (url !== href && url.startsWith("data:")) {
     const name = decodeName(href.replace(/[?#].*$/, "")).replace(/^.*\//, "");
     return `<a href="${escapeHtml(url)}" download="${escapeHtml(name)}">${inner}</a>`;
   }
-  const isExternal = url !== href || (/^https?:\/\//i.test(url) && !url.startsWith(`${globalThis.location?.origin}/`));
+  const isFile = url !== href || url.startsWith("/blob/");
+  const isExternal = isFile || (/^https?:\/\//i.test(url) && !url.startsWith(`${globalThis.location?.origin}/`));
   return `<a href="${escapeHtml(url.replace(/^\/a\//, options.linkBase ?? "/a/"))}"${title ? ` title="${escapeHtml(title)}"` : ""}${
     isExternal ? ' target="_blank" rel="noopener noreferrer"' : ""
   }>${inner}</a>`;
@@ -448,7 +451,8 @@ export function renderUnsanitizedMarkdown(src: string, opts: MarkdownOptions = {
   let html = markdown.parse(text) as string;
   html = html
     .replace(FORMULA_MARK, (_, i: string) => formulas[Number(i)]?.html ?? "")
-    .replace(/(\s(?:src|href)=")(@project\/[^"]+)"/g, (_, attr: string, ref: string) => `${attr}${escapeHtml(resolve(ref))}"`);
+    .replace(/(\s(?:src|href)=")(@project\/[^"]+)"/g, (_, attr: string, ref: string) => `${attr}${escapeHtml(resolve(ref))}"`)
+    .replace(/(\s(?:src|href)=")(https?:\/\/[^"]+)"/gi, (_, attr: string, address: string) => `${attr}${pathHere(address) ?? address}"`);
 
   if (properties.length > 0) {
     html = `<dl class="md-props">${properties
