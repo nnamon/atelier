@@ -23,6 +23,7 @@ import {
   completeAnchor,
   formatFeedbackPrompt,
   hasSameFiles,
+  lookUp,
   normalizeFilePath,
   unifiedDiff,
   type ArtifactDetail,
@@ -298,7 +299,9 @@ export function createApiRouter(
     if (file?.name !== c.req.param("filename")) return apiError(c, 404, "NOT_FOUND", "File not found");
     c.header("Cross-Origin-Resource-Policy", "cross-origin");
     const isShared = asset && asset.visibility !== "private";
-    return serveFile(c, file, `${isShared ? "public" : "private"}, max-age=31536000, immutable`);
+    // Private files must not stay in the browser's cache after logout. Local mode has no login.
+    const isKept = isShared || config.mode === "local";
+    return serveFile(c, file, isKept ? `${isShared ? "public" : "private"}, max-age=31536000, immutable` : "private, no-store");
   });
 
   // -------------------- Authenticated MCP Endpoint --------------------
@@ -393,7 +396,7 @@ export function createApiRouter(
         failed.push({ path: binary.name, error: describeError(err) });
       }
     }
-    await syncBlobs();
+    await syncBlobs(config.blobsDir);
     events.publish(created.id, {
       type: "artifact_created",
       authorType: parsed.data.authorType,
@@ -557,7 +560,7 @@ export function createApiRouter(
       const res = repo.patchArtifact(
         row.id,
         { ...parsed.data, filePath: targetPath },
-        liveFiles?.[targetPath]
+        liveFiles ? lookUp(liveFiles, targetPath) : undefined
       );
       if (!res) return missingArtifact(c);
 
@@ -667,7 +670,7 @@ export function createApiRouter(
     if (version > row.latest_version) return apiError(c, 400, "BAD_REQUEST", `There is no version ${version}`);
     const isDraft = draft === "1";
     const saved = repo.previews.save(row.id, { theme, version, viewportWidth, isDraft, mimeType: image.mimeType, bytes });
-    await syncBlobs();
+    await syncBlobs(config.blobsDir);
     if (saved) events.pingWorkspace();
     return c.json({ saved });
   });
@@ -1227,7 +1230,7 @@ export function createApiRouter(
           collab.broadcastEvent(asset.artifactId, "asset_updated");
           assets.push(asset);
         }
-        await syncBlobs();
+        await syncBlobs(config.blobsDir);
         return c.json({ asset: assets[0], assets }, 201);
       }
 
@@ -1248,7 +1251,7 @@ export function createApiRouter(
         bytes
       );
       if (!asset) return missingArtifact(c);
-      await syncBlobs();
+      await syncBlobs(config.blobsDir);
       collab.broadcastEvent(asset.artifactId, "asset_updated");
       return c.json({ asset }, 201);
     } catch (err) {

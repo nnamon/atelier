@@ -5,16 +5,16 @@ import { join } from "node:path";
 import { SANDBOX_STATE_MARK } from "@atelier/shared";
 import { createAtelierApp, type AtelierAppContext } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
-import { BuiltPages, type BundleResult } from "../src/runtime/bundler.js";
+import { BuiltPages, bundleReactFiles, type BundleResult } from "../src/runtime/bundler.js";
 import { PageFiles } from "../src/runtime/page.js";
 import { readable } from "./helpers.js";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => cleanups.splice(0).forEach((clean) => clean()));
 
-function context(): AtelierAppContext {
+function context(env: Record<string, string> = {}): AtelierAppContext {
   const dir = mkdtempSync(join(tmpdir(), "atelier-files-"));
-  const ctx = createAtelierApp(loadConfig({ ATELIER_MODE: "local", ATELIER_DATA_DIR: dir, ATELIER_PUBLIC_URL: "http://localhost:4173" }));
+  const ctx = createAtelierApp(loadConfig({ ATELIER_MODE: "local", ATELIER_DATA_DIR: dir, ATELIER_PUBLIC_URL: "http://localhost:4173", ...env }));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }), () => ctx.close());
   cleanups.reverse();
   return ctx;
@@ -160,6 +160,13 @@ describe("files that name others", () => {
     for (const code of Object.values(files.ownFiles())) expect(readable(code)).toMatch(/then\(a\)[\s\S]*then\(b\)|then\(b\)[\s\S]*then\(a\)/);
   });
 
+  it("resolves modules named like properties that every object inherits", async () => {
+    const texts = { "App.tsx": `import { label } from "./constructor"; export default () => <p>{label}</p>;` };
+    const withModule = { ...texts, "constructor.ts": `export const label = "from the module";` };
+    expect((await bundleReactFiles({ texts: withModule, urls: {} }, "App.tsx")).code).toContain("from the module");
+    await expect(bundleReactFiles({ texts, urls: {} }, "App.tsx")).rejects.toThrow("./constructor");
+  });
+
   it("says why a module script cannot run", async () => {
     const files = page({ "main.js": `import "./gone.js";` });
     await files.bundleModules(`<script type="module" src="main.js"></script><script type="module">import { a } from "./main.js"; a b</script>`);
@@ -194,11 +201,11 @@ describe("files that name others", () => {
 });
 
 describe("telling the agent", () => {
-  async function warningsOf(files: Record<string, string>, extra: Record<string, unknown> = {}): Promise<string[]> {
-    const res = await context().app.request("/api/artifacts", {
+  async function warningsOf(files: Record<string, string>, env: Record<string, string> = {}): Promise<string[]> {
+    const res = await context(env).app.request("/api/artifacts", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ title: "Page", files, ...extra }),
+      body: JSON.stringify({ title: "Page", files }),
     });
     expect(res.status).toBe(201);
     return ((await res.json()) as { warnings?: string[] }).warnings ?? [];
@@ -218,6 +225,18 @@ describe("telling the agent", () => {
     const missing = ["gone.png", "lost.svg", "numbers.json", "work.js", "later.js", "model.glb", "about.html", "./gone.js"];
     for (const name of [...missing, ...sites]) expect(warnings.join("\n")).toContain(name);
     expect(warnings).toHaveLength(missing.length + 1);
+  });
+
+  it("allows sites by scheme or `*`", async () => {
+    const files = { "index.html": `<script src="https://a.example.com/x.js"></script><script src="http://b.example.com/x.js"></script>` };
+    const blocked = async (ATELIER_ALLOWED_CDNS: string) => {
+      const warnings = (await warningsOf(files, { ATELIER_ALLOWED_CDNS })).join("\n");
+      return ["a.example.com", "b.example.com"].filter((site) => warnings.includes(site));
+    };
+    expect(await blocked("https:")).toEqual(["b.example.com"]);
+    expect(await blocked("http:")).toEqual([]);
+    expect(await blocked("*")).toEqual([]);
+    expect(await blocked("*.example.org")).toEqual(["a.example.com", "b.example.com"]);
   });
 
   it("has nothing to say about pages that work, or only show code", async () => {
@@ -263,13 +282,17 @@ describe("whole artifacts", () => {
       const res = await ctx.app.request(`/api/artifacts/${id}/${path}`, path === "sandbox" ? { method: "POST", headers: { "content-type": "application/json" }, body: "{}" } : {});
       return path === "sandbox" ? ((await res.json()) as { html: string }).html : res.text();
     };
+    // They are inlined into one function, so no two of them may declare the same name.
+    const check = (html: string) => void new Function(/<script>\n\(function\(\) \{\n([\s\S]*?)\}\)\(\);\n<\/script>/.exec(html)![1]!);
     const alone = await render({ "index.html": "<p>Hi" });
+    check(alone);
     expect(alone).not.toContain("window.fetch = ");
     expect(alone).toContain("const findFile = () => null");
 
     const data = embedded("application/json;charset=utf-8", `{"n":1}`);
     const both = { "index.html": "<html><head><title>P</title></head><body>Hi", "data.json": `{"n":1}` };
     for (const html of [await render(both), await render(both, "export/html")]) {
+      check(html);
       expect(html).toContain(`"assets":{"data.json":"${data}"}`);
       expect(html.match(/window\.fetch = /g)).toHaveLength(1);
       // Read from disk, a browser has nothing else to go by.

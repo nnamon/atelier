@@ -19,6 +19,7 @@ import {
   WordsSchema,
   completeAnchor,
   formatFeedbackPrompt,
+  lookUp,
   normalizeFilePath,
   unifiedDiff,
   type ArtifactDetail,
@@ -331,7 +332,7 @@ export function createAtelierMcpServer(
         const normalizedTarget = args.filePath
           ? normalizeFilePath(args.filePath)
           : row.entry_file;
-        const liveContent = liveFiles?.[normalizedTarget];
+        const liveContent = liveFiles ? lookUp(liveFiles, normalizedTarget) : undefined;
 
         const patched = repo.patchArtifact(
           row.id,
@@ -419,7 +420,7 @@ export function createAtelierMcpServer(
       });
 
       const target = args.filePath ?? (args.lines ? artifact.entryFile : undefined);
-      if (target !== undefined && files[target] === undefined) {
+      if (target !== undefined && !Object.hasOwn(files, target)) {
         return errText(`File "${target}" not found. Available files: ${Object.keys(files).join(", ")}`);
       }
       const urls = {
@@ -652,7 +653,7 @@ export function createAtelierMcpServer(
             args.content !== undefined ? Buffer.from(args.content, "utf8") : Buffer.from(args.base64!, "base64")
           );
           result = describe(repo.projects.putFile(slug, args.path, bytes, args.authorLabel));
-          await syncBlobs();
+          await syncBlobs(config.blobsDir);
         } else {
           if (!repo.projects.deleteFile(slug, args.path)) return errText(`File not found: ${args.path}`);
           result = { deleted: true, path: args.path };
@@ -933,7 +934,7 @@ export function createAtelierMcpServer(
         const mime = inferMimeFromFilename(filename, args.mimeType);
         const asset = repo.uploadAsset(args.idOrSlug, filename, mime, bytes);
         if (!asset) return missingArtifact(args.idOrSlug);
-        await syncBlobs();
+        await syncBlobs(config.blobsDir);
 
         collab.broadcastEvent(asset.artifactId, "asset_updated");
         return okJson({

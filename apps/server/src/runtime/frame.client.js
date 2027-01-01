@@ -14,30 +14,46 @@ if (STATE) CFG.theme = STATE.theme;
 listen.call(window, "beforeunload", (e) => e.stopImmediatePropagation(), true);
 listen.call(window, "pagehide", (e) => e.persisted || postToHost({ type: "leaving" }));
 
-/** Runs `handler` after all of the page's own handlers, also when one of those stops the event on its way. */
-function afterPage(type, handler) {
-  listen.call(
-    window,
-    type,
-    (e) => {
-      let isDone = false;
-      const finish = () => {
-        window.removeEventListener(type, finish);
-        if (!isDone && !e.defaultPrevented) handler(e);
-        isDone = true;
+/**
+ * Calls `plan` for every event of a type after the page's own handlers, even if one of them stops propagation. If `plan`
+ * returns a function, it runs instead of the browser's default action, unless the page calls `preventDefault()`. Use this
+ * once per event type: it overrides methods of the event.
+ */
+function afterPage(type, plan) {
+  const onStart = (e) => {
+    const last = e.bubbles ? window : e.target;
+    let isDecided = false;
+    let action;
+    const decide = () => {
+      if (isDecided) return;
+      isDecided = true;
+      last.removeEventListener(type, onEnd);
+      if (e.defaultPrevented) return;
+      action = plan(e);
+      if (!action) return;
+      Event.prototype.preventDefault.call(e);
+      // A handler may still call this after `stopPropagation()`.
+      e.preventDefault = () => void (action = undefined);
+    };
+    const finish = () => {
+      decide();
+      const run = action;
+      action = undefined;
+      run?.();
+    };
+    // A handler can dispatch other events of this type in the meantime.
+    const onEnd = (it) => it === e && finish();
+    listen.call(last, type, onEnd);
+    for (const name of ["stopPropagation", "stopImmediatePropagation"]) {
+      e[name] = () => {
+        Event.prototype[name].call(e);
+        // For `link.click()` and `form.requestSubmit()`, the default action runs before any microtask.
+        if (!e.isTrusted || type === "submit") decide();
+        queueMicrotask(finish);
       };
-      listen.call(window, type, finish);
-      for (const name of ["stopPropagation", "stopImmediatePropagation"]) {
-        const stop = e[name];
-        e[name] = () => {
-          stop.call(e);
-          // Runs once the handler that is stopping the event has finished with it.
-          queueMicrotask(finish);
-        };
-      }
-    },
-    true
-  );
+    }
+  };
+  listen.call(window, type, onStart, true);
 }
 
 // ---------- Storage ----------
@@ -225,10 +241,18 @@ crypto.randomUUID ??= () => {
   return hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
 };
 
-// This page has no address of its own that could change, and browsers answer an attempt with an error.
+// A script can change only the hash of `about:srcdoc`. For any other URL, browsers throw an error.
 for (const name of ["pushState", "replaceState"]) {
   const native = history[name];
-  history[name] = (state) => native.call(history, state, "");
+  history[name] = (state, _title, url) => {
+    // A bare `#part` would resolve against the studio's URL.
+    const hash = /^(?:about:srcdoc)?(#.*)$/s.exec(url ?? "")?.[1];
+    try {
+      native.call(history, state, "", hash && `about:srcdoc${hash}`);
+    } catch {
+      native.call(history, state, "");
+    }
+  };
 }
 
 // ---------- Links and forms ----------
@@ -293,18 +317,14 @@ afterPage("click", (e) => {
   const link = linkAt(e);
   const href = addressOf(link)?.trim();
   if (href === undefined) return;
-  if (followLink(link, href)) return e.preventDefault();
+  const download = downloadOf(link, href);
+  if (download) return download;
   if (link.hasAttribute("download") || !inThisFrame(link.getAttribute("target"))) return;
   const to = href.startsWith("#") ? { here: href } : destination(href);
   if (!to) return;
-  if (to.here) {
-    e.preventDefault();
-    return jumpTo(to.here);
-  }
+  if (to.here) return () => jumpTo(to.here);
   if (to.missing !== undefined || (to.studio && isPlainClick(e))) {
-    e.preventDefault();
-    postToHost(to.studio ? { type: "open", url: to.studio } : { type: "missing", href: to.missing });
-    return;
+    return () => postToHost(to.studio ? { type: "open", url: to.studio } : { type: "missing", href: to.missing });
   }
   if (to.studio) link.setAttribute("href", to.studio);
   // The browser opens it. It reads this attribute after all handlers are done.
@@ -318,8 +338,8 @@ afterPage("submit", (e) => {
   if (e.submitter?.getAttribute("formmethod") === "dialog" || form.getAttribute("method") === "dialog") return;
   if (!inThisFrame(e.submitter?.getAttribute("formtarget") ?? form.getAttribute("target"))) return;
   const to = destination(e.submitter?.getAttribute("formaction") ?? form.getAttribute("action") ?? "");
-  if (to?.elsewhere) form.setAttribute("target", "_blank");
-  else e.preventDefault();
+  if (!to?.elsewhere) return () => {};
+  form.setAttribute("target", "_blank");
 });
 
 // Where nothing takes a file that is dropped, a browser opens it in place of the whole tab.
@@ -327,8 +347,9 @@ for (const type of ["dragover", "drop"]) {
   afterPage(type, (e) => {
     const isField = e.target.closest?.("input, [contenteditable]:not([contenteditable='false'])");
     if (isField || !e.dataTransfer?.types.includes("Files")) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "none";
+    return () => {
+      e.dataTransfer.dropEffect = "none";
+    };
   });
 }
 
@@ -349,32 +370,27 @@ EventTarget.prototype.addEventListener = function (type, ...rest) {
 const answersKeys = () =>
   hasOwnKeys || [window, document, document.body].some((el) => el?.onkeydown || el?.onkeyup || el?.onkeypress);
 
-// The studio's shortcuts go on working while this page has the keyboard, unless it has a use for the key itself.
+const isMac = /^(Mac|iP)/.test(navigator.platform);
 afterPage("keydown", (e) => {
-  if (!CFG.studioMode || e.isComposing || e.repeat || e.altKey) return;
   const key = keyName(e);
+  const { metaKey, ctrlKey, shiftKey, altKey } = e;
+  // Otherwise the browser prints the studio, and of this page only what its frame shows.
+  if (key === "p" && (isMac ? metaKey : ctrlKey) && !altKey && !shiftKey) return () => window.print();
+
+  // The studio's shortcuts go on working while this page has the keyboard, unless it has a use for the key itself.
+  if (!CFG.studioMode || e.isComposing || e.repeat || altKey) return;
   const isTyping = e.target.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])");
   const isForStudio =
-    e.metaKey || e.ctrlKey
-      ? !e.shiftKey && (key === "k" || key === "s")
+    metaKey || ctrlKey
+      ? !shiftKey && (key === "k" || key === "s")
       : key === "escape"
         ? comments?.isAnnotating()
         : ["a", "c", "n", "r", "?"].includes(key) && !isTyping && !answersKeys();
   if (!isForStudio) return;
-  e.preventDefault();
-  const { metaKey, ctrlKey, shiftKey } = e;
-  postToHost({ type: "key", key: key === "escape" ? e.key : key, metaKey, ctrlKey, shiftKey });
+  return () => postToHost({ type: "key", key: key === "escape" ? e.key : key, metaKey, ctrlKey, shiftKey });
 });
 
 // ---------- Printing ----------
-
-// Otherwise the browser prints the studio, and of this page only what its frame shows.
-const isMac = /^(Mac|iP)/.test(navigator.platform);
-afterPage("keydown", (e) => {
-  if (keyName(e) !== "p" || !(isMac ? e.metaKey : e.ctrlKey) || e.altKey || e.shiftKey) return;
-  e.preventDefault();
-  window.print();
-});
 
 // Browsers tell a page that asks for the theme that paper is light.
 let themeOnScreen = null;

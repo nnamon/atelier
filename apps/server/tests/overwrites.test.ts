@@ -36,7 +36,7 @@ function report(files: Record<string, string> = { "index.md": REPORT }) {
     const res = await app.request(`/api/artifacts/${id}`, { method: "PUT", headers: { "content-type": "application/json" }, body });
     return { status: res.status, error: ((await res.json()) as { error?: string }).error ?? "" };
   };
-  return { person: (content: string) => write("human", content), agent: (content: string, more?: Record<string, unknown>) => write("agent", content, more), files: () => repo.getArtifact(id)!.files };
+  return { person: (content: string, more?: Record<string, unknown>) => write("human", content, more), agent: (content: string, more?: Record<string, unknown>) => write("agent", content, more), files: () => repo.getArtifact(id)!.files };
 }
 
 describe("an agent that writes a whole file from an old copy", () => {
@@ -64,25 +64,35 @@ describe("an agent that writes a whole file from an old copy", () => {
     });
   }
 
-  it("is told also when its own patches came in between, and about files it drops", async () => {
-    const { person, agent } = report({ "index.md": REPORT, "notes.md": "Old notes\n" });
-    await person(with_(REPORT, "next.\n", "next.\n\nCall the lab first.\n"));
-    const afterPatch = with_(REPORT, "next.\n", "next.\n\nCall the lab first.\n").replace("# Report", "# Results");
-    expect((await agent(afterPatch)).status).toBe(200);
-    expect((await agent(with_(REPORT, "# Report", "# Results"))).error).toContain("Call the lab first.");
-    expect((await agent(afterPatch, { replaceAll: true })).status).toBe(200);
+  it("is refused if it drops a file that a person changed", async () => {
+    const { person, agent } = report({ "index.md": REPORT, "notes.md": "Old notes\n", "other.md": "Nobody changed this.\n" });
+    const files = { "notes.md": "Old notes\nKim brings cake on Mondays.\n" };
+    await person(REPORT, { files });
+    expect((await agent(REPORT, { replaceAll: true })).error).toContain('undo what people changed: "Kim brings cake on Mondays.". Read v2');
+    expect((await agent(REPORT, { replaceAll: true, files })).status).toBe(200);
   });
 
   it("can keep some changes and still undo others", async () => {
     const { person, agent } = report();
     const first = with_(REPORT, "next.\n", "next.\n\nCall the lab first.\n");
     await person(first);
-    await agent(with_(first, "# Report", "# Results"));
-    const second = with_(with_(first, "# Report", "# Results"), "the chart", "the chart in blue");
+    const second = with_(first, "the chart", "the chart in blue");
     await person(second);
-    expect((await agent(with_(first, "# Report", "# Results"))).error).toContain('undo what people changed: "- [ ] Draw the chart in blue". Read v4');
-    expect((await agent(with_(REPORT, "the chart", "the chart in blue"))).error).toContain('undo what people changed: "Call the lab first.". Read v4');
-    expect((await agent(with_(second, "# Results", "# Final results"))).status).toBe(200);
+    expect((await agent(with_(first, "# Report", "# Results"))).error).toContain('undo what people changed: "- [ ] Draw the chart in blue". Read v3');
+    expect((await agent(with_(REPORT, "the chart", "the chart in blue"))).error).toContain('undo what people changed: "Call the lab first.". Read v3');
+    expect((await agent(with_(second, "# Report", "# Results"))).status).toBe(200);
+  });
+
+  it("can remove what people wrote before its own latest version", async () => {
+    const { person, agent } = report();
+    const edited = with_(REPORT, "next.\n", "next.\n\nCall the lab first.\n");
+    await person(edited);
+    expect((await agent(with_(REPORT, "# Report", "# Results"))).status).toBe(409);
+    expect((await agent(with_(edited, "# Report", "# Results"))).status).toBe(200);
+    expect((await agent(with_(REPORT, "# Report", "# Results"))).status).toBe(200);
+    // Later changes still count.
+    await person(with_(REPORT, "how often.", "how often, except on Sundays."));
+    expect((await agent(REPORT)).error).toContain("except on Sundays");
   });
 });
 
@@ -100,16 +110,21 @@ it("what a person wrote first can be rewritten by an agent that has only that", 
   expect((await agent("# A person starts over\n\nAnd an agent goes on.\n")).status).toBe(200);
 });
 
-it("looking for what would be undone is quick, also in a large file with a long history", () => {
-  const rows = Array.from({ length: 20_000 }, (_, i) => `Row ${i} has some words, and the number ${i * 7} at its end.`);
+it("checks a large file with many changes quickly", () => {
+  const rows = Array.from({ length: 15_000 }, (_, i) => `Row ${i} has some words, and the number ${i * 7} at its end.`);
   const files = () => ({ "index.md": rows.join("\n") });
-  const edits = Array.from({ length: 20 }, (_, i) => {
-    const before = files();
-    rows[i * 900] += ` Checked by a person in round ${i}.`;
-    return { before, after: files() };
-  });
+  const before = files();
+  for (let i = 0; i < 20; i++) rows[i * 700] += ` Checked by a person in round ${i}.`;
+  const lastButOne = files();
+  rows[14_000] += " Checked once more by another person.";
   const start = performance.now();
-  expect(undoneBy(files(), files(), edits)).toEqual([]);
-  expect(undoneBy(edits[18]!.after, files(), edits)).toHaveLength(1);
-  expect(performance.now() - start).toBeLessThan(3000);
+  expect(undoneBy(files(), files(), before)).toEqual([]);
+  expect(undoneBy(lastButOne, files(), before)).toHaveLength(1);
+  expect(performance.now() - start).toBeLessThan(1000);
+});
+
+it("handles files named like properties that every object inherits", () => {
+  const notes = { constructor: "The first line.\nThe second line, which a person added.\n" };
+  expect(undoneBy({ a: "text" }, { a: "text", ...notes }, { a: "text" })).toEqual(['"The first line. The second line, which a person added."']);
+  expect(undoneBy({ a: "text", ...notes }, { a: "text", ...notes }, { a: "text" })).toEqual([]);
 });

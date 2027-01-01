@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAtelierApp } from "../src/app.js";
@@ -102,14 +102,29 @@ describe("uploads", () => {
     writeFileSync(join(blobsDir, sha256), "");
     repo.uploadAsset(id, "a.png", "image/png", bytes("picture"));
     expect(readFileSync(join(blobsDir, sha256), "utf8")).toBe("picture");
-    await syncBlobs();
+    await syncBlobs(blobsDir);
   });
 
-  it("can be deleted before they are on the disk", async () => {
+  it("are stored even if an earlier blob is read-only or already deleted", async () => {
     const { repo, blobsDir, make } = context();
-    const { sha256 } = repo.uploadAsset(make("Page", "text"), "a.png", "image/png", bytes("short-lived"))!;
+    const id = make("Page", "text");
+    const upload = (text: string) => join(blobsDir, repo.uploadAsset(id, `${text}.txt`, "text/plain", bytes(text))!.sha256);
+    chmodSync(upload("read-only"), 0o444);
+    await syncBlobs(blobsDir);
+    rmSync(upload("deleted"));
+    await syncBlobs(blobsDir);
+    const last = upload("last");
+    await syncBlobs(blobsDir);
+    expect(readFileSync(last, "utf8")).toBe("last");
+  });
+
+  it("leave no temporary file if they can't be stored", () => {
+    const { repo, blobsDir, make, uploads } = context();
+    const id = make("Page", "text");
+    const { sha256 } = repo.uploadAsset(id, "a.txt", "text/plain", bytes("in the way"))!;
     rmSync(join(blobsDir, sha256));
-    await syncBlobs();
-    expect(existsSync(join(blobsDir, sha256))).toBe(false);
+    mkdirSync(join(blobsDir, sha256, "folder"), { recursive: true });
+    expect(() => repo.uploadAsset(id, "a.txt", "text/plain", bytes("in the way"))).toThrow();
+    expect(uploads()).toEqual([sha256]);
   });
 });

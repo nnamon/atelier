@@ -114,6 +114,17 @@ describe("Obsidian Live Preview Markdown", () => {
     }
   });
 
+  test("strikes through the text of checked tasks", () => {
+    const struck = (doc: string) => {
+      const parts: string[] = [];
+      for (const it = buildPreview(editorState(doc), [{ from: 0, to: doc.length }]).iter(); it.value; it.next()) {
+        if (it.value.spec.class === "obs-task-done") parts.push(doc.slice(it.from, it.to));
+      }
+      return parts;
+    };
+    expect(struck("- [x] one **two**\n- [ ] three\n- four\n1. [X] five\n- [x]")).toEqual(["one **two**", "five"]);
+  });
+
   test("a selection opens only what holds all of it, or the text would move under the mouse", () => {
     const doc = "One **bold** word\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nLast";
     const marksShown = (anchor: number, head: number) => {

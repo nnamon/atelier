@@ -1,6 +1,6 @@
 import React, { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Download, Grid2x2, Minus, Plus, RotateCcw } from "lucide-react";
-import type { AnnotationAnchor, AnnotationThread, PresenceActor } from "@atelier/shared";
+import { MAX_SELECTOR, type AnnotationAnchor, type AnnotationThread, type PresenceActor } from "@atelier/shared";
 import { colorForAuthor, shortActorLabel } from "../lib/actor.js";
 import { labelAt, labelIn } from "../lib/articleText.js";
 import { sanitizeSvg } from "../lib/markdown.js";
@@ -247,7 +247,7 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
       onPickAnchor({
         type: "point",
         // Those of a Mermaid diagram are made up anew each time it is drawn.
-        selector: kind === "svg" && target.id ? `#${target.id}` : undefined,
+        selector: kind === "svg" && target.id && target.id.length < MAX_SELECTOR ? `#${target.id}` : undefined,
         quote: labelAt(target, svgWrapRef.current),
         xPct: Math.min(98, Math.max(2, xPct)),
         yPct: Math.min(98, Math.max(2, yPct)),

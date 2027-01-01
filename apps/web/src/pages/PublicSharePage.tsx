@@ -81,7 +81,7 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({
 
   const filePaths = Object.keys(artifact.files).sort();
   const entryContent = artifact.files[artifact.entryFile] ?? Object.values(artifact.files)[0] ?? "";
-  const sourceFile = activeSourceFile !== null && artifact.files[activeSourceFile] !== undefined ? activeSourceFile : artifact.entryFile;
+  const sourceFile = activeSourceFile !== null && Object.hasOwn(artifact.files, activeSourceFile) ? activeSourceFile : artifact.entryFile;
   const selectedSource = artifact.files[sourceFile] ?? entryContent;
   const exportHref = `/api/public/artifacts/${encodeURIComponent(artifact.slug)}/export/html?theme=${theme}${
     version !== undefined ? `&v=${version}` : ""

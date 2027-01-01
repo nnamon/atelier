@@ -165,7 +165,7 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
       headers.delete("content-length");
       // It names the bytes, and these are others.
       const etag = headers.get("etag");
-      if (etag) headers.set("etag", `W/${etag}`);
+      if (etag && !etag.startsWith("W/")) headers.set("etag", `W/${etag}`);
     }
     c.res = undefined;
     // In another thread: a page of many megabytes would hold up everybody else.

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -119,6 +119,59 @@ describe("stored files", () => {
     }
   });
 
+  it("streams long ranges instead of reading them into memory", async () => {
+    const { url } = await serve();
+    const content = new Uint8Array(3_000_001).map((_, i) => (i * 31) ^ (i >> 8));
+    await fetch(`${url}api/projects/clips/files/clip.mp4`, { method: "PUT", body: content });
+    const sizes: number[] = [];
+    const read = Blob.prototype.arrayBuffer;
+    const reads = spyOn(Blob.prototype, "arrayBuffer").mockImplementation(async function (this: Blob) {
+      const buffer = await read.call(this);
+      sizes.push(buffer.byteLength);
+      return buffer;
+    });
+    cleanups.push(() => reads.mockRestore());
+    const chunk = 256 * 1024;
+    for (const [from, to] of [[0, content.length], [7, content.length], [0, chunk], [0, chunk + 1], [chunk - 1, 2 * chunk + 1]] as const) {
+      const res = await fetch(`${url}api/projects/clips/files/clip.mp4`, { headers: { range: `bytes=${from}-${to === content.length ? "" : to - 1}` } });
+      expect([res.status, res.headers.get("content-range")]).toEqual([206, `bytes ${from}-${to - 1}/${content.length}`]);
+      expect(Buffer.from(await res.arrayBuffer()).equals(content.subarray(from, to))).toBe(true);
+    }
+    expect(Math.max(0, ...sizes)).toBeLessThanOrEqual(chunk);
+  });
+
+  it("marks the ETag of a compressed response as weak, without adding a second W/", async () => {
+    const { app, repo } = context();
+    const json = JSON.stringify(Array(2000).fill("word"));
+    app.post("/api/weak", () => new Response(json, { headers: { "content-type": "application/json", etag: 'W/"1"' } }));
+    await app.request("/api/projects/p/files/data.json", { method: "PUT", body: json });
+    const { sha256 } = repo.projects.listFiles("p")[0]!;
+    const etagOf = async (path: string, method: string, encoding: string) => {
+      const res = await app.request(path, { method, headers: { "accept-encoding": encoding } });
+      expect(res.headers.get("content-encoding")).toBe(encoding || null);
+      return res.headers.get("etag");
+    };
+    expect(await etagOf("/api/projects/p/files/data.json", "GET", "")).toBe(`"${sha256}"`);
+    expect(await etagOf("/api/projects/p/files/data.json", "GET", "gzip")).toBe(`W/"${sha256}"`);
+    expect(await etagOf("/api/weak", "POST", "gzip")).toBe('W/"1"');
+  });
+
+  it("lets browsers cache private files only in local mode", async () => {
+    const production = { ATELIER_MODE: "production", ATELIER_OWNER_SECRET: "s" };
+    const cached = (who: string) => `${who}, max-age=31536000, immutable`;
+    for (const [env, kept] of [[{}, cached("private")], [production, "private, no-store"]] as const) {
+      const { app, repo } = context(env);
+      const urlOf = (visibility: "private" | "unlisted" | "public") => {
+        const { id } = repo.createArtifact({ title: visibility, kind: "html", content: "<p>", visibility, authorType: "agent", authorLabel: "Agent", tags: [] });
+        return repo.uploadAsset(id, "a.png", "image/png", HELLO)!.url;
+      };
+      repo.projects.create({ name: "Shared" });
+      const urls = [urlOf("private"), repo.projects.putFile("shared", "a.png", HELLO, "Agent").url, urlOf("unlisted"), urlOf("public")];
+      const answers = await Promise.all(urls.map(async (url) => (await app.request(url)).headers.get("cache-control")));
+      expect(answers).toEqual([kept, kept, cached("public"), cached("public")]);
+    }
+  });
+
   it("lets pages read parts of them, although they come from nowhere", async () => {
     const { url, artifact } = await serve();
     const { asset } = await post(`${url}api/artifacts/${artifact.id}/assets`, { filename: "map.pmtiles", base64: "AAEC" });
@@ -163,6 +216,35 @@ describe("stored files", () => {
     expect(pdf.headers.get("content-disposition")).toBe(
       `attachment; filename="Gr__e _1_.pdf"; filename*=UTF-8''Gr%C3%B6%C3%9Fe%20%281%29.pdf`
     );
+  });
+
+  it("rejects malformed multipart forms, and accepts a `filename*` with invalid encoding", async () => {
+    const { app, repo } = context();
+    const { slug } = repo.createArtifact({ title: "A", kind: "html", content: "<p>", visibility: "private", authorType: "agent", authorLabel: "Agent", tags: [] });
+    const part = (name: string) => `Content-Disposition: form-data; name="file"; ${name}\r\n\r\ntext\r\n`;
+    const send = async (path: string, type: string, body: string) => {
+      const res = await app.request(path, { method: "POST", headers: { "content-type": type }, body });
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    const form = "multipart/form-data; boundary=X";
+    const cases = [
+      ["multipart/form-data", `--X\r\n${part('filename="a.txt"')}--X--\r\n`, "the Content-Type header has no boundary"],
+      ["multipart/form-data", `--undefined\r\n${part('filename="a.txt"')}--undefined--\r\n`, "the Content-Type header has no boundary"],
+      [form, "", "the body does not contain the boundary"],
+      [form, `--Y\r\n${part('filename="a.txt"')}--Y--\r\n`, "the body does not contain the boundary"],
+      [form, `--X\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\n--X--\r\n`, "a part has no blank line after its headers"],
+      [form, `--X\r\nContent-Disposition: form-data; name="title"\r\n--X\r\n${part('filename="a.txt"')}--X--\r\n`, "a part has no blank line after its headers"],
+    ] as const;
+    for (const path of ["/api/projects/p/files", "/api/artifacts", `/api/artifacts/${slug}/assets`]) {
+      for (const [type, body, message] of cases) {
+        expect(await send(path, type, body)).toMatchObject({ status: 400, body: { error: `Malformed multipart form: ${message}` } });
+      }
+    }
+    expect(repo.listArtifacts({})).toHaveLength(1);
+
+    const names = [`filename*=UTF-8''100%.txt`, `filename="half.txt"; filename*=UTF-8''50%.txt`, `filename="other.txt"; filename*=UTF-8''caf%C3%A9.txt`];
+    const { files } = (await send("/api/projects/p/files", form, `--X\r\n${names.map(part).join("--X\r\n")}--X--\r\n`)).body;
+    expect(files.map((file: { path: string }) => file.path)).toEqual(["100%.txt", "half.txt", "café.txt"]);
   });
 
   it("says what is too large, also when a request doesn't say how long it is", async () => {

@@ -1,4 +1,5 @@
 import { matchItems, tokenizeInline } from "./diff.js";
+import { lookUp } from "./files.js";
 
 type Files = Record<string, string>;
 
@@ -54,9 +55,13 @@ export function formatBytes(n: number): string {
   return `${(n / 1024 ** 3).toFixed(1).replace(/\.0$/, "")} GB`;
 }
 
+/** The first or last characters of a text, without splitting a surrogate pair. */
+export const firstChars = (text: string, maxChars: number): string => text.slice(0, maxChars).replace(/[\ud800-\udbff]$/, "");
+export const lastChars = (text: string, maxChars: number): string => text.slice(-maxChars).replace(/^[\udc00-\udfff]/, "");
+
 /** Cuts a text off with "…" if it is too long, but not in the middle of a character. */
 export const shorten = (text: string, maxChars: number): string =>
-  text.length <= maxChars ? text : `${text.slice(0, maxChars - 1).replace(/[\ud800-\udbff]$/, "")}…`;
+  text.length <= maxChars ? text : `${firstChars(text, maxChars - 1)}…`;
 
 /** The beginning of a text, up to the end of a line unless that would leave out more than half. */
 export function firstLines(text: string, maxChars: number): string {
@@ -226,7 +231,7 @@ export function mergeText(base: string, mine: string, theirs: string): string {
 export function mergeFiles(base: Files, mine: Files, theirs: Files): Files {
   const merged: Files = {};
   for (const path of new Set([...Object.keys(theirs), ...Object.keys(mine)])) {
-    const [was, own, other] = [base[path], mine[path], theirs[path]];
+    const [was, own, other] = [base, mine, theirs].map((files) => lookUp(files, path));
     if (own !== undefined && other !== undefined) merged[path] = mergeText(was ?? "", own, other);
     else if ((own ?? other) !== was) merged[path] = (own ?? other)!;
   }

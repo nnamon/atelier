@@ -195,24 +195,28 @@ document.addEventListener("DOMContentLoaded", () => {
 
 // ---------- Links ----------
 
-/** Answers a click on a link that is to download one of the files. Returns whether it is. */
-function followLink(link, address) {
+/** Returns a function that downloads the file a link points to, or undefined if a click on it shouldn't download anything. */
+function downloadOf(link, address) {
   const file = findFile(address);
-  if (!file || /\.html?$/i.test(file.name) || !(link.hasAttribute("download") || file.url.startsWith("data:"))) return false;
-  save(file, link.download);
-  return true;
+  if (!file || /\.html?$/i.test(file.name) || !(link.hasAttribute("download") || file.url.startsWith("data:"))) return;
+  return () => save(file, link.download);
 }
 
 HTMLAnchorElement.prototype.click = function () {
   // Nobody else hears of a click on a link that isn't in the page.
   const file = this.isConnected ? null : findFile(readAttribute.call(this, "href") ?? "");
-  if (!file) nativeClick.call(this);
-  else if (!followLink(this, file.url)) openWindow.call(window, file.url);
+  if (!file) return nativeClick.call(this);
+  const download = downloadOf(this, file.url);
+  if (download) download();
+  else openWindow.call(window, file.url);
 };
 // In the studio `frame.client.js` does this.
 if (CFG.standalone) {
   window.addEventListener("click", (e) => {
     const link = e.composedPath().find((el) => el instanceof Element && el.matches("a, area"));
-    if (link && !e.defaultPrevented && followLink(link, readAttribute.call(link, "href") ?? "")) e.preventDefault();
+    const download = link && !e.defaultPrevented && downloadOf(link, readAttribute.call(link, "href") ?? "");
+    if (!download) return;
+    e.preventDefault();
+    download();
   });
 }

@@ -135,6 +135,40 @@ describe("files on disk", () => {
     expect((await call(ctx, "PUT", `${url}/%2e%2e%2fx`, "x")).status).toBeGreaterThanOrEqual(400);
   });
 
+  it("handles files named like properties that every object inherits", async () => {
+    const ctx = context();
+    const page = { "index.html": "<p>One</p>" };
+    const missing = await call(ctx, "POST", "/api/artifacts", { title: "A", files: page, entryFile: "constructor" });
+    expect(missing).toMatchObject({ status: 400, body: { error: 'entryFile "constructor" is not one of the files: index.html' } });
+    const { slug } = (await call(ctx, "POST", "/api/artifacts", { title: "A", files: page })).body.artifact;
+    const patch = { filePath: "constructor", edits: [{ oldStr: "One", newStr: "Two" }] };
+    expect((await call(ctx, "POST", `/api/artifacts/${slug}/patch`, patch)).body.error).toContain('File "constructor" not found');
+    expect((await tool(ctx, "get_artifact", { idOrSlug: slug, filePath: "toString" })).error).toContain('File "toString" not found');
+
+    await tool(ctx, "update_artifact", { idOrSlug: slug, files: { constructor: "One\n", toString: "Two\n" } });
+    expect((await tool(ctx, "patch_artifact", { idOrSlug: slug, ...patch })).version).toBe(3);
+    await tool(ctx, "update_artifact", { idOrSlug: slug, deleteFiles: ["toString"] });
+    const changes = async (fromVersion: number, toVersion: number) => {
+      const { body } = await call(ctx, "GET", `/api/artifacts/${slug}/diff?from=${fromVersion}&to=${toVersion}`);
+      return body.diff.files.map((file: { path: string; status: string }) => `${file.path} ${file.status}`);
+    };
+    expect(await changes(1, 2)).toEqual(["constructor added", "toString added"]);
+    expect(await changes(2, 4)).toEqual(["constructor modified", "toString deleted"]);
+    expect((await call(ctx, "GET", `/api/artifacts/${slug}/files/constructor`)).text).toBe("Two\n");
+  });
+
+  it("refuses to patch a missing file named like an inherited property while the artifact is open in a tab", async () => {
+    const ctx = context();
+    const { id } = (await call(ctx, "POST", "/api/artifacts", { title: "A", files: { "index.html": "<p>One</p>" } })).body.artifact;
+    expect(ctx.collab.join({ id: "tab", artifactId: id, send: () => {}, isBehind: () => false, close: () => {} })).toBe(true);
+    for (const filePath of ["constructor", "toString"]) {
+      const edits = [{ oldStr: "One", newStr: "Two" }];
+      expect((await call(ctx, "POST", `/api/artifacts/${id}/patch`, { filePath, edits })).body.error).toContain(`File "${filePath}" not found`);
+      expect((await tool(ctx, "patch_artifact", { idOrSlug: id, filePath, edits })).error).toContain(`File "${filePath}" not found`);
+    }
+    expect(ctx.repo.getArtifact(id)!.latestVersion).toBe(1);
+  });
+
   it("unpacks a zipped folder into a new project and serves files back", async () => {
     const ctx = context();
     const zip = zipSync({ "a/one.png": PNG, "two.json": strToU8("{}"), "__MACOSX/a/._one.png": PNG, ".DS_Store": PNG });

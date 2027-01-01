@@ -364,7 +364,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     () => past?.files ?? collab.files ?? bundle?.artifact.files ?? {},
     [past, collab.files, bundle]
   );
-  const activeFile = (selectedFile !== null && files[selectedFile] !== undefined ? selectedFile : artifact?.entryFile) ?? "";
+  const activeFile = (selectedFile !== null && Object.hasOwn(files, selectedFile) ? selectedFile : artifact?.entryFile) ?? "";
 
   const trouble = collab.trouble && describeTrouble(collab.trouble);
   const isTextAtStake = collab.trouble?.kind === "not-saved" ? collab.hasUnsaved : collab.hasUnsent;
@@ -403,7 +403,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       setFollowingActorId(null);
       return;
     }
-    if (followedActor.activeFile && files[followedActor.activeFile] !== undefined) {
+    if (followedActor.activeFile && Object.hasOwn(files, followedActor.activeFile)) {
       setSelectedFile(followedActor.activeFile);
     }
     if (followedActor.slideIndex !== undefined) {
@@ -522,7 +522,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   /** Opens the code at what a comment is about. */
   const showInCode = (anchor: AnnotationAnchor) => {
     const { filePath = "", line } = anchor;
-    if (files[filePath] === undefined) return toast(`There is no file “${filePath}” anymore`);
+    if (!Object.hasOwn(files, filePath)) return toast(`There is no file “${filePath}” anymore`);
     carryOver();
     setSelectedFile(filePath);
     setJumpTo(line ? { line, words: quoteOf(anchor) } : null);

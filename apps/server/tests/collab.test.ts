@@ -53,6 +53,24 @@ async function rewrite(ctx: AtelierAppContext, id: string, change: (text: string
 const saved = (ctx: AtelierAppContext, id: string) => ctx.repo.getArtifact(id)!;
 const savedText = (ctx: AtelierAppContext, id: string) => saved(ctx, id).files["index.md"];
 
+/** Replaces `setTimeout`. Timers run only when the returned function is called. */
+function holdTimers() {
+  let timers: Array<{ ms: number; run: () => void }> = [];
+  const set = spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms = 0) => {
+    const timer = { ms, run };
+    timers.push(timer);
+    return timer;
+  }) as never);
+  const clear = spyOn(globalThis, "clearTimeout").mockImplementation(((timer: never) => void (timers = timers.filter((it) => it !== timer))) as never);
+  cleanups.push(() => (set.mockRestore(), clear.mockRestore()));
+  /** Runs the timers with a delay of up to `ms`. */
+  return (ms: number) => {
+    const due = timers.filter((it) => it.ms <= ms);
+    timers = timers.filter((it) => it.ms > ms);
+    due.forEach(({ run }) => run());
+  };
+}
+
 let tabs = 0;
 
 /** A browser tab reduced to its document, what the server sent, and typing. */
@@ -323,6 +341,32 @@ describe("a disk that can't be written", () => {
     expect(savedText(ctx, id)).toBe("One more\n");
   });
 
+  test("is retried until there is space, and the live document stays open until then", () => {
+    const ctx = open();
+    const id = make(ctx, "One\n");
+    const run = holdTimers();
+    spyOn(console, "error").mockImplementation(() => {});
+    cleanups.push(() => (console.error as never as ReturnType<typeof spyOn>).mockRestore());
+    const full = spyOn(ctx.repo, "updateArtifact").mockImplementation(() => {
+      throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+    });
+    const tab = new Tab(ctx, id);
+    tab.type("One", " more");
+    for (let i = 1; i <= 20; i++) {
+      run(4_000);
+      expect(full).toHaveBeenCalledTimes(i);
+    }
+    tab.leave();
+    run(60_000);
+    expect(ctx.collab.getLiveFiles(id)).toEqual({ "index.md": "One more\n" });
+
+    full.mockRestore();
+    run(4_000);
+    expect(savedText(ctx, id)).toBe("One more\n");
+    run(60_000);
+    expect(ctx.collab.getLiveFiles(id)).toBeNull();
+  });
+
   test("gives a plain answer to requests", async () => {
     const ctx = open();
     const id = make(ctx, "One\n");
@@ -363,6 +407,46 @@ describe("a disk that can't be written", () => {
     expect(back.epoch).not.toBe(tab.epoch);
     expect(back.text).toBe("One\nTwo, by the agent\n");
   });
+});
+
+test("stops retrying a save after five errors that are not storage errors, and then lets the live document close", () => {
+  const ctx = open();
+  const id = make(ctx, "One\n");
+  const run = holdTimers();
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  cleanups.push(() => log.mockRestore());
+  const failing = spyOn(ctx.repo, "updateArtifact").mockImplementation(() => {
+    throw new Error("not a file name");
+  });
+  const tab = new Tab(ctx, id);
+  tab.type("One", " more");
+  for (let i = 0; i < 20; i++) run(4_000);
+  expect(failing).toHaveBeenCalledTimes(5);
+  expect(tab.last("save_state")).toMatchObject({ isSaved: false, error: "the server could not store it" });
+
+  // Each further edit triggers one more attempt, until a save succeeds.
+  tab.type("more", " words");
+  for (let i = 0; i < 20; i++) run(4_000);
+  expect(failing).toHaveBeenCalledTimes(6);
+  failing.mockRestore();
+  tab.type("words", "!");
+  run(4_000);
+  expect(tab.last("save_state")).toEqual({ type: "save_state", isSaved: true });
+  expect(savedText(ctx, id)).toBe("One more words!\n");
+
+  const again = spyOn(ctx.repo, "updateArtifact").mockImplementation(() => {
+    throw new Error("not a file name");
+  });
+  tab.type("words", "?");
+  tab.leave();
+  // The live document stays open while there are retries left.
+  run(60_000);
+  expect(ctx.collab.getLiveFiles(id)).not.toBeNull();
+  for (let i = 0; i < 20; i++) run(4_000);
+  expect(again).toHaveBeenCalledTimes(5);
+  run(60_000);
+  expect(ctx.collab.getLiveFiles(id)).toBeNull();
+  expect(log.mock.calls.at(-1)![0]).toContain(`closed the live document of ${id} with edits that could not be saved`);
 });
 
 test("moving an artifact to Trash ends its connections, and it can be edited again once it is back", async () => {

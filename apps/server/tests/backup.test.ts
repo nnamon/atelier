@@ -453,6 +453,31 @@ describe("snapshots", () => {
   });
 });
 
+it("restore.sh passes on the data directory and database path of the container", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "atelier-restore-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  // A stub for `docker` that logs its arguments and answers `docker inspect`.
+  const docker = `#!/bin/sh
+printf '<%s>' "$@" >> "$LOG"; echo >> "$LOG"
+case "$*" in
+  *Config.Image*) echo atelier:test ;;
+  *Config.Env*) printf '%s\\n' "$CONTAINER_ENV" ;;
+esac
+`;
+  writeFileSync(join(dir, "docker"), docker, { mode: 0o755 });
+  const argumentsFor = async (...settings: string[]) => {
+    const log = join(dir, String(settings.length));
+    const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, LOG: log, CONTAINER_ENV: settings.join("\n"), ATELIER_CONTAINER: "test" };
+    const script = Bun.spawn([join(import.meta.dir, "../../../scripts/restore.sh"), "some-id"], { env, stdout: "ignore", stderr: "inherit" });
+    expect(await script.exited).toBe(0);
+    return /^<run><--rm><--volumes-from><test>(.*)<atelier:test><bun><run><apps\/server\/src\/backup\/cli.ts><restore><some-id>$/m.exec(readFileSync(log, "utf8"))![1];
+  };
+  expect(await argumentsFor("PATH=/bin", "ATELIER_BACKUP_DIR=/backups")).toBe("<-e><ATELIER_BACKUP_DIR=/backups>");
+  expect(await argumentsFor("ATELIER_BACKUP_DIR=/backups", "ATELIER_DATA_DIR=/my data", "ATELIER_DB_PATH=/db/atelier.db")).toBe(
+    "<-e><ATELIER_BACKUP_DIR=/backups><-e><ATELIER_DATA_DIR=/my data><-e><ATELIER_DB_PATH=/db/atelier.db>"
+  );
+});
+
 describe("retention", () => {
   const at = (iso: string, kind: SnapshotManifest["kind"] = "scheduled") =>
     ({ id: iso.replace(/[-:.]/g, ""), createdAt: iso, kind, blobs: [] }) as unknown as SnapshotManifest;

@@ -8,6 +8,7 @@ import {
   computeTreeDiff,
   formatFeedbackPrompt,
   locateComments,
+  lookUp,
   hasSameFiles,
   normalizeFilePath,
   normalizeText,
@@ -44,7 +45,7 @@ import { ConflictError, OverwriteError, PatchConflictError, VersionConflictError
 import { inferMimeFromFilename } from "./mime.js";
 import { PreviewStore, type PreviewWanted, type Theme } from "./previews.js";
 import { ProjectStore } from "./projects.js";
-import { undoneBy, type PersonalEdit } from "./overwrites.js";
+import { undoneBy } from "./overwrites.js";
 import { extractArtifactLinks, referencedProjectPaths } from "./references.js";
 import { excerpt, indexQuery, isShort, searchTerms } from "./search.js";
 import { SearchIndex } from "./searchIndex.js";
@@ -467,7 +468,7 @@ export class AtelierRepository {
     if (Object.keys(files).length === 0) throw new Error("Either `files` or `content` must be provided");
     const inferred = inferEntry(Object.keys(files), input.kind);
     const entryFile = input.entryFile || input.content !== undefined ? contentFile : (inferred?.entryFile ?? Object.keys(files)[0]!);
-    if (files[entryFile] === undefined) {
+    if (!Object.hasOwn(files, entryFile)) {
       throw new Error(`entryFile "${entryFile}" is not one of the files: ${Object.keys(files).join(", ")}`);
     }
     const kind = input.kind ?? inferEntry([entryFile])?.kind ?? "html";
@@ -666,13 +667,13 @@ export class AtelierRepository {
 
       const nextEntry =
         namedEntry ||
-        (nextFiles[existing.entryFile] === undefined && inferEntry(Object.keys(nextFiles), nextKind)?.entryFile) ||
+        (!Object.hasOwn(nextFiles, existing.entryFile) && inferEntry(Object.keys(nextFiles), nextKind)?.entryFile) ||
         existing.entryFile;
-      if (nextFiles[nextEntry] === undefined) {
+      if (!Object.hasOwn(nextFiles, nextEntry)) {
         throw new Error(`entryFile "${nextEntry}" is not one of the files: ${Object.keys(nextFiles).join(", ")}`);
       }
       if (hasFileChanges && input.authorType === "agent" && input.ifVersion === undefined) {
-        const undone = undoneBy(nextFiles, existing.files, this.personalEdits(existing.id));
+        const undone = undoneBy(nextFiles, existing.files, this.filesBeforePeople(existing));
         if (undone.length > 0) throw new OverwriteError(undone, existing.latestVersion);
       }
 
@@ -711,25 +712,16 @@ export class AtelierRepository {
     return updated ? { artifact: updated, createdRevision } : null;
   }
 
-  /** What people did between the versions that agents wrote, the latest first. */
-  private *personalEdits(artifactId: string): Generator<PersonalEdit> {
-    const rows = this.db
-      .query<{ author_type: AuthorType; manifest_json: string }, [string]>(
-        `SELECT author_type, manifest_json FROM revisions WHERE artifact_id = ? ORDER BY version DESC`
+  /** The files of the latest agent revision, or of the first revision if no agent wrote one. */
+  private filesBeforePeople({ id, revisions, files, latestVersion }: ArtifactDetail): Record<string, string> {
+    const { version } = revisions.find(({ authorType }) => authorType === "agent") ?? revisions.at(-1)!;
+    if (version === latestVersion) return files;
+    const { manifest_json } = this.db
+      .query<{ manifest_json: string }, [string, number]>(
+        `SELECT manifest_json FROM revisions WHERE artifact_id = ? AND version = ?`
       )
-      .all(artifactId);
-    const manifest = (row: { manifest_json: string }) => JSON.parse(row.manifest_json) as Record<string, string>;
-    for (let last = 0; last < rows.length; last++) {
-      if (rows[last]!.author_type !== "human") continue;
-      let first = last;
-      while (rows[first + 1]?.author_type === "human") first++;
-      // Nobody can have a copy that is older than the first version.
-      const [after, before] = [manifest(rows[last]!), manifest(rows[first + 1] ?? rows[first]!)];
-      const changed = (files: Record<string, string>) =>
-        Object.fromEntries(Object.entries(files).filter(([path]) => before[path] !== after[path]));
-      yield { before: this.getFilesFromManifest(changed(before)), after: this.getFilesFromManifest(changed(after)) };
-      last = first;
-    }
+      .get(id, version)!;
+    return this.getFilesFromManifest(JSON.parse(manifest_json));
   }
 
   patchArtifact(
@@ -742,7 +734,7 @@ export class AtelierRepository {
       if (!existing) return null;
 
       const targetPath = input.filePath ? normalizeFilePath(input.filePath) : existing.entryFile;
-      const baseContent = liveFileOverride ?? existing.files[targetPath];
+      const baseContent = liveFileOverride ?? lookUp(existing.files, targetPath);
       if (baseContent === undefined) {
         throw new Error(
           `File "${targetPath}" not found. Available files: ${Object.keys(existing.files).join(", ")}`
@@ -1059,6 +1051,7 @@ export class AtelierRepository {
         `SELECT version, author_type, manifest_json FROM revisions WHERE artifact_id = ? ORDER BY version DESC`
       )
       .all(row.id);
+    if (versions.length === 0) return null;
     const to = versions.find(({ version }) => version === (toVersion ?? versions[0]!.version));
     if (!to) return null;
     const agents = versions.find(({ author_type }) => author_type === "agent") ?? versions.at(-1)!;

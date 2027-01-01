@@ -138,18 +138,27 @@ document.addEventListener("securitypolicyviolation", ({ blockedURI, effectiveDir
 });
 
 const PAGE_ORIGIN = new URL(document.baseURI).origin;
+/** Null for an invalid URL. Older browsers don't have `URL.canParse`. */
+function urlOf(address) {
+  try {
+    return new URL(address, document.baseURI);
+  } catch {
+    return null;
+  }
+}
+
 /** Why a script or stylesheet could not be loaded. It may be there, and import from other sites. */
 function whatIsMissing(el) {
   const address = el.getAttribute("src") || el.getAttribute("href");
   const file = address ? findFile(address) : null;
-  let urls = [el.src || el.href];
+  let urls = [address];
   if (!address || file) {
     const text = file?.url.startsWith("data:") ? atob(file.url.replace(/^[^,]*,/, "")) : el.textContent;
     urls = [...text.matchAll(/(?:from|import)\s*\(?\s*["'](https?:[^"']+)/g)].map((m) => m[1]);
-  } else if (new URL(urls[0]).origin === PAGE_ORIGIN) {
+  } else if ((urlOf(address)?.origin ?? PAGE_ORIGIN) === PAGE_ORIGIN) {
     return needs([address], "is not part of this artifact");
   }
-  const sites = [...new Set(urls.map((url) => new URL(url).host))];
+  const sites = [...new Set(urls.flatMap((url) => urlOf(url)?.host || []))];
   const blocked = sites.filter((site) => blockedSites.has(site));
   if (blocked.length > 0) return needs(blocked, IS_BLOCKED);
   return sites.length > 0 ? needs(sites, "did not answer") : "";

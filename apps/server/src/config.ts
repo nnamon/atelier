@@ -32,7 +32,10 @@ export interface AtelierConfig {
  */
 export class StartError extends Error {}
 
-const SITE = /^(?:https?:\/\/)?(?:\*|(?:\*\.)?[a-z0-9.-]+)(?::\d+)?(?:\/[^"'<>]*)?$/i;
+/** A CSP source: a scheme such as `https:`, or a host with an optional scheme, port and path. */
+const SITE = /^(?:(?:https?|wss?|data|blob):|(?:(?:https?|wss?):\/\/)?(?:\*|(?:\*\.)?[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::\d+)?(?:\/[^"'<>]*)?)$/i;
+/** Sources that are used unchanged. All others get `https://`. A digit after the colon is a port, as in `data:8080`. */
+const HAS_SCHEME = /^(?:\*$|(?:https?|wss?|data|blob):(?!\d))/i;
 const OWN_SECRET = "Choose one of your own, for example with: openssl rand -hex 24";
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AtelierConfig {
@@ -40,10 +43,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const list = (name: string) => read(name).split(/[\s,;]+/).filter(Boolean);
   const wrong = (name: string, advice: string, value = read(name)) =>
     new StartError(`ATELIER_${name} ${advice}, not "${value}".`);
-  const number = (name: string, fallback: number, min: number, max: number, advice: string) => {
-    const value = Number(read(name) || fallback);
-    if (value >= min && value <= max) return value;
-    throw wrong(name, `must be ${advice}`);
+  const integer = (variable: string, fallback: number, min: number, max: number, advice: string) => {
+    const text = env[variable]?.trim() ?? "";
+    const value = Number(text || fallback);
+    if (Number.isSafeInteger(value) && value >= min && value <= max) return value;
+    throw new StartError(`${variable} must be ${advice}, not "${text}".`);
   };
   const address = (name: string, value = read(name)) => {
     const url = URL.canParse(value) ? new URL(value) : null;
@@ -54,17 +58,19 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const mode = read("MODE").toLowerCase() || "local";
   if (mode !== "local" && mode !== "production") throw wrong("MODE", "must be local or production");
   const host = read("HOST") || (mode === "production" ? "0.0.0.0" : "127.0.0.1");
-  const port = number("PORT", Number(env.PORT || 4173), 0, 65_535, "a number up to 65535");
+  const port = integer(read("PORT") ? "ATELIER_PORT" : "PORT", 4173, 0, 65_535, "a number up to 65535");
   const dataDir = resolve(read("DATA_DIR") || "./data");
   const ownerSecret = read("OWNER_SECRET") || null;
   const apiKey = read("API_KEY") || ownerSecret;
 
-  if (mode === "production" && !ownerSecret) {
-    throw new StartError(`ATELIER_MODE=production needs an ATELIER_OWNER_SECRET, which you sign in with. ${OWN_SECRET}`);
-  }
-  for (const name of ["OWNER_SECRET", "API_KEY"]) {
-    if (/^replace-with-/.test(read(name))) {
-      throw new StartError(`ATELIER_${name} is still the example from the README, which anybody can read. ${OWN_SECRET}`);
+  if (mode === "production") {
+    if (!ownerSecret) {
+      throw new StartError(`ATELIER_MODE=production needs an ATELIER_OWNER_SECRET, which you sign in with. ${OWN_SECRET}`);
+    }
+    for (const name of ["OWNER_SECRET", "API_KEY"]) {
+      if (/^replace-with-/.test(read(name))) {
+        throw new StartError(`ATELIER_${name} is still the example from the README, which anybody can read. ${OWN_SECRET}`);
+      }
     }
   }
 
@@ -98,11 +104,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     apiKey,
     t3DispatchUrl: read("T3_DISPATCH_URL") ? address("T3_DISPATCH_URL").href : null,
     t3DispatchToken: read("T3_DISPATCH_TOKEN") || null,
-    maxAssetBytes: number("MAX_ASSET_BYTES", 50 * 1024 * 1024, 1, Infinity, "a number of bytes, such as 209715200"),
+    maxAssetBytes: integer("ATELIER_MAX_ASSET_BYTES", 50 * 1024 * 1024, 1, Number.MAX_SAFE_INTEGER, "a number of bytes, such as 209715200"),
     sandboxOffline: isOffline,
     allowedCdns:
       sites.length > 0
-        ? sites.map((site) => (/^https?:/i.test(site) ? site : `https://${site}`))
+        ? sites.map((site) => (HAS_SCHEME.test(site) ? site : `https://${site}`))
         : ["https://esm.sh", "https://cdn.jsdelivr.net", "https://unpkg.com"],
     // `bun run dev` serves the app at a port of its own.
     allowedOrigins: [...addresses, ...here(5173)],
@@ -111,7 +117,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       .filter((root) => root.trim())
       .map((root) => resolve(root.trim())),
     backupDir: read("BACKUP_DIR") ? resolve(read("BACKUP_DIR")) : null,
-    backupIntervalMinutes: number("BACKUP_INTERVAL_MINUTES", 60, 1, 10_080, "a number from 1 to 10080"),
+    backupIntervalMinutes: integer("ATELIER_BACKUP_INTERVAL_MINUTES", 60, 1, 10_080, "a number from 1 to 10080"),
     webDistDir: resolve(read("WEB_DIST_DIR") || fileURLToPath(new URL("../../web/dist", import.meta.url))),
   };
 }

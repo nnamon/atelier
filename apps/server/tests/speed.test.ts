@@ -35,10 +35,13 @@ it("texts with things that are never closed don't hold up the server", async () 
 });
 
 it("looking for what an agent would undo is quick, also when a person has rewritten all of a large file", () => {
-  const rows = (seed: string) => Array.from({ length: 20_000 }, (_, i) => `${seed}${i.toString(36)} ${seed}${(i * 7919).toString(36)} and more`);
-  const files = (seed: string) => ({ "index.md": rows(seed).join("\n") });
-  const [before, after, next] = [files("before"), files("after"), files("next")];
-  const start = performance.now();
-  expect(undoneBy(next, after, [{ before, after }])).toHaveLength(1);
-  expect(performance.now() - start).toBeLessThan(MAX_MS);
+  // More changed characters than the check allows, and fewer.
+  for (const [length, found] of [[20_000, 0], [5_000, 1]] as const) {
+    const rows = (seed: string) => Array.from({ length }, (_, i) => `${seed}${i.toString(36)} ${seed}${(i * 7919).toString(36)} and more`);
+    const files = (seed: string) => ({ "index.md": rows(seed).join("\n") });
+    const [before, after, next] = [files("before"), files("after"), files("next")];
+    const start = performance.now();
+    expect(undoneBy(next, after, before)).toHaveLength(found);
+    expect(performance.now() - start).toBeLessThan(MAX_MS / 2);
+  }
 });

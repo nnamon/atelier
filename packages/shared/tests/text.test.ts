@@ -174,6 +174,15 @@ describe("merging two versions", () => {
     // Deleting a file the other side is still working on does not throw that work away.
     expect(mergeFiles({ a: "1", b: "1" }, { a: "1" }, { a: "1", b: "2" })).toEqual({ a: "1", b: "2" });
   });
+
+  test("files named like properties that every object inherits", () => {
+    const [one, two] = [{ constructor: "one\n" }, { constructor: "one\ntwo\n", toString: "text\n" }];
+    const merged = (...files: Parameters<typeof mergeFiles>) => Object.entries(mergeFiles(...files));
+    expect(merged({}, {}, two)).toEqual(Object.entries(two));
+    expect(merged({}, two, {})).toEqual(Object.entries(two));
+    expect(merged(one, two, { constructor: "zero\none\n" })).toEqual([["constructor", "zero\none\ntwo\n"], ["toString", "text\n"]]);
+    expect(merged(two, {}, two)).toEqual([]);
+  });
 });
 
 test("line ends and byte order marks are normalised", () => {

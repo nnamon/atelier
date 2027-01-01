@@ -1,3 +1,6 @@
+/** The entry with this name, if `map` has one. A plain `map[name]` also finds inherited properties such as `constructor`. */
+export const lookUp = <T>(map: Record<string, T>, name: string): T | undefined => (Object.hasOwn(map, name) ? map[name] : undefined);
+
 /** Whether an address is that of another site, or of a place in the page itself. */
 export const leadsElsewhere = (address: string): boolean => /^(?:[a-z][a-z0-9+.-]*:|\/\/|[#?]|$)/i.test(address.trim());
 

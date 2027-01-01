@@ -22,21 +22,35 @@ describe("settings", () => {
       [{ ATELIER_MODE: "prod" }, 'ATELIER_MODE must be local or production, not "prod".'],
       [{ ATELIER_MODE: "production" }, "ATELIER_MODE=production needs an ATELIER_OWNER_SECRET"],
       [{ ATELIER_MODE: "production", ATELIER_OWNER_SECRET: "replace-with-long-random-secret" }, "ATELIER_OWNER_SECRET is still the example"],
+      [{ ATELIER_MODE: "production", ATELIER_OWNER_SECRET: "s", ATELIER_API_KEY: "replace-with-agent-key" }, "ATELIER_API_KEY is still the example"],
       [{ ATELIER_SANDBOX_OFFLINE: "maybe" }, "ATELIER_SANDBOX_OFFLINE must be true or false"],
-      [{ ATELIER_PORT: "abc" }, "ATELIER_PORT must be a number up to 65535"],
+      [{ ATELIER_PORT: "abc" }, 'ATELIER_PORT must be a number up to 65535, not "abc".'],
+      [{ ATELIER_PORT: "4173.5" }, 'ATELIER_PORT must be a number up to 65535, not "4173.5".'],
+      [{ ATELIER_PORT: "65536", PORT: "80" }, 'ATELIER_PORT must be a number up to 65535, not "65536".'],
       [{ ATELIER_PUBLIC_URL: "atelier.test:4173" }, "ATELIER_PUBLIC_URL must start with http:// or https://"],
       [{ ATELIER_PUBLIC_URL: "https://atelier.test/tools/" }, "ATELIER_PUBLIC_URL must be an address without a path"],
       [{ ATELIER_ALLOWED_ORIGINS: "http://a.test, b.test:4173" }, 'must start with http:// or https://, not "b.test:4173".'],
       [{ ATELIER_ALLOWED_CDNS: `https://esm.sh "https://b.test"` }, 'must be addresses such as https://esm.sh, separated by spaces, not ""https://b.test"".'],
       [{ ATELIER_T3_DISPATCH_URL: "bridge.test/hook" }, "ATELIER_T3_DISPATCH_URL must start with http:// or https://"],
       [{ ATELIER_MAX_ASSET_BYTES: "200MB" }, "ATELIER_MAX_ASSET_BYTES must be a number of bytes"],
+      [{ ATELIER_MAX_ASSET_BYTES: "Infinity" }, "ATELIER_MAX_ASSET_BYTES must be a number of bytes"],
+      [{ ATELIER_MAX_ASSET_BYTES: "1000.5" }, "ATELIER_MAX_ASSET_BYTES must be a number of bytes"],
       [{ ATELIER_BACKUP_INTERVAL_MINUTES: "0" }, "ATELIER_BACKUP_INTERVAL_MINUTES must be a number from 1 to 10080"],
+      [{ ATELIER_BACKUP_INTERVAL_MINUTES: "1.5" }, "ATELIER_BACKUP_INTERVAL_MINUTES must be a number from 1 to 10080"],
     ];
     for (const [env, message] of cases) expect(() => loadConfig(env)).toThrow(message);
+    for (const PORT of ["abc", "4173.5", "Infinity", "-1"]) {
+      expect(() => loadConfig({ PORT })).toThrow(new RegExp(`^PORT must be a number up to 65535, not "${PORT}"\\.$`));
+    }
+  });
+
+  it("accepts the example secrets in local mode, which doesn't use them", () => {
+    expect(loadConfig({ ATELIER_OWNER_SECRET: "replace-with-long-random-secret", ATELIER_API_KEY: "replace-with-agent-key" }).mode).toBe("local");
   });
 
   it("understands the usual ways to write them", () => {
     const secret = { ATELIER_OWNER_SECRET: "s" };
+    for (const env of [{ PORT: "8080" }, { ATELIER_PORT: "", PORT: " 8080 " }, { ATELIER_PORT: "8080", PORT: "abc" }]) expect(loadConfig(env).port).toBe(8080);
     expect(loadConfig({ ATELIER_MODE: " Production ", ...secret }).mode).toBe("production");
     expect(loadConfig({ ATELIER_MODE: "" }).mode).toBe("local");
     for (const yes of ["true", "TRUE", "1", "yes", "on"]) expect(loadConfig({ ATELIER_SANDBOX_OFFLINE: yes }).sandboxOffline).toBe(true);
@@ -48,6 +62,12 @@ describe("settings", () => {
     expect(allowedOrigins).toEqual(["http://localhost:4173", "http://a.test:4173", "https://b.test", "http://c.test"]);
     for (const sites of ["https://esm.sh https://b.test/npm/", "esm.sh, b.test/npm/", "https://esm.sh; b.test/npm/"]) {
       expect(loadConfig({ ATELIER_ALLOWED_CDNS: sites }).allowedCdns).toEqual(["https://esm.sh", "https://b.test/npm/"]);
+    }
+    for (const source of ["*", "https:", "http:", "wss:", "https://*.b.test", "http://[::1]:8080", "http://localhost:8080"]) {
+      expect(loadConfig({ ATELIER_ALLOWED_CDNS: source }).allowedCdns).toEqual([source]);
+    }
+    for (const host of ["localhost:8080", "*.b.test", "[::1]:8080", "data:8080"]) {
+      expect(loadConfig({ ATELIER_ALLOWED_CDNS: host }).allowedCdns).toEqual([`https://${host}`]);
     }
   });
 });

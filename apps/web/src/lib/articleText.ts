@@ -44,8 +44,11 @@ export class ArticleText extends TextOnPage {
   }
 
   override rangeOf(passage: Passage): Range {
-    const { node, to } = this.pieceAt(passage.from);
-    const label = node instanceof Element && passage.to <= to && labelIn(node, this.text.slice(passage.from, passage.to));
+    const first = this.pieceAt(passage.from);
+    const label =
+      first?.node instanceof Element &&
+      passage.to <= first.to &&
+      labelIn(first.node, this.text.slice(passage.from, passage.to));
     if (!label) return super.rangeOf(passage);
     const range = document.createRange();
     range.selectNodeContents(label);
@@ -64,8 +67,8 @@ export class ArticleText extends TextOnPage {
 
   /** What a comment on a passage says about its place. */
   anchorAt({ from, to }: Passage): Pick<AnnotationAnchor, "quote" | "before" | "after" | "near" | "line"> {
-    const { node } = this.pieceAt(from);
-    const block = (node instanceof Element ? node : node.parentElement!).closest<HTMLElement>("[data-line]");
+    const node = this.pieceAt(from)?.node;
+    const block = (node instanceof Element ? node : node?.parentElement)?.closest<HTMLElement>("[data-line]");
     const line = Number(block?.dataset.line);
     return { ...quoteAt(this.text, from, to), ...(line ? { line } : {}) };
   }
@@ -73,7 +76,8 @@ export class ArticleText extends TextOnPage {
   /** Where on the screen a passage begins. If a closed part of the document hides it, that is where its summary is. */
   boxOf(passage: Passage): DOMRect {
     const { from, to } = passage;
-    const { node } = this.pieceAt(from);
+    const node = this.pieceAt(from)?.node;
+    if (!node) return this.article.getBoundingClientRect();
     const closed = closedAround(node instanceof Element ? node : node.parentElement!);
     if (closed) return (closed.querySelector(":scope > summary") ?? closed).getBoundingClientRect();
     if (node instanceof Element) return (labelIn(node, this.text.slice(from, to)) ?? node).getBoundingClientRect();

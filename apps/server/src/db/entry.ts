@@ -1,4 +1,4 @@
-import { DEFAULT_ENTRY_FILE, kindOfFile, type ArtifactKind } from "@atelier/shared";
+import { DEFAULT_ENTRY_FILE, kindOfFile, lookUp, type ArtifactKind } from "@atelier/shared";
 
 const ENTRY_NAMES = ["index.html", "App.tsx", "App.jsx", "Scene.tsx", "slides.md", "index.md", "README.md"];
 
@@ -20,9 +20,13 @@ export function inferEntry(paths: string[], kind?: ArtifactKind): { entryFile: s
 }
 
 /** Adds `content`, which is short for the text of the entry file, to the files that came with it. */
-export function withContent(files: Record<string, string>, entryFile: string, content = files[entryFile]): Record<string, string> {
+export function withContent(
+  files: Record<string, string>,
+  entryFile: string,
+  content = lookUp(files, entryFile)
+): Record<string, string> {
   if (content === undefined) return files;
-  if ((files[entryFile] ?? content) !== content) {
+  if ((lookUp(files, entryFile) ?? content) !== content) {
     throw new Error(`\`content\` is the text of "${entryFile}", but \`files\` has another one for it. Send only one of them.`);
   }
   return { ...files, [entryFile]: content };

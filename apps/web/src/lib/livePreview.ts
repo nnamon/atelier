@@ -279,8 +279,10 @@ export function buildPreview(state: EditorState, ranges: ReadonlyArray<{ from: n
       const before = line.text.slice(0, mark.from - line.from);
       // In `- - text` there is the mark of another item before it.
       const start = /[^\s>]/.test(before) ? mark.from : line.from + /^(?:\s*>\s?)*/.exec(before)![0].length;
-      const task = item.getChild("Task")?.getChild("TaskMarker");
-      const end = task ? task.to : mark.to;
+      const task = item.getChild("Task");
+      const box = task?.getChild("TaskMarker");
+      const isDone = box !== undefined && box !== null && doc.sliceString(box.from + 1, box.from + 2) !== " ";
+      const end = box ? box.to : mark.to;
       const gap = /\s/.test(doc.sliceString(end, end + 1)) ? 1 : 0;
       let depth = 0;
       for (let part: Part | null = item; part; part = part.parent) if (part.name === "ListItem") depth++;
@@ -293,10 +295,11 @@ export function buildPreview(state: EditorState, ranges: ReadonlyArray<{ from: n
       }
       if (isOpen(start, end)) return style("obs-syntax", mark.from, end);
       const isNumbered = item.parent?.name === "OrderedList";
-      const widget = task
-        ? new TaskMark(doc.sliceString(task.from + 1, task.from + 2) !== " ", task.from)
+      const widget = box
+        ? new TaskMark(isDone, box.from)
         : new ItemMark(isNumbered ? doc.sliceString(mark.from, mark.to) : BULLET);
       replace(start, end + gap, widget);
+      if (isDone) style("obs-task-done", end + gap, task!.to);
     };
 
     const showLink = (part: Part): boolean => {

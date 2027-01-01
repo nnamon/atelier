@@ -129,7 +129,7 @@ ${safeScriptText(PICTURE_SCRIPT)}
 (function() {
   const CFG = ${bootstrapData};
 ${opts.standaloneExport ? "" : `  const STATE = ${SANDBOX_STATE_MARK};\n${safeScriptText(FRAME_SCRIPT)}`}
-${needsFiles ? safeScriptText(FILES_SCRIPT) : "  const findFile = () => null, followLink = () => false;"}
+${needsFiles ? safeScriptText(FILES_SCRIPT) : "  const findFile = () => null, downloadOf = () => undefined;"}
 ${opts.studioMode ? safeScriptText(commentsOnPage()) : NO_COMMENTS}
 ${safeScriptText(BRIDGE_SCRIPT)}${picture}})();
 </script>`;
