@@ -1,3 +1,5 @@
+import { lookUp } from "./files.js";
+
 export interface DiffLine {
   type: "context" | "add" | "del";
   content: string;
@@ -278,7 +280,7 @@ export function computeTreeDiff(
   let deletions = 0;
 
   for (const path of paths) {
-    const fd = computeFileDiff(path, oldFiles[path], newFiles[path]);
+    const fd = computeFileDiff(path, lookUp(oldFiles, path), lookUp(newFiles, path));
     if (fd.status !== "unchanged") {
       files.push(fd);
       additions += fd.additions;

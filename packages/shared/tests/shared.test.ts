@@ -1,5 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import {
+  AnchorSchema,
+  MAX_SELECTOR,
+  MAX_TAG_NAME,
   SlugSchema,
   computeTreeDiff,
   diffInlineTokens,
@@ -35,6 +38,30 @@ describe("@atelier/shared", () => {
     expect(SlugSchema.safeParse("a/b").success).toBe(false);
     expect(SlugSchema.safeParse('bad"quote').success).toBe(false);
     expect(SlugSchema.safeParse("x").success).toBe(false);
+  });
+
+  it("rejects a CSS selector or tag name that is too long instead of truncating it", () => {
+    const longest = { selector: `#${"a".repeat(MAX_SELECTOR - 1)}`, tagName: "x".repeat(MAX_TAG_NAME) };
+    expect(AnchorSchema.parse({ type: "element", ...longest })).toEqual({ type: "element", ...longest });
+    for (const [name, value] of Object.entries(longest)) {
+      expect(AnchorSchema.safeParse({ type: "element", [name]: `${value}a` }).success).toBe(false);
+    }
+  });
+
+  it("truncates the text around a quote without splitting a surrogate pair", () => {
+    const letters = "a".repeat(199);
+    expect(AnchorSchema.parse({ before: `😀${letters}`, after: `${letters}😀` })).toMatchObject({ before: letters, after: letters });
+    const fits = { before: `😀${"a".repeat(198)}`, after: `${"a".repeat(198)}😀` };
+    expect(AnchorSchema.parse({ before: `x${fits.before}`, after: `${fits.after}x` })).toMatchObject(fits);
+  });
+
+  it("diffs files named like properties that every object inherits", () => {
+    const files = { constructor: "One\nTwo\n", toString: "Three\n" };
+    const changes = (from: Record<string, string>, to: Record<string, string>) =>
+      computeTreeDiff(from, to).files.map(({ path, status, additions, deletions }) => `${path} ${status} +${additions} -${deletions}`);
+    expect(changes({}, files)).toEqual(["constructor added +2 -0", "toString added +1 -0"]);
+    expect(changes(files, {})).toEqual(["constructor deleted +0 -2", "toString deleted +0 -1"]);
+    expect(changes(files, { ...files, constructor: "One\n" })).toEqual(["constructor modified +0 -1"]);
   });
 
   it("computes multi-file unified diffs and feedback markdown cleanly", () => {

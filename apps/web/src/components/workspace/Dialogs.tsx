@@ -199,7 +199,7 @@ export const NewProjectDialog: React.FC<{ onCreated: (slug: string) => void; onC
             maxLength={2000}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            placeholder="Agents read this too, so say what the project is for."
+            placeholder="Short project summary (also visible to agents)"
             className="sp-textarea"
           />
         </label>
@@ -242,12 +242,12 @@ const SHORTCUTS: Array<[string, Array<[string, string]>]> = [
   [
     "Writing",
     [
-      [`${MOD}Z`, "Undo what you changed"],
+      [`${MOD}Z`, "Undo"],
       [`${MOD}F`, "Find and replace"],
       [`${MOD}B`, "Bold"],
       [`${MOD}I`, "Italic"],
-      ["Tab", "Indent a list item or code (Shift: back)"],
-      ["Esc, Tab", "Leave the text"],
+      ["Tab / Shift+Tab", "Indent or outdent list item / code"],
+      ["Esc, Tab", "Exit editor focus"],
     ],
   ],
   [

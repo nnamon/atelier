@@ -53,6 +53,9 @@ test("urlResolver finds the other files, assets and shared files, and nothing el
     expect(resolve(other)).toBeNull();
   }
 
+  const inherited = { files: { "index.md": "", constructor: "a" }, entryFile: "index.md", assets: [], projectFiles: [] };
+  expect(urlResolver(namesIn(inherited))("constructor")).toBe("data:text/plain;charset=utf-8,a");
+
   // The link gives the name to download it under, as its address has none.
   expect(renderUnsanitizedMarkdown("[Data](data/table.csv)", { resolveUrl: resolve })).toContain(
     'href="data:text/plain;charset=utf-8,a%2C%C3%BC" download="table.csv">Data</a>'

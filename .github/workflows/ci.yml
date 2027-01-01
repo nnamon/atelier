@@ -38,7 +38,7 @@ jobs:
         with:
           bun-version: "1.2.15"
 
-      - name: Run it with the oldest Bun that will do
+      - name: Run test suite on Bun 1.2.15 (minimum supported)
         run: bun test
 
   browsers:
@@ -61,10 +61,10 @@ jobs:
       - name: Build production web bundle
         run: bun run build
 
-      - name: Install the browser
+      - name: Install Playwright browser
         run: bunx playwright install --with-deps ${{ matrix.browser }}
 
-      - name: Read, type and look around in it
+      - name: Run browser E2E tests
         run: bun run test:browsers --project ${{ matrix.browser }}
 
       - uses: actions/upload-artifact@v4
@@ -106,7 +106,7 @@ jobs:
             -H "accept: application/json, text/event-stream" \
             -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | grep -q "create_artifact"
 
-      - name: Back up and restore through Docker
+      - name: Verify Docker backup and restore
         run: |
           mkdir backups && chmod 777 backups
           docker run -d --name navuln-atelier -p 14174:4173 -v "$PWD/backups:/backups" \

@@ -56,5 +56,5 @@ test("whoever has the right secret but keeps no cookie is told why nothing happe
   await page.route("**/api/auth/login", (route) => route.fulfill({ json: { ok: true, authenticated: true } }));
   await page.goto(atelier.url);
   await signIn(page);
-  await expect(page.getByRole("alert")).toContainText("your browser refused the cookie");
+  await expect(page.getByRole("alert")).toContainText("blocked the session cookie");
 });

@@ -127,12 +127,12 @@
 - Ships with `manifest.webmanifest` + Apple mobile web-app meta tags for true home-screen PWA feel over Tailscale or VPS.
 
 #### 4. Library (`/`) & Public Share (`/s/:slug`)
-- **Library (`/`):** Sidebar of projects with Home, All artifacts, Inbox, Starred, and Trash. Artifacts show as cards with a stored picture, or as compact rows. `⌘K` searches titles and contents. On phones and side-browsers the sidebar becomes a drawer.
+- **Library (`/`):** Sidebar of projects with Home, All artifacts, Inbox, Starred, and Trash. Artifacts render as cards with stored thumbnails or compact rows. `⌘K` searches titles and contents. On phones and side-browsers the sidebar becomes a drawer.
 - **Project (`/p/:slug`):** Its artifacts, its shared files (`@project/<path>`), and recent activity.
 - **Public Share (`/s/:slug`):** Edge-to-edge full-viewport artifact stage across all devices with a whisper-quiet floating top-right control (`Fullscreen`, optional `Source`, `Export`) that never obstructs touch controls, slides, or 3D cameras.
 
-#### 5. Tabs left open during an upgrade
-A tab asks for files of its own version, which are gone after an upgrade. Instead of showing an error it reloads itself, at the address the person was going to. It does so at most once per version, so a page that keeps failing shows its error.
+#### 5. Stale-Bundle Auto-Reload Across Upgrades
+When an open tab requests hashed client chunks from an older build after a server upgrade, it automatically reloads once at the target URL instead of displaying an error boundary. Reloads are guarded per version in `sessionStorage` to prevent reload loops.
 
 ---
 
@@ -159,22 +159,22 @@ Every artifact is modeled uniformly as a **typed file tree** (single file for qu
 Security is first-class:
 - **Opaque-origin isolation:** Artifact iframes render via `srcdoc` with `sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox allow-modals allow-pointer-lock"` — **explicitly omitting `allow-same-origin`**. Untrusted artifact JS gets a `null` origin and cannot access studio cookies, owner APIs, localStorage, or parent DOM, while links opened in new tabs escape the sandbox cleanly.
 - **Strict CSP:** Configurable `<meta http-equiv="Content-Security-Policy">` limiting scripts/styles/frames/connections to allowed ESM CDNs, `data:`/`blob:`, and Atelier's own asset origin. Images, audio and video may come from any `https:` site.
-- **Pages behave as in a tab of their own:** A script that runs before the page (`frame.client.js`) stands in for what an opaque origin takes away: `localStorage`, `sessionStorage` and cookies per artifact, kept in the reader's browser by the studio; copying over plain `http`; links, forms, `#parts` and Back; `location.reload()`. The page always starts below the studio's bar, and a new version takes over without an empty moment and in the same place.
-- **Files next to the page:** There is no folder a browser could look in, so `page.ts` puts what the HTML and CSS name in place as `data:` URIs, and bundles module scripts with what they import. `files.client.js` answers what the page asks for as it runs. The elements stay as they were written, so `defer`, `onload` and the like keep their meaning, and a downloaded copy needs nothing else.
+- **Standard browser shims (`frame.client.js`):** Restores capabilities normally blocked in opaque origins—per-artifact `localStorage`/`sessionStorage`/cookies backed by host IndexedDB, HTTP clipboard fallback, hash/back navigation, forms, and `location.reload()`—while offsetting content below the studio bar and seamlessly swapping frames on version updates without scroll jump.
+- **Relative asset resolution (`page.ts` + `files.client.js`):** Rewrites static HTML/CSS references to `data:` URIs, bundles ES module graphs with esbuild, and intercepts runtime `fetch`/`XHR`/`Worker` requests for sibling and `@project/*` files while preserving `<script defer>` and `onload` semantics.
 - **Typed `postMessage` Bridge (`window.atelier`):** Authenticated with a per-mount random channel nonce between iframe and host:
-  - `atelier.storage.get(key)` / `set(key, value)` / `delete(key)` / `list()` — Artifact-scoped KV persistence backed by SQLite, shared by everyone in the studio. The studio sends one change of an entry at a time and only the newest that waits, so the last value stays; without a connection it tries again. `onChange(listener)` hears of what others change. Visitors of `/s/:slug` have their own in their browser.
-  - `atelier.assets.url(name)` — Resolves uploaded asset filenames (e.g. `enclosure.glb`) to CORS-enabled `/assets/:token/:name` URLs usable by Three.js `GLTFLoader`, `<img>`, `<audio>`, or `fetch()`.
+  - `atelier.storage.get(key)` / `set(key, value)` / `delete(key)` / `list()` / `onChange(cb)` — Artifact-scoped SQLite KV shared across studio sessions, with per-key write serialization, offline retry, and live cross-tab broadcasts. Public `/s/:slug` visitors use isolated browser-local storage.
+  - `atelier.assets.url(name)` — Resolves uploaded asset filenames (e.g. `enclosure.glb`) to CORS-enabled `/blob/:token/:filename` URLs usable by Three.js `GLTFLoader`, `<img>`, `<audio>`, or `fetch()`.
   - `atelier.theme` & `atelier.onThemeChange(cb)` — Keeps artifacts synced with Light/Dark mode.
   - **Annotation Overlay Script (injected only in Studio mode):** Lightweight, non-invasive hover highlighter & click-to-pin capture that sends `{ selector, tagName, textQuote, bboxPct, viewport }` back to the parent frame—never alters artifact state or ships on public shares.
   - **Runtime Error Capture:** Forwards uncaught exceptions / `console.error` to a clean Swiss error bar in the Studio with a one-click **"Send error to agent"** action.
 
-### Library Pictures
-A library page never runs an artifact, however many cards it has. Cards show a picture (960 × 600, WebP or JPEG) stored per artifact and theme:
-- **Who takes it:** The browser of whoever opens the latest saved version, when there is no current picture. The page waits until it has loaded, has stopped moving and is not being used, copies what is on screen into a self-contained SVG, draws that on a canvas, and sends the result to its host. The page itself is not changed, and the work is split up so it keeps responding. Diagrams are drawn by the studio directly.
-- **Loading screens:** A visible element named or labelled as a loader, a large canvas with nothing on it, a page that never comes to rest, or one with little to see makes the picture a *draft*. A draft is shown, but the page is looked at again for up to 40 seconds, and on later visits, until one is certain. A plain loading screen is not stored at all while there is time to look again.
-- **What it cannot show:** Pages inside the page (`<iframe>`), which no script may read.
-- **When it is replaced:** By one of a newer version, by one that is more certain, or when a file the page uses has changed since. A phone-sized window only fills an empty card. Visitors of share links never send one.
-- **Without one:** Markdown shows its opening as a miniature page, anything else its type. Agents can store a picture themselves with `PUT /api/artifacts/:id/preview`.
+### Stored Library Thumbnails
+Workspace and project list views never execute artifact code. Cards display stored 960×600 WebP/JPEG thumbnails keyed by `(artifact_id, theme)`:
+- **Capture:** Captured automatically in the sandbox once an artifact finishes loading and settles (DOM-to-SVG `foreignObject` + canvas rasterization, yielding in chunks to avoid frame drops; diagrams render directly in the studio).
+- **Draft / loading-screen guard:** Visible loaders, blank canvases, or unsettled layouts are flagged as `is_draft`, re-captured for up to 40s (and on revisit) until stable; plain loading screens are never saved over an existing thumbnail.
+- **Limitations:** Nested `<iframe>` elements cannot be read cross-origin and appear blank in captured thumbnails.
+- **Invalidation:** Replaced on newer revisions, non-draft captures, or changed referenced files. Mobile viewports only populate empty cards; `/s/:slug` visitors never upload thumbnails.
+- **Fallbacks & Overrides:** Markdown falls back to a miniature text excerpt; other types show their kind badge. Agents can upload custom thumbnails via `PUT /api/artifacts/:id/preview`.
 
 ### Exports
 - **Standalone HTML (`.html`):** Self-contained single-file export (inlined bundle/styles + embedded small assets) that opens offline in any browser.
@@ -190,9 +190,9 @@ Exposed on the same server:
 - **Streamable HTTP MCP endpoint:** `POST/GET /mcp` (direct registration in T3 Code via `t3_mcp_server_update`, works locally and remotely on VPS with Bearer auth).
 - **Optional stdio bridge CLI (`atelier-mcp`):** Thin stdio-to-HTTP proxy for local MCP clients that only speak stdio.
 - **Live Sync:** Every mutation broadcasts typed events over WebSocket (`/ws`) so open desktop and mobile tabs hot-update instantaneously while preserving interactive state where possible.
-- **Many open tabs:** The studio never holds an HTTP request open. Over plain HTTP a browser allows 6 connections per site for all its tabs together, so live updates use WebSockets, which have a limit of their own.
+- **Multi-Tab Connection Hygiene:** Live workspace updates run over `/ws/workspace` rather than long-lived HTTP/SSE streams so opening >6 tabs over plain HTTP/1.1 never exhausts the browser's per-origin connection pool.
 
-**MCP Tool Surface:**
+**MCP Tool Surface (20 tools):**
 | Tool | Purpose |
 | :--- | :--- |
 | `create_artifact` | Create a single-file or multi-file artifact (`title`, `kind`, `files`, optional `project`, `threadId`, `tags`, `visibility`, `message`). Returns `id`, `slug`, `studioUrl`, `shareUrl`, `revision`. |
@@ -202,10 +202,13 @@ Exposed on the same server:
 | `list_artifacts` | List/search artifacts filtered by `project`, `threadId`, `kind`, or query string. |
 | `duplicate_artifact` | Copy an artifact into a new private one. |
 | `delete_artifact` | Move an artifact to Trash for 30 days. |
+| `undelete_artifact` | Restore a trashed artifact with its history and comments. |
+| `restore_revision` | Restore a previous revision into a new head revision and sync live editors. |
 | `list_projects` / `manage_project` | List, create, rename, and describe projects. |
 | `project_files` | Manage files shared by every artifact in a project. |
-| `get_diff` | Return unified diff between any two revisions (defaults to what people changed since the latest `agent` revision). |
+| `get_diff` | Return unified diff between any two revisions (defaults to human edits since the latest `agent` revision). |
 | `read_feedback` | Fetch open/resolved pinned annotation threads (selectors, quotes, full human/agent reply history), pending human edits/diffs, and queued feedback dispatches. |
+| `create_annotation` | Post an agent comment or question without modifying content. |
 | `reply_annotation` | Post an agent reply inside an existing comment/annotation thread without modifying artifact content. |
 | `resolve_annotation` | Mark an annotation thread `resolved` (or reopen it) with an optional final reply note. |
 | `upload_asset` | Attach binary/data assets (base64 or local file path in local mode) like `.glb`, `.png`, `.json` to an artifact. |
@@ -227,9 +230,9 @@ Exposed on the same server:
 Multiple humans (e.g. desktop + phone, or teammates on a shared instance) and AI agents can work on the same artifact simultaneously without stepping on each other or complicating agent tool calls:
 
 - **Conflict-Free Simultaneous Editing (Yjs CRDT):**
-  - Each open artifact maintains a server-hosted **Yjs** document (`Y.Map<Y.Text>` keyed by file path) synced over `/ws`. It is stored next to the artifact's versions, so tabs continue with the same one after a restart.
-  - **No lost edits:** The server confirms every change and reports when it is saved as a version. Until then the tab keeps it, and `localStorage` does in case the tab closes. After any interruption the tab sends whatever the server is missing.
-  - **Without a connection** the page stays as it is and can be edited. The studio says "Offline" next to the title, and explains it once if there are unsent edits. All code is loaded shortly after the start, so other pages and editors open too.
+  - Each open artifact maintains a server-hosted **Yjs** document (`Y.Map<Y.Text>` keyed by file path) synced over `/ws` and persisted in `collab_docs` so tabs resume seamlessly across server restarts.
+  - **Durable local sync:** The server acknowledges every CRDT update and broadcasts save state; unconfirmed edits stay in memory and `localStorage` across disconnects, restarts, and closed tabs, then resync automatically.
+  - **Offline resilience:** Disconnected tabs remain readable and editable with an `Offline` indicator; core UI chunks prefetch after startup so navigation and editors stay available offline.
   - Multiple browser editors bind directly via `y-codemirror.next` for instant character-level collaboration, live remote cursors, and selection highlights.
   - Live preview rebundles automatically (debounced ~150ms) as edits stream in, while clean immutable SQLite **revisions (`v1, v2, v3...`)** are snapshotted on every agent mutation, explicit `⌘S` / `Save Version`, or after collaborative idle pauses (keeping revision history readable rather than noisy per-keystroke snapshots).
 - **Live Presence & "What Everyone Is Looking At" (Awareness):**
@@ -254,20 +257,22 @@ Backed by **SQLite (`bun:sqlite` + Drizzle ORM, WAL mode, foreign keys enforced)
 - `revisions` — `id`, `artifact_id`, `version` (monotonic integer `1, 2, 3...`), `parent_revision_id`, `author_type` (`agent | human`), `author_label`, `message`, `manifest_json` (`Record<filePath, blobHash>`), `created_at`.
 - `assets` — `id`, `artifact_id`, `filename`, `mime_type`, `byte_size`, `sha256` (stored in `/data/blobs/<sha256>`), `access_token`, `created_at`.
 - `previews` — `artifact_id`, `theme`, `version`, `viewport_width`, `mime_type`, `byte_size`, `sha256` (stored in `/data/blobs/<sha256>`), `is_draft`, `created_at` (composite PK `(artifact_id, theme)`).
-- `annotations` — `id`, `artifact_id`, `revision_id`, `author_type`, `author_label`, `status` (`open | resolved`), `anchor_type` (`element | text | point | general`), `anchor_json` (`quote` with what stands around it in `before`, `after` and `near`, `filePath`, `line`, `slideIndex`, `selector`, `xPct`, `yPct`), `body`, `created_at`, `resolved_at`.
+- `annotations` — `id`, `artifact_id`, `revision_id`, `author_type`, `author_label`, `status` (`open | resolved`), `anchor_type` (`element | text | point | general`), `anchor_json` (`quote`, `before`, `after`, `near`, `length`, `filePath`, `line`, `slideIndex`, `selector`, `xPct`, `yPct`), `body`, `created_at`, `resolved_at`.
 - `annotation_replies` — `id`, `annotation_id`, `author_type` (`human | agent`), `author_label`, `body`, `created_at`. Full two-way threaded discussion per pin/comment.
 - `feedback_dispatches` — `id`, `artifact_id`, `revision_id`, `thread_id`, `summary`, `payload_markdown`, `annotation_ids_json`, `status` (`pending | delivered | acknowledged`), `created_at`, `delivered_at`.
 - `artifact_kv` — `artifact_id`, `key`, `value_json`, `updated_at` (composite PK `(artifact_id, key)`).
+- `projects` & `project_files` — Project metadata and shared `@project/<path>` assets.
+- `collab_docs`, `artifact_events`, `artifact_fts`, `unused_files` — Persisted Yjs room state, monotonic `/wait` & `/events` log, FTS5 search index, and garbage-collection grace tracking.
 
 ---
 
 ## 6. Deployment, Auth & Security Posture
 
 ### Single-Container Docker Architecture
-- **Image:** Multi-stage `Dockerfile` on `oven/bun` (builds React/Vite static UI into `dist/web`, runs unified Bun server serving UI + REST + WS + `/mcp` + `/assets`).
-- **Persistence:** Single mounted volume `/data` containing `atelier.db` and `/data/blobs/`. Live edits are saved after 4 s idle, every 15 s while typing, and on shutdown. Only one Atelier at a time can use a data folder. The second one is kept out by a lock (`atelier.lock`), or, where file locks don't work, by the first one's answer (`atelier.running`).
-- **Clean-up:** Hourly. What was in Trash for 30 days is purged, and so are texts that no version has. An uploaded file goes a week after the last thing that used it.
-- **Backups (optional, off by default):** `ATELIER_BACKUP_DIR` turns on verified, pruned snapshots (`apps/server/src/backup/`), taken in a separate process, which copies the database without opening it. A snapshot is the database without its texts. Those and the uploads are stored once for all snapshots, under their hash in `blobs/`.
+- **Image:** Multi-stage `Dockerfile` on `oven/bun` (builds React/Vite static UI into `dist/web`, runs unified Bun server serving UI + REST + WS + `/mcp` + `/blob`).
+- **Persistence:** Single mounted volume `/data` containing `atelier.db` and `/data/blobs/`. Live edits flush after 4s idle, every 15s while typing, and on shutdown. A single-writer lock (`atelier.lock` + `atelier.running` fallback for filesystems without advisory locks) prevents two instances from corrupting the same data directory.
+- **Garbage Collection:** Runs hourly—purges artifacts trashed >30 days, unreferenced text blobs, and binary blobs unreferenced for >7 days.
+- **Backups (optional, off by default):** `ATELIER_BACKUP_DIR` enables out-of-process WAL-safe snapshots (`apps/server/src/backup/`) with SHA-256 verification and deduplicated text/upload blobs stored under `blobs/`.
 - **Local Dev Speed:** Runs identically via `docker compose up` OR native `bun run dev` on macOS (sub-second startup, zero native compilation).
 
 ### Two Clean Operating Modes

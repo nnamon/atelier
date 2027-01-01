@@ -864,6 +864,10 @@ html[data-theme="dark"] {
   accent-color: var(--fg);
   cursor: pointer;
 }
+.obsidian-editor .obs-task-done {
+  text-decoration: line-through;
+  color: var(--fg-muted);
+}
 .obsidian-editor .obs-hr {
   height: 1px;
   width: 100%;

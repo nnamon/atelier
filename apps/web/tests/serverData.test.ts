@@ -110,6 +110,8 @@ test("an artifact is loaded again without the texts that are still the same", as
     [{ ...files, "a.css": "a" }, ["b.css"]],
     [{ "a.css": "" }, ["a.css"]],
     [{ "a.css": "" }, []],
+    [{ constructor: "c" }, ["constructor"]],
+    [{ constructor: "c" }, []],
   ];
   for (const [next, expected] of steps) {
     files = next;

@@ -170,7 +170,7 @@ export function copyDatabase(dbPath: string, copy: string): void {
     }
     // What went from the log into the database meanwhile, and may be copied in part, is then still in the log's copy.
     if (logStart(dbPath) === before) return;
-    if (Date.now() > giveUpAt) throw new Error("Atelier is writing too much to be copied. Try again later.");
+    if (Date.now() > giveUpAt) throw new Error("Database busy: backup copy timed out after 60s. Try again later.");
     Bun.sleepSync(50);
   }
 }
@@ -340,9 +340,9 @@ function dropStaleTemporaries(folder: string): void {
 
 function unpackSnapshot(dir: string, manifest: SnapshotManifest): Uint8Array {
   const packed = readFileSync(dbFile(dir, manifest));
-  if (sha256(packed) !== manifest.sha256) throw new Error(`Snapshot ${manifest.id} is damaged`);
+  if (sha256(packed) !== manifest.sha256) throw new Error(`Snapshot ${manifest.id} failed checksum verification (corrupt)`);
   const raw = gunzipSync(packed);
-  if (contentHashOf(raw) !== manifest.contentHash) throw new Error(`Snapshot ${manifest.id} is damaged`);
+  if (contentHashOf(raw) !== manifest.contentHash) throw new Error(`Snapshot ${manifest.id} failed checksum verification (corrupt)`);
   return raw;
 }
 
@@ -356,7 +356,7 @@ function readShared(dir: string, name: string): Buffer {
   } catch {
     // Not a zip file any more.
   }
-  throw new Error(`${path} is damaged`);
+  throw new Error(`Backup blob ${path} failed checksum verification (corrupt)`);
 }
 
 /**

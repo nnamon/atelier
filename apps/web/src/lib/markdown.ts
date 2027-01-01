@@ -94,12 +94,13 @@ export function namesIn(artifact: {
 export function urlResolver({ texts, urls }: Names): (href: string) => string | null {
   const names = { ...texts, ...urls };
   // Made once, though a document is rendered again with every letter that is typed.
-  const found = { ...urls };
+  const found = new Map(Object.entries(urls));
   return (href) => {
     const name = findFile(href, names);
     if (name === undefined) return null;
     const type = /\.svg$/i.test(name) ? "image/svg+xml" : "text/plain";
-    return (found[name] ??= `data:${type};charset=utf-8,${encodeURIComponent(texts[name]!)}`);
+    if (!found.has(name)) found.set(name, `data:${type};charset=utf-8,${encodeURIComponent(texts[name]!)}`);
+    return found.get(name)!;
   };
 }
 

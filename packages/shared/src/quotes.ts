@@ -1,5 +1,5 @@
 import type { AnnotationAnchor } from "./schemas.js";
-import { shorten } from "./text.js";
+import { firstChars, lastChars, shorten } from "./text.js";
 
 /** Words somebody points at. They can be in a text more than once, so what stands around them belongs to it. */
 export interface Quote {
@@ -27,6 +27,9 @@ export interface FoundQuote extends Passage {
 }
 
 export const MAX_QUOTE = 500;
+/** Longer selectors and tag names are rejected: a truncated one would match something else, or nothing. */
+export const MAX_SELECTOR = 2000;
+export const MAX_TAG_NAME = 60;
 /** How much of the text on either side is kept with a quote. */
 const CONTEXT = 80;
 /** So many letters in a row are hardly ever the same by chance. */
@@ -351,8 +354,8 @@ export function quoteAt(text: string, from: number, to: number): { quote: string
   return {
     quote: shorten(quote, MAX_QUOTE),
     ...(quote.length > MAX_QUOTE ? { length: new Letters(quote, true).row.length } : {}),
-    before: bare(text.slice(Math.max(0, start - 10 * CONTEXT), start)).slice(-CONTEXT),
-    after: bare(text.slice(end, end + 10 * CONTEXT)).slice(0, CONTEXT),
+    before: lastChars(bare(text.slice(Math.max(0, start - 10 * CONTEXT), start)), CONTEXT),
+    after: firstChars(bare(text.slice(end, end + 10 * CONTEXT)), CONTEXT),
     near: start / Math.max(1, text.length),
   };
 }

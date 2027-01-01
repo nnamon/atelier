@@ -7,6 +7,7 @@ import {
 } from "y-protocols/awareness";
 import {
   MAX_WS_MESSAGE_LENGTH,
+  lookUp,
   mergeFiles,
   replaceFiles,
   type ClientWsMessage,
@@ -261,7 +262,7 @@ export class CollabSession {
     const replaced = change.changed.get(texts as never);
     const files: Files = {};
     texts.forEach((text, path) => {
-      const known = this.files[path];
+      const known = lookUp(this.files, path);
       const isSame = known !== undefined && !replaced?.has(path) && !change.changed.has(text as never);
       files[path] = isSame ? known : text.toString();
     });

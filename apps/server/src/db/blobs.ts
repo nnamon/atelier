@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import type { Database } from "bun:sqlite";
@@ -21,38 +21,47 @@ export function findBlob(blobsDir: string, name: string, mimeType: string, sha25
 
 export function checkSize(bytes: Uint8Array, limit: number): void {
   if (bytes.byteLength <= limit) return;
-  throw new Error(`Too large: ${formatBytes(bytes.byteLength)}. A file can have up to ${formatBytes(limit)}.`);
+  throw new Error(`File too large (${formatBytes(bytes.byteLength)}). Maximum file size is ${formatBytes(limit)}.`);
 }
 
-/** Files that would be empty after a power cut. */
-const unsynced = new Set<string>();
+/** Writes a new file and fsyncs it. */
+function writeSynced(path: string, bytes: Uint8Array): void {
+  const file = openSync(path, "wx");
+  try {
+    writeFileSync(file, bytes);
+    fsyncSync(file);
+  } finally {
+    closeSync(file);
+  }
+}
 
-/** Stores bytes under their hash and returns it. Await `syncBlobs` before you tell anybody that they are saved. */
+/**
+ * Stores bytes under their SHA-256 and returns it. The file is fsynced before it is renamed to its final path, so a power
+ * cut can't leave an empty or partial blob there. Await `syncBlobs` before reporting that the bytes are saved.
+ */
 export function storeBlob(blobsDir: string, bytes: Uint8Array): string {
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const path = join(blobsDir, sha256);
-  if (statSync(path, { throwIfNoEntry: false })?.size !== bytes.byteLength) {
-    const partial = `${path}.${randomBytes(4).toString("hex")}.tmp`;
-    writeFileSync(partial, bytes);
+  if (statSync(path, { throwIfNoEntry: false })?.size === bytes.byteLength) return sha256;
+  const partial = `${path}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    writeSynced(partial, bytes);
     renameSync(partial, path);
-    unsynced.add(path);
+  } catch (err) {
+    rmSync(partial, { force: true });
+    throw err;
   }
   return sha256;
 }
 
-/** Waits until the disk has everything that was stored so far. */
-export async function syncBlobs(): Promise<void> {
-  const paths = [...unsynced];
-  const syncNext = async () => {
-    for (let path = paths.pop(); path; path = paths.pop()) {
-      if (existsSync(path)) {
-        const file = await open(path, "r+");
-        await file.sync().finally(() => file.close());
-      }
-      unsynced.delete(path);
-    }
-  };
-  await Promise.all(Array.from({ length: 16 }, syncNext));
+/** Fsyncs the blob directory, so that the renames of stored blobs are durable. */
+export async function syncBlobs(blobsDir: string): Promise<void> {
+  try {
+    const folder = await open(blobsDir, "r");
+    await folder.sync().finally(() => folder.close());
+  } catch {
+    // Some file systems can't fsync a directory. SQLite ignores this error, too.
+  }
 }
 
 const KEEP_UNUSED_MS = 7 * 86_400_000;

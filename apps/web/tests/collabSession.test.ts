@@ -426,7 +426,7 @@ test("a server that can't save says why, and what was typed is saved once it can
   });
   tab.type("One", " typed");
   await until(() => tab.state.trouble?.kind === "not-saved");
-  expect(tab.state.trouble).toEqual({ kind: "not-saved", reason: "the disk is full" });
+  expect(tab.state.trouble).toEqual({ kind: "not-saved", reason: "disk full" });
   expect(tab.state.hasUnsaved).toBe(true);
   full.mockRestore();
   await until(() => isSettled(tab));

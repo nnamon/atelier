@@ -2,7 +2,7 @@
  * Comments on a page: what somebody points at, and where that is now. `sandbox.ts` bundles this into the pages of the studio.
  */
 import type { AnnotationAnchor, HostToSandboxPayload, SandboxPinItem, SandboxToHostPayload } from "@atelier/shared";
-import { quoteAt, quoteOf, type Passage } from "@atelier/shared/quotes";
+import { MAX_SELECTOR, MAX_TAG_NAME, quoteAt, quoteOf, type Passage } from "@atelier/shared/quotes";
 import { TextOnPage } from "@atelier/shared/textOnPage";
 
 interface Page {
@@ -91,7 +91,9 @@ class PageText extends TextOnPage {
 
   /** The element that begins with a passage, has this name and ends about there, or else the smallest one that the passage is in. */
   elementAt(passage: Passage, tagName?: string): Element {
-    const { node, to } = this.pieceAt(passage.from);
+    const first = this.pieceAt(passage.from);
+    if (!first) return document.body;
+    const { node, to } = first;
     let found: Element | undefined;
     let shortest = Infinity;
     for (let el = node instanceof Element ? node : node.parentElement; tagName && el && el !== document.body; el = el.parentElement) {
@@ -463,6 +465,7 @@ html[data-theme="dark"] .atelier-pin{--pin-ring:#000}
     // The words of nearly the whole page don't tell which part of it is meant.
     const isTelling = passage && (isSelection || passage.to - passage.from < 0.8 * page.text.length || hasOwnWords(el));
     const { quote, ...around } = isTelling ? quoteAt(page.text, passage.from, passage.to) : { quote: "" };
+    const selector = selectorOf(el);
     quietUntil = performance.now() + 600;
     getSelection()?.removeAllRanges();
     hoverBox.hide();
@@ -470,8 +473,9 @@ html[data-theme="dark"] .atelier-pin{--pin-ring:#000}
       type: "annotate_pick",
       anchor: {
         type: isSelection ? "text" : el instanceof HTMLCanvasElement ? "point" : "element",
-        selector: selectorOf(el),
-        tagName: el.localName,
+        // The server would reject the whole comment if one of these were longer.
+        selector: selector.length <= MAX_SELECTOR ? selector : undefined,
+        tagName: el.localName.length <= MAX_TAG_NAME ? el.localName : undefined,
         ...(quote ? { quote: wordsOf(quote), ...around } : {}),
         xPct: percent(x, innerWidth),
         yPct: percent(y, innerHeight),

@@ -5,7 +5,7 @@ description: Create, edit, version, share, and collaborate on interactive artifa
 
 # Navuln Atelier — Agent Skill
 
-For Navuln Atelier 0.9.1. A server of another version has a guide that fits it: `curl -fsS http://127.0.0.1:4173/api/skill`.
+Matches Navuln Atelier 0.9.1. Fetch the version-matched skill directly from any server with `curl -fsS http://127.0.0.1:4173/api/skill`.
 
 Navuln Atelier is a self-hosted collaborative artifact studio with built-in revision control, live Yjs CRDT multiplayer editing, universal pinned annotations/threaded comments, binary asset storage (`.glb`, images, JSON), artifact-scoped KV persistence, and safe public `/s/:slug` sharing.
 
@@ -46,27 +46,27 @@ curl --fail-with-body -sS -F prefix=images -F file=@a.png -F file=@b.png $A/api/
 curl --fail-with-body -sS -F file=@model.glb $A/api/artifacts/<slug>/assets
 ```
 
-- Uploading to a path that exists replaces it. If some files are refused, you get HTTP 400 with `failed`; the others are saved. `--fail-with-body` shows why something was refused, while `-f` would only say "error 400".
-- `curl` sends the name of a file without its folder. Pages find it all the same, unless two files share a name. Then send the path as well: `-F 'file=@css/a.css;filename=css/a.css'`.
-- Up to 50 MB a file and about 70 MB a request; a zip may unpack to 200 MB. Split anything larger.
-- Upload images before or after creating the page that uses them. `warnings` lists whatever is still missing.
+- Uploading to an existing path replaces it. If some files are rejected, the server returns HTTP 400 with `failed` while saving the valid ones. Use `--fail-with-body` so `curl` prints the JSON error body instead of only an exit code.
+- `curl` strips directory prefixes from `@path` unless overridden. Relative lookups still resolve flat filenames unless two files share a basename—in that case pass `-F 'file=@css/a.css;filename=css/a.css'`.
+- Default limits: 50 MB per file, ~70 MB per request, 200 MB unpacked per zip. Split larger uploads.
+- Upload images before or after creating the artifact that references them; `warnings` reports any unresolved references.
 - Full HTTP reference: `curl -fsS $A/api/docs`.
 
 ### 1. Create an Artifact
 Call `create_artifact` with:
 - `title`: concise human-readable title
-- `kind`: `"markdown" | "react" | "html" | "deck" | "mermaid" | "svg" | "3d"`. Goes by the file names if you leave it out.
-- `content`: the text of the main file
-- `files`: the other files, or all of them, by path: `{"App.tsx": "...", "data.json": "..."}`
+- `kind`: `"markdown" | "react" | "html" | "deck" | "mermaid" | "svg" | "3d"` (inferred from filenames if omitted)
+- `content`: entry file text
+- `files`: multi-file map by path (`{"App.tsx": "...", "data.json": "..."}`)
 - `project`: slug or name, created on first use. Group related artifacts in one project, and call `list_projects` first so you reuse an existing one.
 - `threadId`: pass when available
 - `visibility`: `"private"` (default), `"unlisted"`, or `"public"`
 
-**Check the reply before you share the link.** Creating, updating or patching returns:
-- `buildError`: the React, 3D or TSX deck code does not compile. The user would see an error page, so fix it first.
-- `warnings`: files the artifact asks for and does not have, links that lead nowhere, and sites that pages may not load from.
+**Check the reply before you share the link.** Creating, updating, or patching returns:
+- `buildError`: React, 3D, or TSX deck compilation error—fix it before sharing.
+- `warnings`: missing local/project file references, broken links, or origins blocked by CSP.
 
-These checks do not run the page. Runtime errors, Mermaid syntax and layout still need a look in a browser if you have one. The first visit also makes the picture on the library card. To set one yourself: `curl --fail-with-body -sS -T shot.png $A/api/artifacts/<slug>/preview` (960 × 600 fits).
+Static checks do not execute the page. Verify runtime errors, Mermaid syntax, and layout in a browser when possible. First browser visit automatically captures the card thumbnail; to upload one manually, run `curl --fail-with-body -sS -T shot.png $A/api/artifacts/<slug>/preview` (960×600 matches card aspect ratio).
 
 When sharing a link back to the user in T3 Code:
 - **ALWAYS format every URL as a clickable Markdown link** (e.g., `[Open in Atelier](http://...)` or `[Side-browser view](http://...)`), **NEVER** wrap URLs in inline code backticks (`` `http://...` ``) or bare plain text—this ensures links are one-tap clickable on phone and desktop.
@@ -84,13 +84,13 @@ Shared files have no version history: a `put` to an existing path replaces it ev
 
 ### 2. Iterate Cleanly
 - For large documents, call **`get_artifact`** with `outline: true` first, then read the part you need with `lines: { from, to }`. Files too big for one reply come back under `omittedFiles` with a download command.
-- Search earlier work with **`list_artifacts`** `{ query }`; it matches what one can read in an artifact, not just titles.
-- Explore a variant with **`duplicate_artifact`**. **`delete_artifact`** moves to Trash; **`undelete_artifact`** brings it back within 30 days.
+- Search earlier work with **`list_artifacts`** `{ query }`; matches titles, slugs, tags, and artifact text.
+- Explore a variant with **`duplicate_artifact`**. **`delete_artifact`** moves to Trash; **`undelete_artifact`** restores it within 30 days.
 - Prefer **`patch_artifact`** for targeted edits (low tokens, clean CRDT merge, preserves concurrent human edits).
 - Use **`update_artifact`** to add/replace/delete multiple files or update metadata (`title`, `project`, `threadId`, `tags`).
-- Sending a whole file? Pass `ifVersion` with the version it is based on. If there is a newer one, the update is refused, so you never overwrite what you have not read. Without `ifVersion`, only an update that would undo what the user changed is refused, and the error quotes it.
-- Unknown arguments are rejected by name, so a call that succeeds did everything you asked.
-- Use **`get_diff`** (default args) to see what the user changed since the last version an agent wrote.
+- Rewriting a full file? Pass `ifVersion` with the version you read so concurrent edits fail cleanly with `409`. Without `ifVersion`, updates that would overwrite human edits made since the last agent revision are rejected with the affected excerpts.
+- Unknown arguments are rejected by name so silent typos never succeed.
+- Use **`get_diff`** (default args) to inspect human edits made since the last agent revision.
 
 ### 3. Live Event Watcher & Feedback Loop (Auto-Wake on Comments!)
 Do **not** ask the user to manually copy/paste comments back to you or poll in a loop. Atelier exposes real-time subscription endpoints so you wake up automatically the instant the user posts a comment, replies, or clicks **Send to agent**:
@@ -99,30 +99,29 @@ Do **not** ask the user to manually copy/paste comments back to you or poll in a
    ```bash
    curl --fail-with-body -sS --retry 5 --retry-connrefused "http://127.0.0.1:4173/api/artifacts/<slug>/wait?agent=Agent&timeout=1700"
    ```
-   - `timeout` is in seconds, up to a day. Choose the longest that fits the time limit of your background commands, so that you are woken up less often.
+   - `timeout` is in seconds (max 86400). Pick the longest value within your shell tool's timeout to minimize idle wakeups.
    - While this request waits, the Studio UI automatically displays **`● Agent listening`** to the user.
    - By default it wakes immediately on any human **`annotation_created`**, **`annotation_replied`**, or **`feedback_dispatched`** (**Send to agent** click)—and ignores your own agent-authored replies so it never self-triggers.
    - To wait only until the user finishes batching multiple comments and clicks **Send to agent**, pass `&events=feedback_dispatched`.
    - For continuous streaming consumers, subscribe to the Server-Sent Events stream: `GET http://127.0.0.1:4173/api/artifacts/<slug>/events`.
-2. **When the watcher exits with JSON**, it already includes `events`, `openAnnotations`, `diff`, `prompt`, and the next `cursor`. (You can also call **`read_feedback`** `{ idOrSlug }` anytime.) `"timedOut": true` means that nothing has happened yet: just re-arm. Do the same if it ends without JSON, because then the connection broke.
-3. Apply requested changes via **`patch_artifact`** / **`update_artifact`**. The `filePath`, `line` and `slideIndex` of a comment say where its words are now, also after edits above them. `quoteNote` tells if they were changed or removed.
-4. Reply directly inside each comment thread via **`reply_annotation`** and resolve addressed threads via **`resolve_annotation`** (`{ annotationId, resolved: true, note: "Fixed in v4..." }`). To ask about a passage yourself, use **`create_annotation`** with `anchor: { type: "text", quote: "some of its words" }`.
+2. **When the watcher exits with JSON**, it already includes `events`, `openAnnotations`, `diff`, `prompt`, and the next `cursor`. (You can also call **`read_feedback`** `{ idOrSlug }` anytime.) If `"timedOut": true` or the connection drops without JSON, re-arm with the last cursor.
+3. Apply requested changes via **`patch_artifact`** / **`update_artifact`**. Each comment's `filePath`, `line`, and `slideIndex` track edits automatically; `quoteNote` flags edited or deleted quotes.
+4. Reply directly inside each comment thread via **`reply_annotation`** and resolve addressed threads via **`resolve_annotation`** (`{ annotationId, resolved: true, note: "Fixed in v4..." }`). To ask about a specific passage, call **`create_annotation`** with `anchor: { type: "text", quote: "..." }`.
 5. **Re-arm with `&after=<cursor>`** (passing the `cursor` returned by the previous `/wait` call) if collaboration is ongoing—any comments posted while you were editing are returned immediately so nothing is ever missed!
 
-### 4. What Pages Can Do
-`html`, `react`, `3d`, and TSX `deck` artifacts run in a sandbox, but behave as they would in a browser tab of their own.
+### 4. Sandbox Capabilities & `window.atelier` SDK
+`html`, `react`, `3d`, and TSX `deck` artifacts run inside opaque-origin (`origin: null`) iframes with standard browser APIs shimmed:
 
-- **Files next to the page** load by their plain name, however the page asks: `<img src="logo.png">`, `<link rel="stylesheet" href="css/a.css">`, `url(bg.svg)`, `<script type="module" src="js/main.js">` and what that imports, `fetch("data.json")`, `new Worker("work.js")`. In React: `import photo from "./photo.png"`, `import rows from "./rows.json"`. In Markdown: `![Logo](logo.png)`, and `[Data](data.csv)` becomes a download. A downloaded copy of the artifact keeps them. Workers can import other files and fetch them by a fixed name, but not by one made up as they run.
-- **An artifact is one page.** A link to another `.html` file does not open. Make that page an artifact too and link to `/a/<slug>`; visitors of a shared page get to `/s/<slug>`.
-- **Other sites:** Scripts, styles, frames and `fetch()` only reach esm.sh, jsDelivr and unpkg (plus Google Fonts), unless the server allows more with `ATELIER_ALLOWED_CDNS`. Upload any other data as a file. Images, audio and video load from every `https:` site. Links to other sites open in a new tab.
-- **The usual browser features work:** `localStorage` and `sessionStorage` (kept in the reader's browser, apart from those of other artifacts), copying, `alert`/`confirm`/`prompt`, downloads, forms, `#parts` with the Back button, `location.reload()`, and keyboard events. `history.pushState` does not change the address.
-- **A new version** replaces the page while somebody looks at it. They keep their place and what the page stored, but not what they typed into a form.
-- **Leave no room for the studio's bar.** It is added at the top by itself.
+- **Relative files & assets:** Reference sibling files directly by name across HTML, CSS, ES modules, `fetch()`, and `new Worker()` (e.g., `<img src="logo.png">`, `<link rel="stylesheet" href="css/a.css">`, `<script type="module" src="js/main.js">`, `fetch("data.json")`). React supports `import photo from "./photo.png"` and `import rows from "./rows.json"`. Markdown resolves `![Logo](logo.png)` and downloadable `[Data](data.csv)`. Standalone HTML exports embed these files. Workers support static sibling imports/fetches, not dynamically constructed filenames.
+- **Single-page model:** Links to other `.html` files do not navigate inside an artifact; create separate artifacts and link via `/a/<slug>` (automatically rewritten to `/s/<slug>` on shares).
+- **Network / CSP:** Scripts, styles, iframes, and `fetch()` are limited to `esm.sh`, `cdn.jsdelivr.net`, `unpkg.com`, and Google Fonts unless extended via `ATELIER_ALLOWED_CDNS`. Upload external JSON/CSV datasets as artifact or project files. Images, audio, and video load from any `https:` origin; external links open in a new tab.
+- **Browser APIs:** Per-artifact `localStorage` and `sessionStorage`, clipboard copy, `alert`/`confirm`/`prompt`, downloads, forms, `#hash` navigation with Back/Forward, `location.reload()`, and keyboard events all work (`history.pushState` updates hash fragments only).
+- **Live updates & layout:** New revisions hot-swap in place preserving scroll position and stored state (unsaved form inputs reset). Do not add top padding for the studio bar—Atelier offsets the frame automatically.
 
-`window.atelier` is there from the start:
-- **State for everyone:** `await window.atelier.storage.get(key)` / `.set(key, val)` / `.delete(key)` / `.list()` is shared by all who open the artifact in the studio, and by all their tabs. `.onChange((key, value) => …)` is called when somebody else changes an entry, or you do with `artifact_kv`: show the new value, or two people overwrite each other. Keep things that change separately in entries of their own (`task:7`), not in one large object. Visitors of `/s/` have their own storage, in their browser. For what only concerns one reader, use `localStorage`.
-- **Addresses:** `window.atelier.assets.url("model.glb")` for a file of the artifact and `window.atelier.project.url("images/a.png")` for a shared one, where a library wants an address. They know the files that existed when the page loaded.
-- **Theme:** `window.atelier.theme` (`"light" | "dark"`), and `window.atelier.onThemeChange(cb)`.
+`window.atelier` is injected before page scripts run:
+- **Shared KV storage:** `await window.atelier.storage.get(key)` / `.set(key, val)` / `.delete(key)` / `.list()` persists in SQLite across all studio users and tabs. Subscribe with `.onChange((key, value) => ...)` to react to concurrent or `artifact_kv` updates. Use granular keys (e.g. `task:7`) rather than one monolithic JSON blob. Public `/s/` visitors get isolated browser-local storage; use `localStorage` for single-reader preferences.
+- **Asset URLs:** `window.atelier.assets.url("model.glb")` and `window.atelier.project.url("images/a.png")` return CORS-enabled URLs for libraries that require explicit URLs (reflecting files present at page load).
+- **Theme sync:** `window.atelier.theme` (`"light" | "dark"`) and `window.atelier.onThemeChange(cb)`.
 
 ## Authoring Tips
 - **React / 3D:** Export your root component as `export default function ...`. Bare npm imports (`three`, `@react-three/fiber`, `@react-three/drei`, `lucide-react`, `recharts`, `d3`) resolve automatically via pinned ESM. For WebGL PNG capture support, set `gl={{ preserveDrawingBuffer: true }}` on `<Canvas>`.

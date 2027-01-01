@@ -39,6 +39,8 @@ interface ArtifactRoom {
   dirtySince: number;
   /** Why the last attempt to save them failed. */
   saveError: string | null;
+  /** Consecutive failed saves that were not storage errors. */
+  failures: number;
   lastEditor: string;
   checkpointTimer: ReturnType<typeof setTimeout> | null;
   evictTimer: ReturnType<typeof setTimeout> | null;
@@ -49,6 +51,8 @@ const HUMAN_CHECKPOINT_IDLE_MS = 4_000;
 /** Someone typing without a pause still gets saved this often. */
 const HUMAN_CHECKPOINT_MAX_WAIT_MS = 15_000;
 const ROOM_IDLE_EVICT_MS = 60_000;
+/** Storage errors are retried until they stop. After this many other errors in a row, the next attempt waits for another edit. */
+const MAX_SAVE_FAILURES = 5;
 /** A document this much larger than four times its text is mostly history. */
 const MAX_DOC_OVERHEAD = 4 * 1024 * 1024;
 
@@ -177,6 +181,7 @@ export class CollabHub {
       isDirty: false,
       dirtySince: 0,
       saveError: null,
+      failures: 0,
       lastEditor: "Human",
       checkpointTimer: null,
       evictTimer: null,
@@ -279,6 +284,7 @@ export class CollabHub {
     const wasSaved = !room.isDirty && !room.saveError;
     room.isDirty = false;
     room.saveError = null;
+    room.failures = 0;
     if (room.checkpointTimer) clearTimeout(room.checkpointTimer);
     room.checkpointTimer = null;
     if (!wasSaved) this.broadcast(room, { type: "save_state", ...saveStateOf(room) });
@@ -316,11 +322,13 @@ export class CollabHub {
         })!.artifact.latestVersion;
       });
     } catch (err) {
-      room.saveError = storageProblem(err) ?? "the server could not store it";
+      const problem = storageProblem(err);
+      room.saveError = problem ?? "failed to save revision";
+      room.failures = problem ? 0 : room.failures + 1;
       this.broadcast(room, { type: "save_state", ...saveStateOf(room) });
-      // Try again without waiting for the next keystroke.
       room.dirtySince = Date.now();
-      this.scheduleHumanCheckpoint(room);
+      // Try again without waiting for the next keystroke.
+      if (room.failures < MAX_SAVE_FAILURES) this.scheduleHumanCheckpoint(room);
       throw err;
     }
     this.markSaved(room);
@@ -402,7 +410,9 @@ export class CollabHub {
     if (room.evictTimer) clearTimeout(room.evictTimer);
     room.evictTimer = setTimeout(() => {
       // Edits that could not be saved, e.g. because the disk is full, may exist nowhere else.
-      if (room.isDirty && !isIncomplete(room.doc)) return this.scheduleEviction(room);
+      const canBeSaved = room.failures < MAX_SAVE_FAILURES && !isIncomplete(room.doc);
+      if (room.isDirty && canBeSaved) return this.scheduleEviction(room);
+      if (room.isDirty) console.error(`[atelier] closed the live document of ${room.artifactId} with edits that could not be saved`);
       const textLength = Object.values(this.getLiveFiles(room.artifactId)!).reduce((sum, text) => sum + text.length, 0);
       if (Y.encodeStateAsUpdate(room.doc).length > 4 * textLength + MAX_DOC_OVERHEAD) {
         this.repo.collabDocs.remove(room.artifactId);

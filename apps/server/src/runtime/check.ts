@@ -68,7 +68,12 @@ async function findWarnings(artifact: ArtifactDetail, files: SourceFiles, config
   const ownHost = hostOf(config.publicUrl);
   const lookAtSite = (address: string) => {
     const host = hostOf(address);
-    const isAllowed = (site: string) => site === host || (site.startsWith("*") && host.endsWith(site.slice(1)));
+    const isAllowed = (site: string) =>
+      site === host ||
+      (site.startsWith("*") && host.endsWith(site.slice(1))) ||
+      // A scheme source. In a CSP, `http:` also allows https.
+      site === "http:" ||
+      (site === "https:" && !/^http:/i.test(address));
     if (host !== ownHost && !isDynamic(host) && !sites.some(isAllowed)) blocked.add(host);
   };
 

@@ -94,8 +94,8 @@ function entriesOf(zip: Buffer): ZipEntry[] {
     entries.push({
       path,
       async bytes() {
-        if (flags & 1) throw new Error("It is encrypted");
-        if (method !== 0 && method !== 8) throw new Error("It is compressed in an unusual way. Zip it with the defaults.");
+        if (flags & 1) throw new Error("Encrypted zip entries are not supported");
+        if (method !== 0 && method !== 8) throw new Error("Unsupported zip compression method (only Store and Deflate are supported)");
         if (zip.readUInt32LE(start) !== CONTENT) throw new Error(DAMAGED);
         const from = start + 30 + zip.readUInt16LE(start + 26) + zip.readUInt16LE(start + 28);
         const packed = zip.subarray(from, from + packedSize);

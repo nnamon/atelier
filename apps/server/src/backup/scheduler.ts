@@ -89,7 +89,7 @@ export class BackupScheduler {
         new Response(child.stdout).text(),
         new Response(child.stderr).text(),
       ]);
-      if (code !== 0) throw new Error(stderr.trim().split("\n").pop() || "The backup took too long and was stopped");
+      if (code !== 0) throw new Error(stderr.trim().split("\n").pop() || "Backup process timed out");
       this.summary = JSON.parse(stdout) as RunSummary;
       this.lastSuccessAt = new Date().toISOString();
       this.lastError = null;

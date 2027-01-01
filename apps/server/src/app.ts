@@ -121,7 +121,7 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
   app.use("*", async (c, next) => {
     const host = c.req.header("host");
     if (isHostAllowed(host, config)) return next();
-    const error = `Atelier doesn't answer as ${host}. If that is one of its addresses, add http://${host} to ATELIER_ALLOWED_ORIGINS and start it again.`;
+    const error = `Host "${host}" is not allowed. Add http://${host} to ATELIER_ALLOWED_ORIGINS and restart if this is a valid origin.`;
     return c.req.header("accept")?.includes("text/html") ? c.text(error, 403) : apiError(c, 403, "FORBIDDEN", error);
   });
 
@@ -129,8 +129,8 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
   const maxBody = Math.max(config.maxAssetBytes, 50 * 1024 * 1024) * 1.4;
   app.use("*", async (c, next) => {
     const tooLong = () => {
-      const limits = `A request can have up to ${formatBytes(maxBody)}, and a file up to ${formatBytes(config.maxAssetBytes)}.`;
-      return apiError(c, 413, "TOO_LARGE", `This is too much at once. ${limits}`);
+      const limits = `Maximum request size is ${formatBytes(maxBody)}; maximum file size is ${formatBytes(config.maxAssetBytes)}.`;
+      return apiError(c, 413, "TOO_LARGE", `Request body exceeds limit. ${limits}`);
     };
     const { url, method, headers, signal, body } = c.req.raw;
     const length = c.req.header("content-length");
@@ -165,7 +165,7 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
       headers.delete("content-length");
       // It names the bytes, and these are others.
       const etag = headers.get("etag");
-      if (etag) headers.set("etag", `W/${etag}`);
+      if (etag && !etag.startsWith("W/")) headers.set("etag", `W/${etag}`);
     }
     c.res = undefined;
     // In another thread: a page of many megabytes would hold up everybody else.

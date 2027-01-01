@@ -5,6 +5,16 @@ interface Piece extends Passage {
   node: Text | Element;
 }
 
+/**
+ * The text position of a range boundary in this piece's node, or undefined if it is in another node. In an element, the
+ * offset counts child nodes, not characters.
+ */
+function placeIn({ node, from, to }: Piece, container: Node, offset: number): number | undefined {
+  if (container !== node) return undefined;
+  if (node instanceof Text) return from + offset;
+  return offset ? to : from;
+}
+
 /** What is written in a part of a web page, in one piece, and where on the page each of its words is. */
 export class TextOnPage {
   private readonly parts: string[] = [];
@@ -43,20 +53,22 @@ export class TextOnPage {
     return this.finder(quote);
   }
 
-  pieceAt(place: number): Piece {
+  /** Undefined if there is no text. */
+  pieceAt(place: number): Piece | undefined {
     let [low, high] = [0, this.pieces.length - 1];
     while (low < high) {
       const middle = (low + high + 1) >> 1;
       if (this.pieces[middle]!.from <= place) low = middle;
       else high = middle - 1;
     }
-    return this.pieces[low]!;
+    return this.pieces[low];
   }
 
   rangeOf({ from, to }: Passage): Range {
     const range = document.createRange();
     const first = this.pieceAt(from);
     const last = this.pieceAt(Math.max(from, to - 1));
+    if (!first || !last) return range;
     if (first.node instanceof Text) range.setStart(first.node, Math.min(from, first.to) - first.from);
     else range.setStartBefore(first.node);
     if (last.node instanceof Text) range.setEnd(last.node, Math.min(to, last.to) - last.from);
@@ -82,8 +94,8 @@ export class TextOnPage {
     const last = this.pieces[this.indexOf((it) => isHere(it) && range.comparePoint(it.node, 0) > 0) - 1];
     if (!first || !last || first.from > last.from) return null;
     return {
-      from: first.from + (range.startContainer === first.node ? range.startOffset : 0),
-      to: range.endContainer === last.node ? last.from + range.endOffset : last.to,
+      from: placeIn(first, range.startContainer, range.startOffset) ?? first.from,
+      to: placeIn(last, range.endContainer, range.endOffset) ?? last.to,
     };
   }
 

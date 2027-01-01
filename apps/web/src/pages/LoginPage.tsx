@@ -12,14 +12,14 @@ function whyNotKept(publicUrl: string): React.ReactNode {
   if (location.protocol === "http:" && publicUrl.startsWith("https://")) {
     return (
       <>
-        That's the right secret, but signing in only works at the encrypted address:{" "}
+        Secret accepted, but signing in requires HTTPS:{" "}
         <a href={publicUrl} className="underline">
           {publicUrl}
         </a>
       </>
     );
   }
-  return "That's the right secret, but your browser refused the cookie that keeps you signed in. Allow cookies for this site and try again.";
+  return "Secret accepted, but your browser blocked the session cookie. Allow cookies for this site and try again.";
 }
 
 export const LoginPage: React.FC<LoginPageProps> = ({ appVersion, onSuccess }) => {

@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { MAX_QUOTE } from "./quotes.js";
-import { shorten } from "./text.js";
+import { MAX_QUOTE, MAX_SELECTOR, MAX_TAG_NAME } from "./quotes.js";
+import { firstChars, lastChars, shorten } from "./text.js";
 
 export const ArtifactKindSchema = z.enum([
   "html",
@@ -70,7 +70,7 @@ export const MessageSchema = shortened(2000);
 export const StatusSchema = shortened(120);
 
 const MAX_COMMENT = 100_000;
-export const WordsSchema = z.string().max(MAX_COMMENT, `Can have up to ${MAX_COMMENT.toLocaleString("en")} characters`);
+export const WordsSchema = z.string().max(MAX_COMMENT, `Must be at most ${MAX_COMMENT.toLocaleString("en")} characters`);
 export const CommentSchema = WordsSchema.min(1);
 /** A slug or a name. Cut off, it would be another project. */
 export const ProjectSchema = z.string().max(120);
@@ -155,14 +155,14 @@ export type SetShareInput = z.infer<typeof SetShareInputSchema>;
 
 export const AnchorSchema = z.object({
   type: z.enum(["element", "text", "point", "general"]).default("general"),
-  selector: shortened(2000).optional(),
-  tagName: shortened(60).optional(),
+  selector: z.string().max(MAX_SELECTOR).optional(),
+  tagName: z.string().max(MAX_TAG_NAME).optional(),
   /** The words it is about, or the beginning of a long passage, and how many letters and digits all of that has. */
   quote: shortened(MAX_QUOTE).optional(),
   length: z.number().int().min(1).optional(),
   /** What stands around them, and about where in the text they are (0–1). The same words can be in a text more than once. */
-  before: z.string().transform((value) => value.slice(-200)).optional(),
-  after: z.string().transform((value) => value.slice(0, 200)).optional(),
+  before: z.string().transform((value) => lastChars(value, 200)).optional(),
+  after: z.string().transform((value) => firstChars(value, 200)).optional(),
   near: z.number().min(0).max(1).optional(),
   xPct: z.number().min(0).max(100).optional(),
   yPct: z.number().min(0).max(100).optional(),

@@ -1,4 +1,4 @@
-# Turns on automatic backups:
+# Enables automatic backups:
 #   mkdir -p ./backups
 #   ATELIER_BACKUP_PATH=./backups docker compose -f docker-compose.yml -f docker-compose.backups.yml up -d
 services:
@@ -7,4 +7,4 @@ services:
       ATELIER_BACKUP_DIR: /backups
       ATELIER_BACKUP_INTERVAL_MINUTES: ${ATELIER_BACKUP_INTERVAL_MINUTES:-60}
     volumes:
-      - ${ATELIER_BACKUP_PATH:?Set ATELIER_BACKUP_PATH to an existing folder on this computer}:/backups
+      - ${ATELIER_BACKUP_PATH:?Set ATELIER_BACKUP_PATH to an existing host directory}:/backups

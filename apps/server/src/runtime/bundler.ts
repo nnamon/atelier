@@ -93,15 +93,9 @@ function inferLoader(filePath: string): esbuild.Loader {
 
 function resolveSource(files: Record<string, string>, candidate: string): string | null {
   const normalized = candidate.replace(/^\/+/, "");
-  if (normalized in files) return normalized;
   const exts = [".tsx", ".ts", ".jsx", ".js", ".json", ".css"];
-  for (const ext of exts) {
-    if (`${normalized}${ext}` in files) return `${normalized}${ext}`;
-  }
-  for (const ext of exts) {
-    if (`${normalized}/index${ext}` in files) return `${normalized}/index${ext}`;
-  }
-  return null;
+  const names = [normalized, ...exts.map((ext) => normalized + ext), ...exts.map((ext) => `${normalized}/index${ext}`)];
+  return names.find((name) => Object.hasOwn(files, name)) ?? null;
 }
 
 /** The pages that were built or opened last, as many as fit into a total length of their code. */
@@ -243,7 +237,7 @@ async function bundle({ texts, urls }: SourceFiles, entries: string[], opts: Bun
         addresses.set(part, scriptUri(complete(part)));
       }
       const address = addresses.get(part);
-      if (address === null) throw new Error("Scripts that load each other don't fit into one another.");
+      if (address === null) throw new Error("Circular module dependency between scripts.");
       return `"${address}"`;
     });
     const name = nameOf.get(output);

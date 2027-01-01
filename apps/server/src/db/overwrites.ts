@@ -1,12 +1,6 @@
-import { textSplices } from "@atelier/shared";
+import { lookUp, textSplices } from "@atelier/shared";
 
 type Files = Record<string, string>;
-
-/** What people did to an artifact between two versions that agents wrote. */
-export interface PersonalEdit {
-  before: Files;
-  after: Files;
-}
 
 /** How much text on either side tells where a change was made. */
 const CONTEXT = 30;
@@ -18,20 +12,27 @@ const MAX_OWN_WORDS = 50;
 /** Nobody reads a longer list. */
 const MAX_UNDONE = 6;
 const MAX_QUOTE = 120;
-/**
- * Everybody waits while this searches: about half a second for this many characters. So in a very large text the oldest
- * of very many changes are left out.
+/*
+ * The check runs inside a write transaction and blocks the server. These limits keep it to about 0.1 s. They count
+ * characters: of an artifact, of its changed lines, and of all texts searched. Changes beyond them are not checked.
  */
-const MAX_SEARCHED = 1_000_000_000;
-/** How much longer it takes to compare two texts than to search them. */
-const COMPARING = 10;
+const MAX_TEXT = 2_000_000;
+const MAX_CHANGED = 200_000;
+const MAX_SEARCHED = 100_000_000;
 
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 const allText = (files: Files) => flat(Object.values(files).join("\n"));
+const lengthOf = (files: Files) => Object.values(files).reduce((sum, text) => sum + text.length, 0);
 const wordsOf = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
 const isPassage = (text: string) => text.trim().length >= MIN_PASSAGE || /^\n|\n$/.test(text);
 
 const quote = (text: string) => `"${text.length > MAX_QUOTE ? `${text.slice(0, MAX_QUOTE).trimEnd()}…` : text}"`;
+
+/** The total length of the lines of `text` that `other` doesn't have. */
+function lengthOfNewLines(text: string, other: string): number {
+  const known = new Set(other.split("\n"));
+  return text.split("\n").reduce((sum, line) => sum + (known.has(line) ? 0 : line.length), 0);
+}
 
 /** The line around a change, or as much of that as fits. */
 function excerpt(text: string, at: number, length: number): string {
@@ -45,8 +46,8 @@ class Vocabulary {
   private readonly words: Set<string>;
   readonly text: string;
 
-  constructor(files: Files) {
-    this.words = new Set(wordsOf(Object.values(files).join("\n")));
+  constructor(texts: string[]) {
+    this.words = new Set(wordsOf(texts.join("\n")));
     this.text = [...this.words].join("\n");
   }
 
@@ -57,14 +58,20 @@ class Vocabulary {
 }
 
 /**
- * What people changed and `next` would undo. That happens when an agent writes a whole file from a copy that is older than
- * the change. Such a copy still has the place as it was, or nothing at all of a passage that somebody added.
+ * Human edits since `before` that `next` would undo. That happens when an agent rewrites a whole file from a copy that is
+ * older than the edit: the copy still has the old text in that place, or lacks a passage that was added.
  */
-export function undoneBy(next: Files, current: Files, edits: Iterable<PersonalEdit>): string[] {
+export function undoneBy(next: Files, current: Files, before: Files): string[] {
+  const paths = [...new Set([...Object.keys(before), ...Object.keys(current)])];
+  const changed = paths.filter((path) => lookUp(before, path) !== lookUp(current, path));
+  if (changed.length === 0 || [next, current, before].some((files) => lengthOf(files) > MAX_TEXT)) return [];
+
   const now = allText(current);
   const then = allText(next);
   const undone = new Set<string>();
+  let old: Vocabulary | undefined;
   let left: Vocabulary | undefined;
+  let inChangedLines = 0;
   let searched = 0;
 
   const isOnlyIn = (text: string, other: string, passage: string) => {
@@ -74,13 +81,14 @@ export function undoneBy(next: Files, current: Files, edits: Iterable<PersonalEd
   };
 
   /** Whether none of the words that came with a passage are left. Then it wasn't put in other ones either. */
-  const isGone = (passage: string, old: () => Vocabulary) => {
+  const isGone = (passage: string) => {
     if (!isOnlyIn(now, then, passage)) return false;
-    left ??= new Vocabulary(next);
+    old ??= new Vocabulary(changed.map((path) => lookUp(before, path) ?? ""));
+    left ??= new Vocabulary(Object.values(next));
     let ownWords = 0;
     for (const word of new Set(wordsOf(passage))) {
-      searched += old().text.length;
-      if (old().has(word)) continue;
+      searched += old.text.length;
+      if (old.has(word)) continue;
       searched += left.text.length;
       if (left.has(word)) return false;
       if (++ownWords === MAX_OWN_WORDS) break;
@@ -88,24 +96,21 @@ export function undoneBy(next: Files, current: Files, edits: Iterable<PersonalEd
     return ownWords > 0;
   };
 
-  for (const { before, after } of edits) {
-    let vocabulary: Vocabulary | undefined;
-    const old = () => (vocabulary ??= new Vocabulary(before));
-    for (const path of new Set([...Object.keys(before), ...Object.keys(after)])) {
-      const [from, to] = [before[path] ?? "", after[path] ?? ""];
-      searched += COMPARING * (from.length + to.length);
-      let shift = 0;
-      for (const { at, remove, insert } of textSplices(from, to)) {
-        if (searched > MAX_SEARCHED || undone.size === MAX_UNDONE) return [...undone];
-        const place = flat(from.slice(Math.max(0, at - CONTEXT), at + remove + CONTEXT));
-        if (isOnlyIn(then, now, place) || (isPassage(insert) && isGone(flat(insert), old))) {
-          const removed = flat(from.slice(at, at + remove));
-          const words = insert.trim();
-          const start = at + shift + Math.max(0, insert.indexOf(words));
-          undone.add(removed && !words ? `the removal of ${quote(removed)}` : quote(excerpt(to, start, words.length)));
-        }
-        shift += insert.length - remove;
+  for (const path of changed) {
+    const [from, to] = [before, current].map((files) => lookUp(files, path) ?? "") as [string, string];
+    inChangedLines += lengthOfNewLines(to, from);
+    if (inChangedLines > MAX_CHANGED) break;
+    let shift = 0;
+    for (const { at, remove, insert } of textSplices(from, to)) {
+      if (searched > MAX_SEARCHED || undone.size === MAX_UNDONE) return [...undone];
+      const place = flat(from.slice(Math.max(0, at - CONTEXT), at + remove + CONTEXT));
+      if (isOnlyIn(then, now, place) || (isPassage(insert) && isGone(flat(insert)))) {
+        const removed = flat(from.slice(at, at + remove));
+        const words = insert.trim();
+        const start = at + shift + Math.max(0, insert.indexOf(words));
+        undone.add(removed && !words ? `the removal of ${quote(removed)}` : quote(excerpt(to, start, words.length)));
       }
+      shift += insert.length - remove;
     }
   }
   return [...undone];

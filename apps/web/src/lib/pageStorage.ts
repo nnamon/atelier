@@ -164,7 +164,7 @@ export async function answerVisitorKv(
   if (text !== null && new Blob([text]).size > MAX_KV_BYTES) throw new Error("KV value exceeds 512KB limit");
   const isStored = await transact("readwrite", (store) => (text === null ? store.delete([id, key]) : store.put(text, [id, key])));
   if (isStored) return true;
-  if (opened) throw new Error("This browser has no room to store that");
+  if (opened) throw new Error("Browser storage quota exceeded");
   const items = unstored.get(id) ?? new Map<string, string>();
   unstored.set(id, items);
   if (text === null) items.delete(key);

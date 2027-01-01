@@ -1,4 +1,4 @@
-import { findFile, folderOf, leadsElsewhere } from "@atelier/shared";
+import { findFile, folderOf, leadsElsewhere, lookUp } from "@atelier/shared";
 import { textType } from "../db/mime.js";
 import { withoutReferences } from "../db/search.js";
 import { bundleModules, named, scriptUri, type BundleOptions, type SourceFiles } from "./bundler.js";
@@ -99,14 +99,14 @@ export class PageFiles {
   }
 
   private addressOf(name: string): string {
-    const { texts, urls } = this.files;
+    const [text, address] = [lookUp(this.files.texts, name), lookUp(this.files.urls, name)];
     // Only what is embedded may run or bring styles, and finds what it names itself.
-    if (texts[name] === undefined || (urls[name] && !isScript(name) && !isPage(name) && !/\.css$/i.test(name))) return urls[name]!;
+    if (text === undefined || (address && !isScript(name) && !isPage(name) && !/\.css$/i.test(name))) return address!;
     let url = this.embedded.get(name);
     if (url === undefined) {
       // Two files can lead to each other.
       this.embedded.set(name, "");
-      url = isScript(name) ? scriptUri(this.scriptFile(name, texts[name])) : dataUri(typeOf(name), this.prepared(name, texts[name]));
+      url = isScript(name) ? scriptUri(this.scriptFile(name, text)) : dataUri(typeOf(name), this.prepared(name, text));
       this.embedded.set(name, url);
     }
     return url;
@@ -227,7 +227,7 @@ export class PageFiles {
     return source.replace(/(\]\(<?)([^)\s>]+)/g, (match, open: string, address: string) => {
       const file = findFile(address, this.names);
       // As above, a link to a text file keeps its name.
-      const isWanted = file && (this.files.urls[file] || typeOf(file).startsWith("image/"));
+      const isWanted = file && (Object.hasOwn(this.files.urls, file) || typeOf(file).startsWith("image/"));
       return isWanted ? open + this.urlOf(address) : match;
     });
   }

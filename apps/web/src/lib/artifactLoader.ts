@@ -1,3 +1,4 @@
+import { lookUp } from "@atelier/shared";
 import { api, type ArtifactBundle } from "./api.js";
 
 /** An address has to stay short enough for the server and whatever is in front of it. */
@@ -11,7 +12,7 @@ export function artifactLoader(idOrSlug: string): () => Promise<ArtifactBundle> 
     const files: Record<string, string> = {};
     const received = new Map<string, string>();
     for (const [path, tag] of Object.entries(fileTags)) {
-      files[path] = artifact.files[path] ?? texts.get(tag)!;
+      files[path] = lookUp(artifact.files, path) ?? texts.get(tag)!;
       received.set(tag, files[path]);
     }
     texts = received;

@@ -83,7 +83,7 @@ export function createProjectRouter(
       // There can be thousands, and others are waiting.
       await new Promise(setImmediate);
     }
-    await syncBlobs();
+    await syncBlobs(config.blobsDir);
     if (files.length > 0) notifyFilesChanged(slug);
     if (failed.length > 0) {
       const [first] = failed;

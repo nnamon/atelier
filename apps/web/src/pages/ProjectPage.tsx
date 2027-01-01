@@ -166,7 +166,7 @@ const SharedFiles: React.FC<{ project: ProjectSummary; files: ProjectFile[]; onC
                       openOverlay({
                         type: "confirm",
                         title: "Delete shared file?",
-                        body: `Artifacts that use @project/${f.path} will stop finding it. This can't be undone.`,
+                        body: `Artifacts referencing @project/${f.path} will break. This cannot be undone.`,
                         confirmLabel: "Delete",
                         onConfirm: async () => {
                           try {

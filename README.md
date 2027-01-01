@@ -93,7 +93,7 @@ Group related specs, simulators, diagrams, and 3D scenes into a project with a s
 <p align="center">
   <img
     src="docs/screenshots/studio-project.png"
-    alt="Project workspace with a picture of every artifact, shared files, and activity feed"
+    alt="Project workspace with stored artifact thumbnails, shared files, and activity feed"
     width="100%"
   />
 </p>
@@ -110,12 +110,12 @@ import { avgWriteAmp } from "@project/lib/stats";
 Interactive numbers live in [[compaction-sim]].
 ```
 
-Press `⌘K` / `Ctrl K` anywhere to search across titles and full document text, or browse from Home with a picture of every artifact, Stars, Inbox, and a 30-day Trash.
+Press `⌘K` / `Ctrl K` anywhere to search across titles and full document text, or browse from Home with stored artifact thumbnails, Stars, Inbox, and a 30-day Trash.
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/studio-library.png" alt="Atelier home showing projects and a picture of every artifact" width="100%" />
+      <img src="docs/screenshots/studio-library.png" alt="Atelier home showing projects and stored artifact thumbnails" width="100%" />
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/studio-search.png" alt="Command-K full-text search matching across titles and document contents" width="100%" />
@@ -149,7 +149,7 @@ Press `⌘K` / `Ctrl K` anywhere to search across titles and full document text,
 | :--- | :--- | :--- |
 | `markdown` | `index.md` | Reading view + 1-tap inline Live Edit (`E`), frontmatter, callouts, footnotes, `[[wikilinks]]`, GFM tables, KaTeX, Mermaid, redline diffs, print to PDF |
 | `react` | `App.tsx` | Multi-file TSX/TS bundled by `esbuild`, Tailwind v4, pinned ESM imports (`recharts`, `lucide-react`, `d3`, `framer-motion`), `@project/*` imports, DOM-anchored pins, PNG capture |
-| `html` | `index.html` | One page of any number of files, which find each other by name (CSS, scripts, modules, data, images). `localStorage`, copying, downloads, links and Back work as in a browser tab, and `window.atelier.storage` is shared by everyone |
+| `html` | `index.html` | Multi-file HTML/CSS/JS/module apps with relative asset resolution, per-artifact `localStorage`/`sessionStorage`, clipboard, downloads, hash navigation, and shared `window.atelier.storage` KV |
 | `deck` | `slides.md` / `Deck.tsx` | Slide decks (`---` Markdown or TSX) with arrow/swipe nav, overview grid, embedded Mermaid/KaTeX, slide pins, and one-slide-per-page print |
 | `mermaid` | `index.mmd` | Pan/zoom pure-SVG canvas (`securityLevel: "strict"`), spatial pins, SVG & PNG export |
 | `svg` | `index.svg` | DOMPurify-sanitized vector canvas with viewport fit, checkerboard toggle, zoom/pan, and PNG/SVG export |
@@ -169,7 +169,7 @@ docker compose up -d --build
 
 - **Studio:** `http://localhost:4173`
 - **MCP endpoint:** `http://localhost:4173/mcp`
-- **Data:** SQLite (`atelier.db`) and content-addressed blobs live in the `atelier_data` Docker volume. A folder of your Mac or Windows PC works too, but is much slower, and file locks don't work there: another program that opens `atelier.db` while Atelier runs can lose you changes.
+- **Data:** SQLite (`atelier.db`) and content-addressed blobs live in the `atelier_data` Docker volume. Host bind mounts on macOS/Windows also work, but are significantly slower and do not support advisory file locks—avoid opening `atelier.db` from another process while Atelier is running.
 
 ### Local development (Bun >= 1.2)
 
@@ -184,7 +184,7 @@ bun run dev
 bun run typecheck && bun test && bun run build && bun run start
 ```
 
-Both ways read `.env`, if there is one, and keep their data in `./data`.
+Both commands read `.env` (if present) and store data in `./data`.
 
 ---
 
@@ -231,7 +231,7 @@ curl -N "http://127.0.0.1:4173/api/artifacts/<slug>/events?agent=Agent"
 
 ### 4. Agent skill & self-hosted docs
 
-The server serves its own up-to-date skill and API reference at `/api/skill` and `/api/docs`. Install the skill from there, and again after an upgrade, so that it fits the version and the address of your server:
+The server serves its own version-matched skill and API reference at `/api/skill` and `/api/docs`. Install the skill from your running instance (and refresh it after upgrades):
 
 ```bash
 mkdir -p ~/.agents/skills/navuln-atelier
@@ -266,23 +266,21 @@ docker run -d \
   navuln/atelier:latest
 ```
 
-Safari, and every browser on an iPhone or iPad, runs the scripts of a plain `http` page from another computer several times slower. `tailscale serve --bg 4173` gives you `https`: put `https://<your-host>.ts.net` into both addresses above, and leave out the second `-p`.
+For HTTPS over Tailscale (recommended for Secure Context APIs like Clipboard/PWA and smoother WebKit/iOS performance), run `tailscale serve --bg 4173`, set `ATELIER_PUBLIC_URL` and `ATELIER_ALLOWED_ORIGINS` to `https://<your-host>.ts.net`, and omit the second `-p` flag.
 
-### Home network (other computers, phone, tablet)
+### Home network / LAN (other computers, phone, tablet)
 
-Atelier only answers on the computer it runs on, because `local` mode has no sign-in: whoever can reach it can read and change everything. To open it to your network, turn the sign-in on in `.env`:
+By default `docker-compose.yml` binds `127.0.0.1` only. On a trusted home LAN, expose Atelier in `local` mode (zero-auth, keeps local MCP frictionless):
 
 ```env
-ATELIER_MODE=production
+ATELIER_MODE=local
 ATELIER_BIND_IP=0.0.0.0
 ATELIER_PUBLIC_URL=http://<your-computer>.local:4173
-ATELIER_OWNER_SECRET=<what you sign in with>
-ATELIER_API_KEY=<what agents send as a Bearer token>
 ```
 
-Then run `docker compose up -d` and open that address on the other device. Without Docker, set `ATELIER_HOST=0.0.0.0` instead of `ATELIER_BIND_IP`. Plain `http` is not encrypted, so do this only in a network you trust. It is also slower in Safari and on iPhones and iPads.
+If you want login + Bearer token auth across your LAN, switch to `ATELIER_MODE=production` and set `ATELIER_OWNER_SECRET` and `ATELIER_API_KEY`. Then run `docker compose up -d` (without Docker, set `ATELIER_HOST=0.0.0.0` instead of `ATELIER_BIND_IP`).
 
-If Atelier has several addresses, such as one at home and one in your tailnet, put all of them into `ATELIER_ALLOWED_ORIGINS`. Links between artifacts then open at the one somebody is using, whichever they were written with.
+If Atelier is reachable at multiple origins (e.g. both LAN `.local` and Tailscale `.ts.net`), list them in `ATELIER_ALLOWED_ORIGINS` so cross-artifact links automatically rewrite to whichever origin you are viewing from.
 
 ### Production VPS
 
@@ -295,7 +293,7 @@ ATELIER_OWNER_SECRET=replace-with-long-random-secret
 ATELIER_API_KEY=replace-with-agent-mcp-token
 ```
 
-With Caddy, this is all it needs, `https` included:
+Caddy (automatic HTTPS + WebSockets):
 
 ```caddyfile
 atelier.yourdomain.com {
@@ -303,7 +301,7 @@ atelier.yourdomain.com {
 }
 ```
 
-Nginx has to pass on WebSockets, which live editing uses, and refuses files over 1 MB unless told otherwise:
+Nginx (forward WebSocket upgrades and raise the default 1 MB body limit):
 
 ```nginx
 server {
@@ -322,15 +320,15 @@ server {
 }
 ```
 
-A file can have up to 50 MB. `ATELIER_MAX_ASSET_BYTES` changes that, for example `209715200` for 200 MB. The proxy then has to accept half as much again.
+Default maximum upload size is 50 MB (`ATELIER_MAX_ASSET_BYTES`, e.g. `209715200` for 200 MB). Set your proxy's body limit to at least 1.4× that value to accommodate base64 payloads.
 
 ### Security model
 
 - **Opaque-origin sandboxes:** HTML, React, 3D, and TSX Deck artifacts run inside a sandboxed iframe (`origin: null`, no `allow-same-origin`) with strict CSP and nonce-verified `postMessage` bridges.
 - **Sanitized native views:** Markdown, decks, KaTeX, Mermaid (`securityLevel: "strict"`, pure SVG), and SVGs are sanitized with `DOMPurify`.
 - **Isolated assets & shares:** Binary uploads are served from `/blob/:token/:filename` with `CSP: default-src 'none'; sandbox` and token rotation on private revert. Public `/s/:slug` links expose only `unlisted`/`public` artifacts and the shared files they reference, stripping comments and internal metadata.
-- **Only under its own name:** In `local` mode, Atelier answers only when it is opened by an IP address, a name from your own network or tailnet, or an address from its settings. So a website can't have its own name lead to your computer and read your library through your browser (DNS rebinding).
-- **No lost edits:** The server confirms every change and reports when it is saved. Until then the tab and the browser keep it, so it survives a restart of the server, a dead connection, a long time offline, and a closed tab. An agent that writes a file from an old copy is refused if that would undo what somebody changed.
+- **DNS rebinding protection:** In `local` mode, Atelier accepts requests only for IP addresses, private/LAN/Tailscale hostnames, and origins configured in `ATELIER_PUBLIC_URL` / `ATELIER_ALLOWED_ORIGINS`.
+- **Durable concurrent editing:** The server acknowledges every CRDT update and reports save status. Unconfirmed edits persist locally across restarts, disconnects, and tab closes. Agent full-file updates without `ifVersion` are rejected if they would overwrite human edits made since the last agent revision.
 
 ### Backups (optional)
 
@@ -338,13 +336,13 @@ Automatic backups are off by default. Enable them with a host folder outside the
 
 ```bash
 mkdir -p ./backups
-sudo chown 1000 ./backups   # Linux only: Atelier runs as this user in its container
+sudo chown 1000 ./backups   # Linux only: Atelier runs as uid 1000 in Docker
 ATELIER_BACKUP_PATH=./backups docker compose -f docker-compose.yml -f docker-compose.backups.yml up -d
 ```
 
-- Snapshots run hourly when data has changed (`ATELIER_BACKUP_INTERVAL_MINUTES`), before schema upgrades, and on demand from the sidebar. Texts and uploads are stored once for all of them, so each takes little room.
-- Retention keeps 24 hourly, 14 daily and 8 weekly snapshots, the last 5 made by hand, and the last 3 from before an upgrade. Each snapshot is verified after creation (unencrypted).
-- Restore with `scripts/restore.sh` (Docker) or `bun run backup list` / `bun run backup restore <id>` (non-Docker), using the version of Atelier that made the snapshot or a newer one. What was there before is kept under `replaced-<timestamp>/`.
+- Snapshots run hourly when data has changed (`ATELIER_BACKUP_INTERVAL_MINUTES`), before schema upgrades, and on demand from the sidebar. Text blobs and uploads are content-addressed and deduplicated across snapshots.
+- Retention keeps 24 hourly, 14 daily, 8 weekly, 5 manual, and 3 pre-upgrade snapshots. Each snapshot is checksum-verified after creation (unencrypted).
+- Restore with `scripts/restore.sh` (Docker) or `bun run backup list` / `bun run backup restore <id>` (non-Docker) using the same or a newer Atelier version. Previous databases are preserved under `replaced-<timestamp>/`.
 - For off-machine copies (iCloud Drive, Dropbox, rsync), back up to a normal local folder and sync from the host rather than mounting a cloud folder into Docker.
 
 ---

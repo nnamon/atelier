@@ -25,7 +25,7 @@ bunx playwright install   # once
 bun run test:browsers     # add `--project firefox` for one browser, `-g "passage"` for some tests
 ```
 
-The browser tests in `e2e/` run the built app in Chromium, Firefox and WebKit. They stand for what a reader or an author would notice: the passage stays where it was, nothing typed gets lost, artifacts work as they do outside Atelier. A failed run leaves a trace in `test-results/` that `bunx playwright show-trace` opens.
+The Playwright E2E tests in `e2e/` run the production build across Chromium, Firefox, and WebKit, verifying reading-place preservation, offline/CRDT durability, commenting, and sandbox behavior. Failed runs save traces under `test-results/` (inspect with `bunx playwright show-trace`).
 
 ## Architecture Principles
 

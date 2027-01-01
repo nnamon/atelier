@@ -92,6 +92,12 @@ describe("quoteFinder", () => {
     expect(quoteAt("One\n\n  two \nthree", 3, 12)).toEqual({ quote: "two", before: "One\n\n  ", after: " \nthree", near: 7 / 17 });
   });
 
+  test("keeps the text around a quote without splitting a surrogate pair", () => {
+    const text = `😀${"a".repeat(78)} word ${"b".repeat(78)}😀`;
+    const at = text.indexOf("word");
+    expect(quoteAt(text, at, at + 4)).toMatchObject({ before: `${"a".repeat(78)} `, after: ` ${"b".repeat(78)}` });
+  });
+
   test("stays at its place while the text around it grows", () => {
     const now = `# New start\n\n${"More text with a limit in it. ".repeat(20)}\n\nThe old limit is ten seconds. Another limit follows.`;
     expect(follow("The old |limit| is ten seconds. Another limit follows.", now)).toEqual({ text: "limit", at: now.indexOf("limit is ten"), isSame: true });

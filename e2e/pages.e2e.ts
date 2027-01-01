@@ -74,9 +74,9 @@ for (const section of ["a", "s"]) {
         await page.goto(`${atelier.url}/${section}/${await atelier.add("html", html)}`);
         await expect(page.getByText(message)).toBeVisible();
       };
-      await see('<script src="js/gone.js"></script>', "This page needs js/gone.js, which is not part of this artifact");
+      await see('<script src="js/gone.js"></script>', "Missing artifact file: js/gone.js");
       await see('<script type="module">import "./gone.js"</script>', "File not found: ./gone.js");
-      const isBlocked = "This page needs example.com, which Atelier does not let pages load from";
+      const isBlocked = "Blocked by CSP: example.com is not allowed by ATELIER_ALLOWED_CDNS";
       await see('<script src="https://example.com/a.js"></script>', isBlocked);
       await see('<script>fetch("https://example.com/a")</script>', isBlocked);
     });
@@ -160,7 +160,7 @@ for (const section of ["a", "s"]) {
       await text.getByRole("link", { name: "Elsewhere" }).click();
       expect((await tab).url()).toBe("https://example.com/there");
       await text.getByRole("link", { name: "Page two" }).click();
-      await expect(page.getByText("“page-two.html” can't be opened from here")).toBeVisible();
+      await expect(page.getByText("Cannot open “page-two.html” from this sandbox")).toBeVisible();
       await expect(text.getByRole("link")).toHaveCount(2);
     });
 
@@ -169,7 +169,7 @@ for (const section of ["a", "s"]) {
       const text = await open(page, `${atelier.url}/${section}/${await atelier.add("html", failing)}`);
       await expect(text).toContainText("Shown");
       // Safari keeps the reason to its console.
-      await expect(page.getByText(browserName === "webkit" ? "A script failed" : "Out of paint")).toBeVisible();
+      await expect(page.getByText(browserName === "webkit" ? "Script error (check browser console for details)" : "Out of paint")).toBeVisible();
     });
   });
 }

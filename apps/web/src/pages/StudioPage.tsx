@@ -96,19 +96,19 @@ const NO_ANNOTATIONS: AnnotationThread[] = [];
 function describeTrouble(trouble: CollabTrouble): { label: string; detail: string } {
   switch (trouble.kind) {
     case "offline":
-      return { label: "Offline", detail: "Can't reach the server. Your edits are kept here and saved once it's back." };
+      return { label: "Offline", detail: "Cannot reach the server. Your edits are saved locally and will sync when it reconnects." };
     case "blocked":
       return {
         label: "No live connection",
         detail:
-          "The server answers, but live editing can't connect. A proxy in front of Atelier has to pass WebSockets on, and ATELIER_PUBLIC_URL has to be the address you opened.",
+          "The server is reachable, but live editing could not connect via WebSocket. Ensure your reverse proxy forwards WebSocket upgrades and ATELIER_PUBLIC_URL matches this origin.",
       };
     case "signed-out":
-      return { label: "Signed out", detail: "You're signed out. Sign in from another tab to save your edits." };
+      return { label: "Signed out", detail: "Session expired. Sign in from another tab to save your edits." };
     case "too-large":
-      return { label: "Too large to save", detail: "This is too large to save. Shorten it, or split it up." };
+      return { label: "Too large to save", detail: "Document exceeds the maximum size limit. Shorten or split it to save." };
     case "not-saved":
-      return { label: `Not saved: ${trouble.reason}`, detail: `Your edits aren't saved: ${trouble.reason}.` };
+      return { label: `Not saved: ${trouble.reason}`, detail: `Edits not saved: ${trouble.reason}.` };
   }
 }
 
@@ -364,7 +364,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     () => past?.files ?? collab.files ?? bundle?.artifact.files ?? {},
     [past, collab.files, bundle]
   );
-  const activeFile = (selectedFile !== null && files[selectedFile] !== undefined ? selectedFile : artifact?.entryFile) ?? "";
+  const activeFile = (selectedFile !== null && Object.hasOwn(files, selectedFile) ? selectedFile : artifact?.entryFile) ?? "";
 
   const trouble = collab.trouble && describeTrouble(collab.trouble);
   const isTextAtStake = collab.trouble?.kind === "not-saved" ? collab.hasUnsaved : collab.hasUnsent;
@@ -403,7 +403,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       setFollowingActorId(null);
       return;
     }
-    if (followedActor.activeFile && files[followedActor.activeFile] !== undefined) {
+    if (followedActor.activeFile && Object.hasOwn(files, followedActor.activeFile)) {
       setSelectedFile(followedActor.activeFile);
     }
     if (followedActor.slideIndex !== undefined) {
@@ -435,7 +435,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     setSaving(true);
     try {
       if (!(await collab.whenReceived())) {
-        toast(troubleRef.current?.detail ?? "Still sending your edits. They are saved as soon as they arrive.", { error: true });
+        toast(troubleRef.current?.detail ?? "Still syncing your edits. They will save once received.", { error: true });
         return;
       }
       const res = await api.checkpoint(artifact.id, "Manual save");
@@ -522,7 +522,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   /** Opens the code at what a comment is about. */
   const showInCode = (anchor: AnnotationAnchor) => {
     const { filePath = "", line } = anchor;
-    if (files[filePath] === undefined) return toast(`There is no file “${filePath}” anymore`);
+    if (!Object.hasOwn(files, filePath)) return toast(`File “${filePath}” no longer exists`);
     carryOver();
     setSelectedFile(filePath);
     setJumpTo(line ? { line, words: quoteOf(anchor) } : null);
@@ -534,7 +534,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     if (isThere || !anchor) return;
     // Agents can comment on code, which may not be seen anywhere. People point at something on the page.
     if (anchor.line && !anchor.selector && !isMarkdown && !isMarkdownDeck) showInCode(anchor);
-    else toast(`What this comment is about isn't ${isWebPage ? "on the page right now" : "there anymore"}`);
+    else toast(`Comment target is ${isWebPage ? "not currently visible on the page" : "no longer in the document"}`);
   };
   /** Goes to what a comment is about. */
   const showComment = (thread: AnnotationThread) => {
@@ -548,7 +548,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
       // Somebody who reads the source wants to see it there.
       const [{ anchor }] = locateComments([thread], { kind, entryFile, files }, "all") as [AnnotationThread];
       if (anchor.line) return showInCode({ filePath: entryFile, ...anchor });
-      if (isText && anchor.quote) return toast("What this comment is about isn't there anymore");
+      if (isText && anchor.quote) return toast("Comment target is no longer in the document");
     }
     setWantedComment(thread.id);
     showArtifact();
