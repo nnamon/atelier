@@ -323,7 +323,7 @@ export class CollabHub {
       });
     } catch (err) {
       const problem = storageProblem(err);
-      room.saveError = problem ?? "the server could not store it";
+      room.saveError = problem ?? "failed to save revision";
       room.failures = problem ? 0 : room.failures + 1;
       this.broadcast(room, { type: "save_state", ...saveStateOf(room) });
       room.dirtySince = Date.now();

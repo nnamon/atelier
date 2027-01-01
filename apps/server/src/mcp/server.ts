@@ -139,7 +139,7 @@ export function createAtelierMcpServer(
         `- Replace or add a source file: \`${send}-T index.html ${base}/api/artifacts/<slug>/files/\`; download it: \`${download}-o index.html ${base}/api/artifacts/<slug>/files/index.html\`\n` +
         `- Shared project files, any number: \`${send}-F prefix=images -F file=@a.png -F file=@b.png ${base}/api/projects/<project>/files\`\n` +
         `- A whole folder: \`(cd <folder> && zip -qr - .) | ${send}-H "content-type: application/zip" --data-binary @- "${base}/api/projects/<project>/files?prefix=images"\`\n` +
-        `This is Atelier ${ATELIER_VERSION}. Its full guide, if you have none or one for another version: ${base}/api/skill. HTTP reference: ${base}/api/docs.`,
+        `Atelier v${ATELIER_VERSION}. Skill guide: ${base}/api/skill · HTTP API reference: ${base}/api/docs.`,
     }
   );
 
@@ -154,7 +154,7 @@ export function createAtelierMcpServer(
   const missingArtifact = (idOrSlug: string) =>
     errText(
       repo.findArtifactRow(idOrSlug, { trashed: true })
-        ? `"${idOrSlug}" is in Trash. If you didn't delete it, ask before you restore it with \`undelete_artifact\` or make a new one.`
+        ? `"${idOrSlug}" is in Trash. Use \`undelete_artifact\` to restore it.`
         : `Artifact not found: ${idOrSlug}`
     );
   const publish = (
@@ -245,7 +245,7 @@ export function createAtelierMcpServer(
         .positive()
         .optional()
         .describe(
-          "The version your changes are based on. Refuses the update if there is a newer one. Without it, an update that would undo what people changed is refused."
+          "Expected head version (optimistic lock). Fails with 409 if newer revisions exist. When omitted, updates that overwrite human edits made since the last agent revision are rejected."
         ),
       authorLabel: AuthorLabelSchema.default("T3 Agent"),
       message: MessageSchema.optional(),
@@ -520,7 +520,7 @@ export function createAtelierMcpServer(
       const { artifacts, total } = repo.findArtifacts(args);
       return okJson({
         count: artifacts.length,
-        ...(total > artifacts.length && { total, note: "There are more. Narrow it down with `query`, `project` or `kind`, or raise `limit`." }),
+        ...(total > artifacts.length && { total, note: "More results available. Narrow with `query`, `project`, or `kind`, or increase `limit`." }),
         artifacts: artifacts.map((a) => ({
           ...a,
           previews: undefined,
@@ -551,7 +551,7 @@ export function createAtelierMcpServer(
 
   tool(
     "undelete_artifact",
-    "Take an artifact back out of Trash, with its history and comments. Find it with `list_artifacts` and `trashed: true`.",
+    "Restore an artifact from Trash with its full history and comments. Find trashed items with `list_artifacts({ trashed: true })`.",
     { idOrSlug: z.string().min(1) },
     async (args) => {
       const artifact = repo.untrashArtifact(args.idOrSlug);
@@ -712,7 +712,7 @@ export function createAtelierMcpServer(
       const files = only ? [only] : result.diff.files;
       const isUntouched = args.fromVersion === undefined && args.toVersion === undefined && result.diff.files.length === 0;
       return okJson({
-        ...(isUntouched ? { note: `Nobody changed anything since v${result.fromVersion}. Pass \`toVersion\` to see what a version changed.` } : {}),
+        ...(isUntouched ? { note: `No human edits since v${result.fromVersion}. Pass \`toVersion\` to inspect a specific revision.` } : {}),
         fromVersion: result.fromVersion,
         toVersion: result.toVersion,
         additions: shown.additions,
@@ -795,7 +795,7 @@ export function createAtelierMcpServer(
         // Holds the full comment threads and the human diff.
         formattedMarkdown:
           formattedPrompt.length > MAX_READ_CHARS
-            ? `${formattedPrompt.slice(0, MAX_READ_CHARS)}\n… (cut off; use \`get_diff\` with \`filePath\` for the rest)`
+            ? `${formattedPrompt.slice(0, MAX_READ_CHARS)}\n… (truncated; call \`get_diff\` with \`filePath\` for full file diffs)`
             : formattedPrompt,
       });
     }
@@ -803,7 +803,7 @@ export function createAtelierMcpServer(
 
   tool(
     "create_annotation",
-    'Post an agent comment or question without modifying artifact content. `anchor` says what it is about: some words, `{ type: "text", quote }`, a line, `{ type: "text", filePath, line }`, or a slide, `{ type: "text", slideIndex }`, counted from 0. Without it, the comment is about the whole artifact.',
+    'Post an agent comment or question without modifying artifact content. Optional `anchor` targets text (`{ type: "text", quote }`), a source line (`{ type: "text", filePath, line }`), or a 0-indexed slide (`{ type: "text", slideIndex }`). Omit for a general artifact comment.',
     {
       idOrSlug: z.string().min(1),
       body: CommentSchema,

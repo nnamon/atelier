@@ -64,8 +64,8 @@ describe("zip files", () => {
       change(zip);
       return read(zip);
     };
-    await expect(changed((zip) => zip.writeUInt16LE(1, inList + 8))).rejects.toThrow("encrypted");
-    await expect(changed((zip) => zip.writeUInt16LE(12, inList + 10))).rejects.toThrow("unusual way");
+    await expect(changed((zip) => zip.writeUInt16LE(1, inList + 8))).rejects.toThrow("Encrypted");
+    await expect(changed((zip) => zip.writeUInt16LE(12, inList + 10))).rejects.toThrow("Unsupported zip compression method");
     await expect(changed((zip) => zip.writeUInt32LE(300e6, inList + 24))).rejects.toThrow("more than 200 MB");
     // It says that the file is smaller than it is.
     await expect(changed((zip) => zip.writeUInt32LE(5, inList + 24))).rejects.toThrow("damaged");
@@ -252,7 +252,7 @@ describe("stored files", () => {
     expect(((await (await fetch(`${url}api/auth/session`)).json()) as any).maxFileBytes).toBe(1000);
     const large = await fetch(`${url}api/projects/p/files/large.bin`, { method: "PUT", body: new Uint8Array(1001) });
     expect(large.status).toBe(400);
-    expect(await large.text()).toContain("Too large: 1001 B. A file can have up to 1000 B.");
+    expect(await large.text()).toContain("File too large (1001 B). Maximum file size is 1000 B.");
 
     const mb = new Uint8Array(1024 * 1024);
     const stream = (length: number) =>
@@ -266,7 +266,7 @@ describe("stored files", () => {
     const put = (body: BodyInit, headers = {}) => app.request("/api/projects/p/files/a.bin", { method: "PUT", body, headers });
     for (const refused of [await put(stream(80)), await put("", { "content-length": String(80 * mb.length) })]) {
       expect(refused.status).toBe(413);
-      expect(((await refused.json()) as any).error).toContain("A request can have up to 70 MB, and a file up to 50 MB.");
+      expect(((await refused.json()) as any).error).toContain("Maximum request size is 70 MB; maximum file size is 50 MB.");
     }
     const some = await put(stream(3));
     expect(((await some.json()) as any).file.byteSize).toBe(3 * mb.length);

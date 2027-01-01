@@ -91,9 +91,9 @@ class Sources {
 }
 
 export const QUOTE_NOTES = {
-  changed: "These words were changed since. The line is where they were.",
-  gone: "These words are not in the text anymore.",
-  unclear: "These words are in the text more than once. The line is the most likely one.",
+  changed: "Quoted text was edited; line points to its previous location.",
+  gone: "Quoted text is no longer in the document.",
+  unclear: "Quoted text appears multiple times; line is the closest match.",
 };
 
 /**

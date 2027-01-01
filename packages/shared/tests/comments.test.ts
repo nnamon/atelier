@@ -48,13 +48,13 @@ describe("locateComments", () => {
 
   test("says what became of the words", () => {
     expect(locate(doc(text.replace("second timeout", "second limit")), { ...second, line: 5 })).toMatchObject({
-      line: 5, note: expect.stringContaining("changed"),
+      line: 5, note: expect.stringContaining("edited"),
     });
     expect(locate(doc("# Something else\n"), { ...second, line: 5 })).toEqual({
-      path: "index.md", line: undefined, slide: undefined, note: expect.stringContaining("not in the text anymore"),
+      path: "index.md", line: undefined, slide: undefined, note: expect.stringContaining("no longer in the document"),
     });
     // A comment from before 0.9, which only knows how far down the page it was.
-    expect(locate(doc(text), { quote: "timeout", yPct: 90 })).toMatchObject({ line: 5, note: expect.stringContaining("more than once") });
+    expect(locate(doc(text), { quote: "timeout", yPct: 90 })).toMatchObject({ line: 5, note: expect.stringContaining("multiple times") });
     expect(locate(doc(text), { quote: "gone", line: 4 }, "resolved")).toMatchObject({ line: 4, note: undefined });
     expect(locate(doc(text), { line: 4 })).toMatchObject({ line: 4, note: undefined });
   });
@@ -65,7 +65,7 @@ describe("locateComments", () => {
     expect(locate(artifact, { quote: "One", filePath: "notes/a.md" })).toMatchObject({ path: "notes/a.md", line: 3 });
     expect(locate(artifact, { quote: "One" })).toMatchObject({ path: "index.md", line: 1 });
     expect(locate(artifact, { quote: "One", filePath: "gone.md", line: 7 })).toMatchObject({
-      path: "gone.md", line: undefined, note: expect.stringContaining("not in the text"),
+      path: "gone.md", line: undefined, note: expect.stringContaining("no longer in the document"),
     });
   });
 

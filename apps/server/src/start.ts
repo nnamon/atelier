@@ -9,7 +9,7 @@ import { codeOf, folderProblem } from "./db/errors.js";
 const ANSWER_MS = 500;
 const PATIENCE_MS = 3000;
 
-const inUse = (dir: string) => new StartError(`another Atelier is using ${dir}. Stop that one first.`);
+const inUse = (dir: string) => new StartError(`Another Atelier instance is already using ${dir}. Stop it before starting a new one.`);
 
 /** The system takes this lock back when the process ends. */
 function lock(dir: string, waitMs: number): () => void {
@@ -95,9 +95,9 @@ export function startProblem(err: unknown, config: AtelierConfig | null): string
   const { host, port, dataDir, dbPath } = config;
   const code = codeOf(err);
   const { syscall } = (err ?? {}) as { syscall?: unknown };
-  if (code === "EADDRINUSE") return `port ${port} of ${host} is in use. ATELIER_PORT sets another one.`;
-  if (syscall === "listen" || syscall === "getaddrinfo") return `cannot listen on ${host}:${port} (${code}).`;
-  if (/^(EEXIST|ENOTDIR)/.test(code)) return `${dataDir} is not a folder.`;
-  if (/^SQLITE_(NOTADB|CORRUPT)/.test(code)) return `${dbPath} is damaged. "Backups" in the README says how to restore one.`;
+  if (code === "EADDRINUSE") return `Port ${port} on ${host} is already in use. Set ATELIER_PORT to use a different port.`;
+  if (syscall === "listen" || syscall === "getaddrinfo") return `Cannot listen on ${host}:${port} (${code}).`;
+  if (/^(EEXIST|ENOTDIR)/.test(code)) return `${dataDir} is not a directory.`;
+  if (/^SQLITE_(NOTADB|CORRUPT)/.test(code)) return `${dbPath} is corrupt. See "Backups" in README.md to restore a snapshot.`;
   return folderProblem(err, dataDir);
 }

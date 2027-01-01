@@ -23,9 +23,9 @@ export class OverwriteError extends ConflictError {
   constructor(undone: string[], currentVersion: number) {
     const more = undone.length > 5 ? " and more" : "";
     super(
-      `This would undo what people changed: ${undone.slice(0, 5).join(", ")}${more}. ` +
-        `Read v${currentVersion} and keep them, or patch only the passages you want to change. ` +
-        `If they are meant to go, send this again with ifVersion ${currentVersion}.`
+      `Update would overwrite recent human edits: ${undone.slice(0, 5).join(", ")}${more}. ` +
+        `Read v${currentVersion} to preserve them, use patch_artifact for targeted edits, ` +
+        `or retry with ifVersion: ${currentVersion} to force overwrite.`
     );
     this.name = "OverwriteError";
   }
@@ -49,9 +49,9 @@ export const codeOf = (err: unknown) => String((err as { code?: unknown } | null
 export function storageProblem(err: unknown): string | null {
   const code = codeOf(err);
   // The last one is a file that SQLite needs while a database is open.
-  if (/^(ENOSPC|EDQUOT|SQLITE_FULL|SQLITE_IOERR_SHMSIZE)/.test(code)) return "the disk is full";
-  if (/^(EROFS|EACCES|EPERM|SQLITE_READONLY|SQLITE_CANTOPEN)/.test(code)) return "the data folder is read-only";
-  if (/^(EIO|SQLITE_IOERR|SQLITE_CORRUPT)/.test(code)) return "the disk reported an error";
+  if (/^(ENOSPC|EDQUOT|SQLITE_FULL|SQLITE_IOERR_SHMSIZE)/.test(code)) return "disk full";
+  if (/^(EROFS|EACCES|EPERM|SQLITE_READONLY|SQLITE_CANTOPEN)/.test(code)) return "data directory is read-only";
+  if (/^(EIO|SQLITE_IOERR|SQLITE_CORRUPT)/.test(code)) return "disk I/O error";
   return null;
 }
 

@@ -213,7 +213,7 @@ export function buildPreview(state: EditorState, ranges: ReadonlyArray<{ from: n
         pos = line.to + 1;
       }
     };
-    const link = (href: string) => ({ attributes: { "data-href": href, title: `${MOD}click to open` } });
+    const link = (href: string) => ({ attributes: { "data-href": href, title: `${MOD === "⌘" ? "⌘+" : MOD}click to open` } });
     /** Text between two marks. */
     const between = (part: Part, className: string, spec?: Parameters<typeof style>[3]) => {
       const { firstChild: first, lastChild: last } = part;

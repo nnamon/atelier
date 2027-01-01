@@ -21,7 +21,7 @@ export function findBlob(blobsDir: string, name: string, mimeType: string, sha25
 
 export function checkSize(bytes: Uint8Array, limit: number): void {
   if (bytes.byteLength <= limit) return;
-  throw new Error(`Too large: ${formatBytes(bytes.byteLength)}. A file can have up to ${formatBytes(limit)}.`);
+  throw new Error(`File too large (${formatBytes(bytes.byteLength)}). Maximum file size is ${formatBytes(limit)}.`);
 }
 
 /** Writes a new file and fsyncs it. */

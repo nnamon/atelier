@@ -74,9 +74,9 @@ for (const section of ["a", "s"]) {
         await page.goto(`${atelier.url}/${section}/${await atelier.add("html", html)}`);
         await expect(page.getByText(message)).toBeVisible();
       };
-      await see('<script src="js/gone.js"></script>', "This page needs js/gone.js, which is not part of this artifact");
+      await see('<script src="js/gone.js"></script>', "Missing artifact file: js/gone.js");
       await see('<script type="module">import "./gone.js"</script>', "File not found: ./gone.js");
-      const isBlocked = "This page needs example.com, which Atelier does not let pages load from";
+      const isBlocked = "Blocked by CSP: example.com is not allowed by ATELIER_ALLOWED_CDNS";
       await see('<script src="https://example.com/a.js"></script>', isBlocked);
       await see('<script>fetch("https://example.com/a")</script>', isBlocked);
     });

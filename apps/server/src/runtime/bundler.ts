@@ -237,7 +237,7 @@ async function bundle({ texts, urls }: SourceFiles, entries: string[], opts: Bun
         addresses.set(part, scriptUri(complete(part)));
       }
       const address = addresses.get(part);
-      if (address === null) throw new Error("Scripts that load each other don't fit into one another.");
+      if (address === null) throw new Error("Circular module dependency between scripts.");
       return `"${address}"`;
     });
     const name = nameOf.get(output);

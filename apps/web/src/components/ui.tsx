@@ -32,7 +32,7 @@ export const Centered: React.FC<{ children: React.ReactNode }> = ({ children }) 
 );
 
 /** In place of something that can't be shown before the server answers. It is asked again all the while. */
-export const Unreachable: React.FC = () => <Centered>Can't reach the server. Trying again…</Centered>;
+export const Unreachable: React.FC = () => <Centered>Cannot reach the server. Retrying…</Centered>;
 
 /** For a line of text or many. Enter sends the form, Shift+Enter starts a new line. */
 export const ReplyInput: React.FC<React.ComponentProps<"textarea">> = ({ className = "", ...props }) => (

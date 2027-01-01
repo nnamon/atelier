@@ -107,11 +107,11 @@ export function useArtifactFilter(
 
   const answer = q && hits?.request === request ? hits : null;
   const note = answer?.hasFailed
-    ? "Can't reach the server, so only titles were searched."
+    ? "Server unreachable — showing title matches only."
     : answer && answer.total > answer.artifacts.length
-      ? `These are the best ${answer.artifacts.length} of ${answer.total.toLocaleString()} matches. Add a word to narrow them down.`
+      ? `Showing top ${answer.artifacts.length} of ${answer.total.toLocaleString()} matches. Add more terms to narrow results.`
       : results.length === 0 && (answer || !q)
-        ? "Nothing matches."
+        ? "No matching artifacts."
         : null;
 
   return {

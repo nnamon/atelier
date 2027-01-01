@@ -82,7 +82,7 @@ function createPanel(view: EditorView): Panel {
   const show = () => {
     const at = matches.indexOf(view.state.selection.main.from) + 1;
     const total = matches.length > MAX_COUNT ? `${MAX_COUNT}+` : String(matches.length);
-    status.textContent = !query.search ? "" : !query.valid ? "Not valid" : !matches.length ? "Nothing found" : at ? `${at} of ${total}` : total;
+    status.textContent = !query.search ? "" : !query.valid ? "Invalid regex" : !matches.length ? "No matches" : at ? `${at} of ${total}` : total;
   };
   const count = () => {
     matches = matchesOf(view.state, query);
@@ -113,14 +113,14 @@ function createPanel(view: EditorView): Panel {
     { className: "sp-search", role: "search" },
     find,
     status,
-    button("↑", "Previous (Shift Enter)", () => void findPrevious(view)),
+    button("↑", "Previous (Shift+Enter)", () => void findPrevious(view)),
     button("↓", "Next (Enter)", () => void findNext(view)),
     ...options.map(({ toggle }) => toggle),
     el(
       "span",
       { className: "sp-search-replace" },
       replacement,
-      button("Replace", "Replace this one (Enter)", () => void replace(replaceNext)),
+      button("Replace", "Replace (Enter)", () => void replace(replaceNext)),
       button("All", "Replace all", () => void replace(replaceAll))
     ),
     button("×", "Close (Escape)", () => void closeSearchPanel(view), "sp-icon-btn")

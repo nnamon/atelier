@@ -70,7 +70,7 @@ export const MessageSchema = shortened(2000);
 export const StatusSchema = shortened(120);
 
 const MAX_COMMENT = 100_000;
-export const WordsSchema = z.string().max(MAX_COMMENT, `Can have up to ${MAX_COMMENT.toLocaleString("en")} characters`);
+export const WordsSchema = z.string().max(MAX_COMMENT, `Must be at most ${MAX_COMMENT.toLocaleString("en")} characters`);
 export const CommentSchema = WordsSchema.min(1);
 /** A slug or a name. Cut off, it would be another project. */
 export const ProjectSchema = z.string().max(120);

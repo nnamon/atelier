@@ -112,8 +112,8 @@ const LOGIN = "/api/auth/login";
 
 /** Atelier says why it refuses something. An error without a reason comes from a server in front of it. */
 function withoutReason(status: number): string {
-  if (status === 413) return "The server in front of Atelier doesn't let files this large through";
-  if ([502, 503, 504].includes(status)) return `The server isn't answering right now (HTTP ${status})`;
+  if (status === 413) return "Upload rejected by reverse proxy (HTTP 413: payload too large)";
+  if ([502, 503, 504].includes(status)) return `Server unavailable (HTTP ${status})`;
   return `HTTP ${status}`;
 }
 
@@ -134,14 +134,14 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   try {
     data = JSON.parse(text);
   } catch {
-    if (res.ok) throw new ApiError("The server's answer was cut off", null);
+    if (res.ok) throw new ApiError("Incomplete response from server", null);
   }
   if (!res.ok) {
     const error = data?.error;
     const message = typeof error === "string" ? error : error ? JSON.stringify(error) : withoutReason(res.status);
     const failure = new ApiError(message, res.status, data?.code);
     // The server's own words are for agents.
-    if (isSignedOut(failure) && url !== LOGIN) failure.message = "You're signed out. Sign in from another tab, then try again.";
+    if (isSignedOut(failure) && url !== LOGIN) failure.message = "Session expired. Sign in from another tab and try again.";
     throw failure;
   }
   return data as T;
@@ -152,7 +152,7 @@ let maxFileBytes = Infinity;
 function formWith(file: File, name = file.name): FormData {
   // The server says so as well, but a browser is still sending then and only sees that the connection ends.
   if (file.size > maxFileBytes) {
-    throw new ApiError(`Too large: ${formatBytes(file.size)}. A file can have up to ${formatBytes(maxFileBytes)}.`, 413);
+    throw new ApiError(`File too large (${formatBytes(file.size)}). Maximum file size is ${formatBytes(maxFileBytes)}.`, 413);
   }
   const form = new FormData();
   form.append("file", file, name);

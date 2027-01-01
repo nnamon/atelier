@@ -27,7 +27,7 @@ export function withContent(
 ): Record<string, string> {
   if (content === undefined) return files;
   if ((lookUp(files, entryFile) ?? content) !== content) {
-    throw new Error(`\`content\` is the text of "${entryFile}", but \`files\` has another one for it. Send only one of them.`);
+    throw new Error(`Conflicting inputs: both \`content\` and \`files["${entryFile}"]\` were provided with different text. Send only one.`);
   }
   return { ...files, [entryFile]: content };
 }

@@ -59,7 +59,7 @@ test("several files are uploaded at once, and one that is too large doesn't stop
   const slug = await atelier.add("markdown", "# Guide", { project: "uploads" });
   const upload = async (place: Locator) => {
     await place.locator("input[type=file]").setInputFiles(files);
-    await expect(page.getByText("large.bin: Too large: 51 MB. A file can have up to 50 MB.")).toBeVisible();
+    await expect(page.getByText("large.bin: File too large (51 MB). Maximum file size is 50 MB.")).toBeVisible();
     await expect(page.getByText("Added 2 files")).toBeVisible();
   };
   await page.goto(`${atelier.url}/p/uploads`);

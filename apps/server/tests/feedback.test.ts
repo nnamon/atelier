@@ -116,7 +116,7 @@ describe("what an agent is told about people's edits", () => {
     }
     expect(wait).toBeNull();
     expect(mcp).toBeNull();
-    expect(await diff()).toMatchObject({ note: expect.stringContaining("Nobody changed anything since v2"), additions: 0 });
+    expect(await diff()).toMatchObject({ note: expect.stringContaining("No human edits since v2"), additions: 0 });
   });
 
   it("starts at the last version an agent wrote", async () => {
@@ -150,7 +150,7 @@ describe("what an agent is told about people's edits", () => {
     const { prompts, wait } = await told();
     for (const prompt of prompts) {
       expect(prompt).toContain("(+30000 -5000 in 1 file)");
-      expect(prompt).toMatch(/_\d+ more characters are left out\. `get_diff` with `filePath` shows one file\._/);
+      expect(prompt).toMatch(/_\d+ more characters truncated\. Call `get_diff` with `filePath` to inspect a single file\._/);
       expect(prompt.length).toBeLessThan(21_000);
     }
     expect(wait!.unified.length).toBeLessThanOrEqual(20_000);

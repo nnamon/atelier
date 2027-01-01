@@ -112,7 +112,7 @@ const BackupDialog: React.FC<{
         )}
         {status.missing.length > 0 && (
           <p role="alert" className="text-[var(--danger)] leading-relaxed break-words">
-            Missing or damaged, and in no backup: {status.missing.join(", ")}. Upload them again.
+            Missing or corrupt uploads (not in any backup): {status.missing.join(", ")}. Re-upload them to restore.
           </p>
         )}
         <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2">

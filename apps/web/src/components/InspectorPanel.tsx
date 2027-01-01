@@ -72,8 +72,8 @@ function placeLabel({ slideIndex, filePath, line, selector, quote, tagName }: An
 
 /** What became of the words of a comment. */
 const WORDS_NOW: Record<string, string> = {
-  [QUOTE_NOTES.changed]: "Changed since",
-  [QUOTE_NOTES.gone]: "Not in the text anymore",
+  [QUOTE_NOTES.changed]: "Text edited",
+  [QUOTE_NOTES.gone]: "Removed from text",
 };
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
@@ -391,8 +391,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   "No resolved comments."
                 ) : (
                   <>
-                    No {filter === "open" ? "open " : ""}comments. Use <strong>Annotate</strong>, then click
-                    something or select the words you mean.
+                    No {filter === "open" ? "open " : ""}comments. Use <strong>Annotate</strong> to pin an
+                    element or select text to comment.
                   </>
                 )}
               </div>
@@ -697,7 +697,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         openOverlay({
                           type: "confirm",
                           title: "Delete file?",
-                          body: `This artifact will stop finding ${asset.filename}. This can't be undone.`,
+                          body: `References to ${asset.filename} in this artifact will break. This cannot be undone.`,
                           confirmLabel: "Delete",
                           onConfirm: async () => {
                             try {

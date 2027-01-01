@@ -195,7 +195,7 @@ Object.defineProperty(navigator, "clipboard", {
   value: {
     async writeText(text) {
       if (copyNow({ "text/plain": String(text) })) return;
-      if (!nativeClipboard) refuse("Copying needs a click or a key press just before.");
+      if (!nativeClipboard) refuse("Clipboard write requires a recent user gesture (click or keypress).");
       await nativeClipboard.writeText(text);
     },
     async write(items) {
@@ -213,11 +213,11 @@ Object.defineProperty(navigator, "clipboard", {
         }
       }
       if (hasMore && nativeClipboard) return nativeClipboard.write(items);
-      if (Object.keys(formats).length === 0) refuse("Browsers only copy images from pages opened over https.");
-      if (!copyNow(formats)) refuse("Copying needs a click or a key press just before.");
+      if (Object.keys(formats).length === 0) refuse("Copying non-text clipboard items requires HTTPS.");
+      if (!copyNow(formats)) refuse("Clipboard write requires a recent user gesture (click or keypress).");
     },
-    readText: async () => (nativeClipboard ?? refuse("Browsers only let pages opened over https read the clipboard.")).readText(),
-    read: async () => (nativeClipboard ?? refuse("Browsers only let pages opened over https read the clipboard.")).read(),
+    readText: async () => (nativeClipboard ?? refuse("Reading the clipboard requires HTTPS.")).readText(),
+    read: async () => (nativeClipboard ?? refuse("Reading the clipboard requires HTTPS.")).read(),
   },
 });
 window.ClipboardItem ??= class ClipboardItem {

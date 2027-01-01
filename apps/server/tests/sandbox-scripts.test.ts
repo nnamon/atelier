@@ -181,7 +181,7 @@ describe("history", () => {
 describe("whatIsMissing", () => {
   const base = "http://atelier.test/a/page";
   const files: Record<string, string> = { "app.js": `data:text/javascript;base64,${btoa('import "https://esm.sh/x"; import "https://"')}` };
-  const whatIsMissing = load("bridge", "const needs =", "function whatIsMissing", "whatIsMissing")({
+  const whatIsMissing = load("bridge", "const blockedByCsp =", "function whatIsMissing", "whatIsMissing")({
     document: { baseURI: base, addEventListener() {} },
     findFile: (address: string) => (address in files ? { url: files[address] } : null),
     report() {},
@@ -194,11 +194,11 @@ describe("whatIsMissing", () => {
     });
 
   it("names the missing file or site, including for invalid URLs", () => {
-    expect(messageFor("lib.js")).toBe("This page needs lib.js, which is not part of this artifact");
-    expect(messageFor("http://")).toBe("This page needs http://, which is not part of this artifact");
-    expect(messageFor("https://cdn.test/lib.js")).toBe("This page needs cdn.test, which did not answer");
-    expect(messageFor("app.js")).toBe("This page needs esm.sh, which did not answer");
-    expect(messageFor(null, 'import "https://esm.sh/y"')).toBe("This page needs esm.sh, which did not answer");
+    expect(messageFor("lib.js")).toBe("Missing artifact file: lib.js");
+    expect(messageFor("http://")).toBe("Missing artifact file: http://");
+    expect(messageFor("https://cdn.test/lib.js")).toBe("Failed to load resource from cdn.test");
+    expect(messageFor("app.js")).toBe("Failed to load resource from esm.sh");
+    expect(messageFor(null, 'import "https://esm.sh/y"')).toBe("Failed to load resource from esm.sh");
   });
 
   it("returns an empty message if there is no file or site to name", () => {

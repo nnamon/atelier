@@ -250,7 +250,7 @@ describe("telling agents what went wrong", () => {
     const comment = (words: string) =>
       call(ctx, "POST", `/api/artifacts/${id}/annotations`, { body: words, anchor: { type: "element", selector: "p", quote: long } });
     expect((await comment(long)).body.annotation).toMatchObject({ body: long, anchor: { quote: cut(500) } });
-    expect(await comment("x".repeat(100_001))).toMatchObject({ status: 400, body: { error: "body: Can have up to 100,000 characters" } });
+    expect(await comment("x".repeat(100_001))).toMatchObject({ status: 400, body: { error: "body: Must be at most 100,000 characters" } });
   });
 
   it("answers every failure with a message and a code", async () => {
@@ -358,7 +358,7 @@ describe("trash and reference", () => {
     const text = await skill.text();
     expect(text).toContain("A=http://my.host:9 ");
     // Agents have copies of it, and need to see when one is out of date.
-    expect(text).toContain(`For Navuln Atelier ${ATELIER_VERSION}.`);
+    expect(text).toContain(`Matches Navuln Atelier ${ATELIER_VERSION}.`);
     expect(text).not.toContain("127.0.0.1:4173");
     expect((await call(ctx, "GET", "/api/docs")).text).toContain("REST API");
   });

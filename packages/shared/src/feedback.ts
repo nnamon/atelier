@@ -77,7 +77,7 @@ export function formatFeedbackPrompt(opts: FormatFeedbackOptions): string {
     lines.push(shown);
     lines.push("```");
     if (shown.length < unified.length) {
-      lines.push(`_${unified.length - shown.length} more characters are left out. \`get_diff\` with \`filePath\` shows one file._`);
+      lines.push(`_${unified.length - shown.length} more characters truncated. Call \`get_diff\` with \`filePath\` to inspect a single file._`);
     }
   }
 

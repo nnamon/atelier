@@ -82,13 +82,13 @@ describe("what an agent is told about a comment", () => {
     const { comment, write, told } = artifact(LIMITS);
     await comment(second);
     await write(LIMITS.replace("second timeout", "second limit"));
-    expect((await told()).threads).toMatchObject([{ anchor: { line: 5 }, quoteNote: expect.stringContaining("changed") }]);
+    expect((await told()).threads).toMatchObject([{ anchor: { line: 5 }, quoteNote: expect.stringContaining("edited") }]);
     await write("# Something else\n");
     const { threads, prompt } = await told();
-    expect(threads).toMatchObject([{ anchor: { quote: "timeout", filePath: "index.md" }, quoteNote: expect.stringContaining("not in the text anymore") }]);
+    expect(threads).toMatchObject([{ anchor: { quote: "timeout", filePath: "index.md" }, quoteNote: expect.stringContaining("no longer in the document") }]);
     expect(threads[0]!.anchor.line).toBeUndefined();
     expect(prompt).toContain("[text · `index.md`]");
-    expect(prompt).toContain("(These words are not in the text anymore.)");
+    expect(prompt).toContain("(Quoted text is no longer in the document.)");
   });
 
   it("has the slide that the words are on now", async () => {
@@ -147,6 +147,6 @@ describe("a comment by an agent", () => {
     expect((await api("GET", "/annotations")).annotations).toEqual([]);
     // What a person wrote is never lost: somebody else may just have changed the words.
     await comment({ type: "text", quote: "third timeout" });
-    expect((await told()).threads).toMatchObject([{ quoteNote: expect.stringContaining("not in the text anymore") }]);
+    expect((await told()).threads).toMatchObject([{ quoteNote: expect.stringContaining("no longer in the document") }]);
   });
 });

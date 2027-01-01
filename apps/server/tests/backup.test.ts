@@ -307,19 +307,19 @@ describe("snapshots", () => {
     const s = snap(config)!;
     const blob = join(backups, "blobs", s.blobs[0]!.sha256);
     writeFileSync(blob, new Uint8Array([9, 9, 8]));
-    expect(() => verifySnapshot(backups, s, config.dataDir)).toThrow(`${blob} is damaged`);
+    expect(() => verifySnapshot(backups, s, config.dataDir)).toThrow(`Backup blob ${blob} failed checksum verification (corrupt)`);
     rmSync(blob);
     expect(() => verifySnapshot(backups, s, config.dataDir)).toThrow("no such file");
     const text = join(backups, "blobs", `${s.texts![0]}.gz`);
     writeFileSync(blob, new Uint8Array([9, 9, 9]));
     verifySnapshot(backups, s, config.dataDir);
     writeFileSync(text, gzipSync("something else"));
-    expect(() => verifySnapshot(backups, s, config.dataDir)).toThrow(`${text} is damaged`);
+    expect(() => verifySnapshot(backups, s, config.dataDir)).toThrow(`Backup blob ${text} failed checksum verification (corrupt)`);
     const db = join(backups, "snapshots", `${s.id}.slim.db.gz`);
     const bytes = readFileSync(db);
     bytes[bytes.length >> 1]! ^= 0xff;
     writeFileSync(db, bytes);
-    expect(() => restoreSnapshot(config, backups, "latest")).toThrow("damaged");
+    expect(() => restoreSnapshot(config, backups, "latest")).toThrow("corrupt");
   });
 
   it("goes on when uploads are gone or damaged, and says which ones no backup has", () => {

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Restores a Dockerised Atelier from its backup folder: scripts/restore.sh [latest|<snapshot id>]
-# Set ATELIER_CONTAINER if the container is not called navuln-atelier.
+# Restores a Docker Atelier container from its backup directory: scripts/restore.sh [latest|<snapshot id>]
+# Set ATELIER_CONTAINER if the container name differs from navuln-atelier.
 set -eu
 container="${ATELIER_CONTAINER:-navuln-atelier}"
 snapshot="${1:-latest}"
@@ -10,7 +10,7 @@ env=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$container"
 value_of() { printf '%s\n' "$env" | sed -n "s/^$1=//p"; }
 dir=$(value_of ATELIER_BACKUP_DIR)
 if [ -z "$dir" ]; then
-  echo "Backups are not turned on for $container (ATELIER_BACKUP_DIR is not set)." >&2
+  echo "Backups are not enabled for $container (ATELIER_BACKUP_DIR is not set)." >&2
   exit 1
 fi
 

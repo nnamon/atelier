@@ -406,7 +406,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
         return;
       }
       case "missing":
-        return toast(`“${msg.href}” can't be opened from here`, { error: true });
+        return toast(`Cannot open “${msg.href}” from this sandbox`, { error: true });
       case "key": {
         const { key, metaKey, ctrlKey, shiftKey } = msg;
         document.body.dispatchEvent(
@@ -457,7 +457,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
 
   const problem =
     buildError !== null
-      ? { label: "This version can't be shown", text: buildError, dismiss: () => setBuildError(null) }
+      ? { label: "Bundle error", text: buildError, dismiss: () => setBuildError(null) }
       : shown && runtimeError?.nonce === shown.nonce
         ? { label: "Runtime error", text: runtimeError.message, dismiss: () => setRuntimeError(null) }
         : null;
@@ -469,7 +469,7 @@ export const SandboxView = React.forwardRef<SandboxHandle, SandboxViewProps>((pr
         <PageFrame key={page.nonce} page={page} isShown={i === 0} />
       ))}
       {/* Whoever uses the menu of the browser gets to see this. */}
-      <p className="print-only">To print this page in full, close this and press {MOD}P.</p>
+      <p className="print-only">Use {MOD}P or the Print button to print this artifact in full.</p>
 
       {!shown &&
         !problem &&

@@ -324,7 +324,7 @@ export const DiagramView = React.forwardRef<DiagramHandle, DiagramViewProps>(
           >
             <div className="font-semibold mb-1">Diagram syntax error</div>
             <pre className="whitespace-pre-wrap m-0">{error}</pre>
-            {svgMarkup && <div className="mt-2 text-[var(--fg-muted)]">The diagram is the last one that worked.</div>}
+            {svgMarkup && <div className="mt-2 text-[var(--fg-muted)]">Showing last valid diagram.</div>}
           </div>
         )}
         {(!error || svgMarkup) && (

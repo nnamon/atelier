@@ -332,8 +332,8 @@ describe("a disk that can't be written", () => {
     });
     tab.type("One", " more");
     ctx.collab.flushAll();
-    expect(tab.last("save_state")).toEqual({ type: "save_state", isSaved: false, error: "the disk is full" });
-    expect(new Tab(ctx, id).last("init")).toMatchObject({ isSaved: false, error: "the disk is full" });
+    expect(tab.last("save_state")).toEqual({ type: "save_state", isSaved: false, error: "disk full" });
+    expect(new Tab(ctx, id).last("init")).toMatchObject({ isSaved: false, error: "disk full" });
 
     full.mockRestore();
     ctx.collab.flushAll();
@@ -384,7 +384,7 @@ describe("a disk that can't be written", () => {
       });
     for (const res of [await send("", "PATCH", { title: "Other" }), await send("/kv/a", "PUT", { value: 1 })]) {
       expect(res.status).toBe(507);
-      expect(await res.json()).toEqual({ error: "Could not save: the disk is full", code: "STORAGE" });
+      expect(await res.json()).toEqual({ error: "Could not save: disk full", code: "STORAGE" });
     }
     for (const mock of mocks) mock.mockRestore();
   });
@@ -422,7 +422,7 @@ test("stops retrying a save after five errors that are not storage errors, and t
   tab.type("One", " more");
   for (let i = 0; i < 20; i++) run(4_000);
   expect(failing).toHaveBeenCalledTimes(5);
-  expect(tab.last("save_state")).toMatchObject({ isSaved: false, error: "the server could not store it" });
+  expect(tab.last("save_state")).toMatchObject({ isSaved: false, error: "failed to save revision" });
 
   // Each further edit triggers one more attempt, until a save succeeds.
   tab.type("more", " words");

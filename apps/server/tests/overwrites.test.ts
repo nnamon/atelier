@@ -56,7 +56,7 @@ describe("an agent that writes a whole file from an old copy", () => {
       const stale = with_(REPORT, "# Report", "# Final report");
       const refused = await agent(stale);
       expect(refused.status).toBe(409);
-      expect(refused.error).toStartWith(`This would undo what people changed: ${message}. Read v2`);
+      expect(refused.error).toStartWith(`Update would overwrite recent human edits: ${message}. Read v2`);
       expect(files()["index.md"]).toBe(latest);
       // It can bring its copy up to date, or say that it knows.
       expect((await agent(with_(latest, "# Report", "# Final report"))).status).toBe(200);
@@ -68,7 +68,7 @@ describe("an agent that writes a whole file from an old copy", () => {
     const { person, agent } = report({ "index.md": REPORT, "notes.md": "Old notes\n", "other.md": "Nobody changed this.\n" });
     const files = { "notes.md": "Old notes\nKim brings cake on Mondays.\n" };
     await person(REPORT, { files });
-    expect((await agent(REPORT, { replaceAll: true })).error).toContain('undo what people changed: "Kim brings cake on Mondays.". Read v2');
+    expect((await agent(REPORT, { replaceAll: true })).error).toContain('overwrite recent human edits: "Kim brings cake on Mondays.". Read v2');
     expect((await agent(REPORT, { replaceAll: true, files })).status).toBe(200);
   });
 
@@ -78,8 +78,8 @@ describe("an agent that writes a whole file from an old copy", () => {
     await person(first);
     const second = with_(first, "the chart", "the chart in blue");
     await person(second);
-    expect((await agent(with_(first, "# Report", "# Results"))).error).toContain('undo what people changed: "- [ ] Draw the chart in blue". Read v3');
-    expect((await agent(with_(REPORT, "the chart", "the chart in blue"))).error).toContain('undo what people changed: "Call the lab first.". Read v3');
+    expect((await agent(with_(first, "# Report", "# Results"))).error).toContain('overwrite recent human edits: "- [ ] Draw the chart in blue". Read v3');
+    expect((await agent(with_(REPORT, "the chart", "the chart in blue"))).error).toContain('overwrite recent human edits: "Call the lab first.". Read v3');
     expect((await agent(with_(second, "# Report", "# Results"))).status).toBe(200);
   });
 

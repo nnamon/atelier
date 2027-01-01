@@ -318,7 +318,7 @@ export function createApiRouter(
   authed.get("/backups", (c) => c.json(backups.status()));
 
   authed.post("/backups", (c) => {
-    if (!config.backupDir) return apiError(c, 400, "BACKUPS_OFF", "Backups are not turned on");
+    if (!config.backupDir) return apiError(c, 400, "BACKUPS_OFF", "Backups are not enabled (ATELIER_BACKUP_DIR is unset)");
     return eventualJson(c, async () => {
       await backups.run("manual");
       return backups.status();
@@ -650,7 +650,12 @@ export function createApiRouter(
       headers: {
         "content-type": picture.mimeType,
         "x-content-type-options": "nosniff",
-        "cache-control": wanted && picture.sha256.startsWith(wanted) ? "private, max-age=31536000, immutable" : "no-cache",
+        "cache-control":
+          config.mode === "production"
+            ? "private, no-store"
+            : wanted && picture.sha256.startsWith(wanted)
+              ? "private, max-age=31536000, immutable"
+              : "no-cache",
       },
     });
   });
