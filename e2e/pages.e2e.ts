@@ -160,7 +160,7 @@ for (const section of ["a", "s"]) {
       await text.getByRole("link", { name: "Elsewhere" }).click();
       expect((await tab).url()).toBe("https://example.com/there");
       await text.getByRole("link", { name: "Page two" }).click();
-      await expect(page.getByText("“page-two.html” can't be opened from here")).toBeVisible();
+      await expect(page.getByText("Cannot open “page-two.html” from this sandbox")).toBeVisible();
       await expect(text.getByRole("link")).toHaveCount(2);
     });
 
@@ -169,7 +169,7 @@ for (const section of ["a", "s"]) {
       const text = await open(page, `${atelier.url}/${section}/${await atelier.add("html", failing)}`);
       await expect(text).toContainText("Shown");
       // Safari keeps the reason to its console.
-      await expect(page.getByText(browserName === "webkit" ? "A script failed" : "Out of paint")).toBeVisible();
+      await expect(page.getByText(browserName === "webkit" ? "Script error (check browser console for details)" : "Out of paint")).toBeVisible();
     });
   });
 }

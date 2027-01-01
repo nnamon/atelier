@@ -186,7 +186,7 @@ window.addEventListener("unhandledrejection", ({ reason }) => {
   const message = reason?.message || String(reason || "Unhandled promise rejection");
   // This is all that browsers say about a request, and not where it was to go.
   if (!/^(Failed to fetch|NetworkError when|Load failed)/.test(message)) return report(message);
-  inAMoment(() => report(blockedSites.size > 0 ? needs([...blockedSites], IS_BLOCKED) : message));
+  inAMoment(() => report(blockedSites.size > 0 ? blockedByCsp([...blockedSites]) : message));
 });
 
 // Forward console.error messages cleanly

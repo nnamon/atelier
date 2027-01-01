@@ -54,7 +54,7 @@ test("nothing is left out of a list without a word", async ({ atelier, page }) =
   await expect(page).toHaveURL(`${atelier.url}/all`);
   await expect(page.getByPlaceholder(search)).toHaveValue("sandpiper");
   await expect(page.locator(titles)).toHaveCount(200);
-  await expect(page.getByText("These are the best 200 of 201 matches.")).toBeVisible();
+  await expect(page.getByText("Showing top 200 of 201 matches.")).toBeVisible();
 });
 
 test("a search says so when the server can't be reached", async ({ atelier, page }) => {
@@ -63,7 +63,7 @@ test("a search says so when the server can't be reached", async ({ atelier, page
   await expect(page.locator(titles).first()).toBeVisible();
   await page.route("**/api/artifacts?*", (route) => route.abort());
   await page.getByPlaceholder(search).fill("heron");
-  await expect(page.getByText("Can't reach the server, so only titles were searched.")).toBeVisible();
+  await expect(page.getByText("Server unreachable — showing title matches only.")).toBeVisible();
 });
 
 test("the outline shows where somebody is in a document with many headings", async ({ atelier, page }) => {
