@@ -9,6 +9,8 @@ export interface AtelierConfig {
   dbPath: string;
   blobsDir: string;
   publicUrl: string;
+  /** What links to this Atelier can start with. Visitors from the internet only get to know the public address. */
+  addresses: string[];
   ownerSecret: string | null;
   apiKey: string | null;
   t3DispatchUrl: string | null;
@@ -70,11 +72,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   if (publicUrl.pathname !== "/") {
     throw wrong("PUBLIC_URL", "must be an address without a path, such as https://atelier.example.com");
   }
-  const originSet = new Set([publicUrl.origin]);
-  if (mode === "local") {
-    for (const name of ["localhost", "127.0.0.1"]) for (const p of [port, 5173]) originSet.add(`http://${name}:${p}`);
-  }
-  for (const origin of list("ALLOWED_ORIGINS")) originSet.add(address("ALLOWED_ORIGINS", origin).origin);
+  const isLocal = mode === "local";
+  const here = (port: number) => (isLocal ? [`http://localhost:${port}`, `http://127.0.0.1:${port}`] : []);
+  const others = list("ALLOWED_ORIGINS").map((origin) => address("ALLOWED_ORIGINS", origin).origin);
+  const addresses = [...new Set([publicUrl.origin, ...here(port), ...others])];
 
   const sites = list("ALLOWED_CDNS");
   const strange = sites.find((site) => !SITE.test(site));
@@ -92,6 +93,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     dbPath: read("DB_PATH") || resolve(dataDir, "atelier.db"),
     blobsDir: resolve(dataDir, "blobs"),
     publicUrl: publicUrl.origin,
+    addresses: isLocal ? addresses : [publicUrl.origin],
     ownerSecret,
     apiKey,
     t3DispatchUrl: read("T3_DISPATCH_URL") ? address("T3_DISPATCH_URL").href : null,
@@ -102,7 +104,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       sites.length > 0
         ? sites.map((site) => (/^https?:/i.test(site) ? site : `https://${site}`))
         : ["https://esm.sh", "https://cdn.jsdelivr.net", "https://unpkg.com"],
-    allowedOrigins: [...originSet],
+    // `bun run dev` serves the app at a port of its own.
+    allowedOrigins: [...addresses, ...here(5173)],
     localAssetRoots: read("LOCAL_ASSET_ROOTS")
       .split(":")
       .filter((root) => root.trim())

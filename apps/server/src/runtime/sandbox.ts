@@ -103,6 +103,7 @@ function buildBridgeScript(opts: SandboxRenderOptions, page: PageFiles, assets: 
     theme: opts.theme,
     studioMode: opts.studioMode,
     standalone: Boolean(opts.standaloneExport),
+    addresses: opts.standaloneExport ? [] : opts.config.addresses,
     artifact: {
       id: opts.artifact.id,
       slug: opts.artifact.slug,

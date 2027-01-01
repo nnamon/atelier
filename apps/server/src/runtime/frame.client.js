@@ -244,6 +244,29 @@ function jumpTo(hash) {
   location.replace(`about:srcdoc${hash}`);
 }
 
+/** Not every device can reach every address of this Atelier, so what is in it opens at the one that is open here. */
+function atThisAddress(address) {
+  const text = String(address).trim();
+  const own = CFG.addresses.find((it) => text.slice(0, it.length + 1).toLowerCase() === `${it}/`);
+  const path = own ? text.slice(own.length) : "";
+  return /^\/(?:[aps]|blob)\/./.test(path) ? STUDIO_ORIGIN + path : address;
+}
+
+const openTab = window.open;
+window.open = (address, ...rest) => openTab.call(window, address && atThisAddress(address), ...rest);
+
+const linkAt = (e) => e.composedPath().find((el) => el instanceof Element && el.matches("a, area"));
+const addressOf = (link) => link?.getAttribute("href") ?? link?.getAttribute("xlink:href");
+// Before the page or the browser does something with a link, which can be its menu or another tab.
+for (const type of ["pointerdown", "click"]) {
+  const correct = (e) => {
+    const link = linkAt(e);
+    const address = addressOf(link);
+    if (address && atThisAddress(address) !== address) link.setAttribute("href", atThisAddress(address));
+  };
+  listen.call(window, type, correct, { capture: true, passive: true });
+}
+
 const isPlainClick = (e) => !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button);
 const inThisFrame = (target) => /^(_self|_top|_parent)?$/i.test(target ?? "");
 
@@ -267,8 +290,8 @@ function destination(href) {
 }
 
 afterPage("click", (e) => {
-  const link = e.composedPath().find((el) => el instanceof Element && el.matches("a, area"));
-  const href = (link?.getAttribute("href") ?? link?.getAttribute("xlink:href"))?.trim();
+  const link = linkAt(e);
+  const href = addressOf(link)?.trim();
   if (href === undefined) return;
   if (followLink(link, href)) return e.preventDefault();
   if (link.hasAttribute("download") || !inThisFrame(link.getAttribute("target"))) return;

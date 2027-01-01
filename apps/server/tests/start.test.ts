@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAtelierApp } from "../src/app.js";
@@ -48,6 +49,46 @@ describe("settings", () => {
     for (const sites of ["https://esm.sh https://b.test/npm/", "esm.sh, b.test/npm/", "https://esm.sh; b.test/npm/"]) {
       expect(loadConfig({ ATELIER_ALLOWED_CDNS: sites }).allowedCdns).toEqual(["https://esm.sh", "https://b.test/npm/"]);
     }
+  });
+});
+
+describe("addresses", () => {
+  const env = {
+    ATELIER_PUBLIC_URL: "https://atelier.example.com",
+    ATELIER_ALLOWED_ORIGINS: "http://home.example.com:4173",
+    ATELIER_WEB_DIST_DIR: folder("dist"),
+  };
+  writeFileSync(join(root, "dist/index.html"), "<html><head></head></html>");
+
+  it("turns down a website that has its own name lead here, unless people have to sign in", async () => {
+    const statuses = async (mode: Record<string, string>, hosts: string[]) => {
+      const server = createAtelierApp(loadConfig({ ...env, ...mode, ATELIER_DATA_DIR: folder("names") }));
+      const answers = await Promise.all(hosts.map((host) => server.app.request("/api/artifacts", { headers: { host } })));
+      server.close();
+      return answers.map((answer, i) => `${hosts[i]} ${answer.status}`);
+    };
+    const own = ["localhost:4173", "127.0.0.1", "192.168.0.7:4173", "[fe80::1]:4173", "studio", "Studio.local:4173", "studio.local."];
+    own.push("studio.tail1.ts.net", "host.docker.internal:4173", "atelier.example.com", "home.example.com:8080");
+    const others = ["evil.example:4173", "atelier.example.com.evil.example", "local.evil.example", "evil-ts.net", "127.0.0.1.evil.example", "evil.example/.local"];
+    expect(await statuses({}, [...own, ...others])).toEqual([...own.map((host) => `${host} 200`), ...others.map((host) => `${host} 403`)]);
+    expect(await statuses({ ATELIER_MODE: "production", ATELIER_OWNER_SECRET: "s" }, others)).toEqual(others.map((host) => `${host} 401`));
+  });
+
+  it("says which ones are its own, to visitors from the internet only the public one", async () => {
+    const known = async (mode: Record<string, string>) => {
+      const { app, repo, close } = createAtelierApp(loadConfig({ ...env, ...mode, ATELIER_DATA_DIR: folder("known") }));
+      if (!repo.findArtifactRow("page")) await app.request("/api/artifacts", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer s" }, body: JSON.stringify({ title: "Page", slug: "page", kind: "html", content: "<p>", visibility: "public" }) });
+      const html = await (await app.request("/s/page")).text();
+      const sandbox = (await (await app.request("/api/public/artifacts/page/sandbox")).json()) as { html: string };
+      const copy = await (await app.request("/api/public/artifacts/page/export/html")).text();
+      close();
+      const listed = (text: string) => JSON.parse(/"addresses":(\[.*?\])/.exec(text)![1]!) as string[];
+      expect(listed(copy)).toEqual([]);
+      expect(listed(sandbox.html).join(" ")).toBe(/name="atelier-addresses" content="(.*?)"/.exec(html)![1]!);
+      return listed(sandbox.html);
+    };
+    expect(await known({})).toEqual(["https://atelier.example.com", "http://localhost:4173", "http://127.0.0.1:4173", "http://home.example.com:4173"]);
+    expect(await known({ ATELIER_MODE: "production", ATELIER_OWNER_SECRET: "s" })).toEqual(["https://atelier.example.com"]);
   });
 });
 
@@ -139,6 +180,25 @@ describe("starting", () => {
     const outcomes = await Promise.all(starts.map((start) => new Response(start.stdout).text()));
     expect(outcomes.map((text) => text.trim()).sort()).toEqual(["in", "out", "out"]);
   }, 20_000);
+
+  it("lets no website listen in under a name of its own", async () => {
+    const server = run({ ATELIER_DATA_DIR: folder("sockets") });
+    const port = Number(new URL(await started(server)).port);
+    const answerTo = (host: string) =>
+      new Promise<string>((resolve) => {
+        const upgrade = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==";
+        const socket = connect(port, "127.0.0.1", () => {
+          socket.write(`GET /ws/workspace HTTP/1.1\r\nHost: ${host}\r\nOrigin: http://${host}\r\n${upgrade}\r\n\r\n`);
+        });
+        socket.once("data", (data) => {
+          socket.destroy();
+          resolve(String(data).slice(0, 12));
+        });
+      });
+    expect([await answerTo("studio.local:4173"), await answerTo("evil.example:4173")]).toEqual(["HTTP/1.1 101", "HTTP/1.1 403"]);
+    server.kill();
+    await server.exited;
+  });
 
   it("answers the agents that wait before it stops", async () => {
     const server = run({ ATELIER_DATA_DIR: folder("waiting") });

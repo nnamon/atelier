@@ -55,6 +55,21 @@ function verifySessionCookie(secret: string, raw: string | undefined): boolean {
   return safeEqual(expected, raw);
 }
 
+/** IP addresses, and names that nobody on the internet can get: those of a home or company network, and of a tailnet. */
+const PRIVATE_NAME = /^[\d.]+$|^[^.]+$|\.(?:local|localhost|lan|home|internal|home\.arpa|ts\.net)$/;
+
+/**
+ * Without a sign-in, strangers are kept out because they can't reach this server. But a website can have its own name lead
+ * here, and then read and change everything through the browser of whoever visits it (DNS rebinding). So this Atelier only
+ * answers to a name that can't be a website's, or that somebody has given it.
+ */
+export function isHostAllowed(host: string | null | undefined, config: AtelierConfig): boolean {
+  if (config.mode === "production" || !host) return true;
+  if (!URL.canParse(`http://${host}`)) return false;
+  const name = new URL(`http://${host}`).hostname.replace(/\.$/, "");
+  return PRIVATE_NAME.test(name) || config.allowedOrigins.some((origin) => new URL(origin).hostname === name);
+}
+
 export function isOriginAllowed(
   origin: string | null | undefined,
   config: AtelierConfig,
@@ -65,7 +80,7 @@ export function isOriginAllowed(
   if (config.allowedOrigins.includes(clean)) return true;
 
   // Allow same-origin requests matching Host header (e.g. Tailscale IP/MagicDNS in local mode)
-  if (reqHost) {
+  if (reqHost && isHostAllowed(reqHost, config)) {
     try {
       const parsed = new URL(clean);
       if (parsed.host === reqHost) return true;

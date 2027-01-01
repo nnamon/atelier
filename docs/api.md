@@ -1,4 +1,4 @@
-# Navuln Atelier — API & Protocol Reference (v0.9.0)
+# Navuln Atelier — API & Protocol Reference (v0.9.1)
 
 This document defines the complete HTTP REST API, Streamable HTTP MCP interface, WebSocket multiplayer protocol, and `window.atelier` sandbox SDK.
 
@@ -12,6 +12,7 @@ This document defines the complete HTTP REST API, Streamable HTTP MCP interface,
 | `ATELIER_MODE=production` | Requires `HttpOnly; SameSite=Lax` owner cookie (`POST /api/auth/login`) **or** `Authorization: Bearer <ATELIER_API_KEY>` | Unauthenticated read-only access for `visibility in ('unlisted', 'public')` only; strips `project`, `threadId`, annotations | Token-gated; tokens rotate on overwrite and when reverting to `private` |
 
 - **CORS & WebSocket Origin:** Restricted to `ATELIER_PUBLIC_URL` (plus `ATELIER_ALLOWED_ORIGINS` and local dev ports in `local` mode). Arbitrary cross-origin browser requests with credentials are rejected (`403`).
+- **Host:** In `local` mode, a request has to be for an IP address, a name without a dot, a name that ends in `.local`, `.localhost`, `.lan`, `.home`, `.home.arpa`, `.internal` or `.ts.net`, or one from `ATELIER_PUBLIC_URL` or `ATELIER_ALLOWED_ORIGINS`. Others are rejected (`403`), so that no website can reach a server without a sign-in through somebody's browser.
 - **Error Envelope:** All `/api` errors return JSON `{ "error": "<human-readable message>", "code": "<MACHINE_CODE>", "details"?: ... }`. Unknown fields in a create, update or patch body are errors, not ignored. `413 TOO_LARGE` means the request is longer than 70 MB (a `413` without JSON comes from a proxy in front of Atelier), and `507 STORAGE` that the server could not write, for example because its disk is full. With `curl`, use `--fail-with-body` instead of `-f` to see `error`.
 - **Lengths:** A comment can have up to 100,000 characters. What only describes the rest is cut off with `…` when it is too long: titles after 200 characters, tags 40, author labels 80, version messages 2,000, statuses 120 and quoted passages 500.
 - **Reference:** `GET /api/docs` returns this document and `GET /api/skill` the agent guide, both matching the running version.

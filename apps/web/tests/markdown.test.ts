@@ -9,6 +9,7 @@ import {
   splitFrontmatter,
   urlResolver,
 } from "../src/lib/markdown.js";
+import { ownAddresses } from "../src/lib/ownAddress.js";
 
 describe("splitFrontmatter", () => {
   test("reads scalars, quoted values, and lists", () => {
@@ -56,6 +57,23 @@ test("urlResolver finds the other files, assets and shared files, and nothing el
   expect(renderUnsanitizedMarkdown("[Data](data/table.csv)", { resolveUrl: resolve })).toContain(
     'href="data:text/plain;charset=utf-8,a%2C%C3%BC" download="table.csv">Data</a>'
   );
+});
+
+test("what a text has from this Atelier is found at the address that is open here", () => {
+  ownAddresses.push("http://studio.tail1.ts.net:4173", "http://localhost", "http://localhost:4173");
+  const cases = [
+    ["[Plan](http://Studio.tail1.ts.net:4173/a/plan?v=2#goals)", '<a href="/s/plan?v=2#goals">Plan</a>'],
+    ["http://localhost:4173/p/garden", '<a href="/p/garden">http://localhost:4173/p/garden</a>'],
+    ['<a href="http://localhost:4173/s/plan" target="_blank">Plan</a>', '<a href="/s/plan" target="_blank">Plan</a>'],
+    ["![Sun](http://localhost:4173/blob/1/sun.png)", '<img src="/blob/1/sun.png" alt="Sun"'],
+    ["[Sun](http://localhost:4173/blob/1/sun.png)", '<a href="/blob/1/sun.png" target="_blank"'],
+  ];
+  for (const [text, html] of cases) expect(renderUnsanitizedMarkdown(text!, { linkBase: "/s/" })).toContain(html!);
+  // Other projects have servers on this computer too, and some on the same port.
+  for (const other of ["http://localhost:4173/", "http://localhost:4173/docs/a/plan", "http://localhost:41730/a/plan", "http://localhost:4173.test/a/plan"]) {
+    expect(renderUnsanitizedMarkdown(`[Other](${other})`)).toContain(`<a href="${other}" target="_blank"`);
+  }
+  ownAddresses.length = 0;
 });
 
 test("every rendered block carries the source line it starts on", () => {

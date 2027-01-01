@@ -11,7 +11,7 @@ import { storageProblem } from "./db/errors.js";
 import { AtelierRepository } from "./db/repository.js";
 import { CollabHub } from "./collab/rooms.js";
 import { ArtifactEventBus } from "./collab/events.js";
-import { isOriginAllowed } from "./auth/auth.js";
+import { isHostAllowed, isOriginAllowed } from "./auth/auth.js";
 import { BackupScheduler } from "./backup/scheduler.js";
 import { createApiRouter } from "./routes/api.js";
 import { apiError, saveError } from "./routes/http.js";
@@ -116,6 +116,13 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
     await next();
     c.header("X-Content-Type-Options", "nosniff");
     c.header("Referrer-Policy", "no-referrer");
+  });
+
+  app.use("*", async (c, next) => {
+    const host = c.req.header("host");
+    if (isHostAllowed(host, config)) return next();
+    const error = `Atelier doesn't answer as ${host}. If that is one of its addresses, add http://${host} to ATELIER_ALLOWED_ORIGINS and start it again.`;
+    return c.req.header("accept")?.includes("text/html") ? c.text(error, 403) : apiError(c, 403, "FORBIDDEN", error);
   });
 
   // Bun turns down what is too long by itself, but without a word. A file can come as base64, a third longer than it is.
@@ -256,6 +263,7 @@ export function createAtelierApp(config: AtelierConfig): AtelierAppContext {
             (shared.visibility === "unlisted" ? `    <meta name="robots" content="noindex" />\n` : "")
         );
       }
+      html = html.replace("</head>", () => `  <meta name="atelier-addresses" content="${escapeHtml(config.addresses.join(" "))}" />\n  </head>`);
       return new Response(html, {
         headers: {
           "content-type": "text/html; charset=utf-8",
